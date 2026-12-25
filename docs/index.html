@@ -85,6 +85,10 @@
   #tools button { padding: 2px 8px; height: 26px; display: inline-flex; align-items: center; }
   button svg { width: 15px; height: 15px; flex: none; }
   #open { display: inline-flex; align-items: center; gap: 6px; }
+  #examples { display: flex; flex-direction: column; align-items: center; gap: 6px; margin-top: 6px; }
+  #examples[hidden] { display: none; }
+  #examples span { color: var(--dim); font-size: 12px; }
+  #examples select { max-width: 100%; }
   #toggle .in, body.hidden-panel #toggle .out { display: none; }
   body.hidden-panel #toggle .in { display: inline; }
   kbd { background: #2a2d34; border: 1px solid #3a3e47; border-radius: 3px; padding: 0 3px; font-size: 11px; }
@@ -110,6 +114,10 @@
     <div class="buttons" style="justify-content: center">
       <button id="open" title="Open a .zsoup, .ply or .mlod"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M1.5 3.5h4l1.5 1.5h7.5v8h-13z" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"/><path d="M1.5 7h13" stroke="currentColor" stroke-width="1.3"/></svg>Open .zsoup, .ply or .mlod…</button>
       <input id="file" type="file" accept=".zsoup,.ply,.mlod" hidden>
+    </div>
+    <div id="examples" hidden>
+      <span>Or</span>
+      <select id="example" aria-label="Open an example"><option value="">None</option></select>
     </div>
     <div id="error"></div>
     <dl id="info" style="margin-top: 8px"></dl>
@@ -3048,7 +3056,41 @@ async function openFile(f) {
   catch (e) { console.error(e); $("error").textContent = e.message; hideProgress(); }
 }
 
-async function open(buffer, name) {
+async function openUrl(url) {
+  const name = decodeURIComponent(url.split("/").pop().split("?")[0]);
+  const example = new URL(url, location.href).href === new URL(`examples/${encodeURIComponent(name)}`, location.href).href;
+  $("error").textContent = "";
+  showProgress(name, "Downloading", null);
+  try {
+    const r = await fetch(url);
+    if (!r.ok) throw new Error(`${url}: ${r.status} ${r.statusText}`);
+    const total = Number(r.headers.get("Content-Length")) || 0;
+    await open(r.body ? await readAll(r.body, total, name, "Downloading") : await r.arrayBuffer(), name, example);
+  } catch (e) { $("error").textContent = e.message; hideProgress(); }
+}
+
+// The files in examples/, beside the page, as examples/index.json lists them (a page can't list a folder itself). Without
+// the list, as when the page is opened from disk or served alone, there's no menu.
+async function listExamples() {
+  if (location.protocol === "file:") return;
+  try {
+    const r = await fetch("examples/index.json");
+    if (!r.ok) return;
+    const names = await r.json();
+    if (!Array.isArray(names) || !names.length) return;
+    for (const name of names) $("example").add(new Option(name, name));
+    $("examples").hidden = false;
+    showExample();
+  } catch (e) { console.warn("No examples:", e); }
+}
+
+// The menu names the open scene if it's an example, and says None for any other file.
+function showExample() {
+  const name = scene && scene.example ? scene.name : "";
+  $("example").value = [...$("example").options].some(o => o.value === name) ? name : "";
+}
+
+async function open(buffer, name, example = false) {
   $("error").textContent = "";
   showProgress(name, `Decoding ${mb(buffer.byteLength)}`, null);
   await painted();
@@ -3059,7 +3101,9 @@ async function open(buffer, name) {
     showProgress(name, "Uploading to the GPU", null);
     await painted();
     renderer.upload(s);
+    s.example = example;
     scene = s;
+    showExample();
     camera.fixed = null;
     camera.up = upOf($("up").value);
     frame(s);
@@ -3179,6 +3223,14 @@ $("file").addEventListener("change", e => {
   const f = e.target.files[0];
   if (f) openFile(f);
 });
+$("example").addEventListener("change", async e => {
+  const menu = e.target, name = menu.value;
+  if (!name) return;
+  menu.disabled = true; // one download at a time
+  await openUrl(`examples/${encodeURIComponent(name)}`);
+  menu.disabled = false;
+  showExample(); // if it didn't open, the scene before it is still there
+});
 const setMode = m => { settings.mode = m; $("mode").value = String(m); showMode(); dirty = true; };
 // WASD moves the camera (and the point it orbits) while held: W and S along the view, A and D across it, Q and E down
 // and up; Shift is faster. Moving leaves the URL's camera for the orbit, as dragging does.
@@ -3251,16 +3303,8 @@ async function start() {
   };
   showStats();
   const file = params.get("file");
-  if (file) {
-    const name = decodeURIComponent(file.split("/").pop().split("?")[0]);
-    showProgress(name, "Downloading", null);
-    try {
-      const r = await fetch(file);
-      if (!r.ok) throw new Error(`${file}: ${r.status} ${r.statusText}`);
-      const total = Number(r.headers.get("Content-Length")) || 0;
-      await open(r.body ? await readAll(r.body, total, name, "Downloading") : await r.arrayBuffer(), name);
-    } catch (e) { $("error").textContent = e.message; hideProgress(); }
-  }
+  listExamples();
+  if (file) await openUrl(file);
   requestAnimationFrame(loop);
 }
 start();

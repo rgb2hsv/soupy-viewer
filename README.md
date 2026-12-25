@@ -16,7 +16,8 @@ antsy-library has this repo as a submodule, `external/soupy-viewer`.
 
 ## Examples
 
-[`docs/examples`](docs/examples) holds files to try: drop one on the page, or serve `docs` and open it by its URL.
+[`docs/examples`](docs/examples) holds files to try. Serve `docs` and pick one from the menu under the Open button, or
+open it by its URL. The menu lists the names in `docs/examples/index.json`, so add a new file's name there.
 
 ```bash
 python3 -m http.server --directory docs
