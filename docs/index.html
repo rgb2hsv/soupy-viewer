@@ -2408,10 +2408,12 @@ async function createGpuRenderer() {
     sorting: "GPU radix sort",
     blending: float32 ? "32-bit float" : "16-bit float",
     stats,
+    // The scene to draw, in place of the one before it; null for none.
     upload(s) {
       if (scene) for (const b of scene.owned) b.destroy();
       scene = null;
       stats.sortMs = stats.drawMs = null;
+      if (!s) return;
       const owned = [], next = { kind: s.kind, owned };
       if (s.kind === "mesh") {
         next.corners = s.corners;
@@ -2707,12 +2709,15 @@ function createGlRenderer() {
     sorting: "CPU radix sort",
     blending: floatTarget ? "16-bit float" : "8 bits (no float targets)",
     stats,
+    // The scene to draw, in place of the one before it; null for none.
     upload(s) {
       owned.textures.forEach(t => gl.deleteTexture(t));
       owned.buffers.forEach(b => gl.deleteBuffer(b));
       owned.arrays.forEach(a => gl.deleteVertexArray(a));
       owned = { textures: [], buffers: [], arrays: [] };
+      scene = null;
       stats.sortMs = stats.drawMs = null;
+      if (!s) return;
       gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
       gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
       gl.pixelStorei(gl.UNPACK_COLORSPACE_CONVERSION_WEBGL, gl.NONE);
@@ -3421,6 +3426,15 @@ function showInfo(s) {
     showLod();
   }
 }
+// The panel as it was before a scene opened.
+const rowsAtFirst = new Map([...document.querySelectorAll("[data-for]")].map(e => [e, e.style.display]));
+function showNoInfo() {
+  $("info").innerHTML = $("degree").innerHTML = "";
+  for (const [e, display] of rowsAtFirst) e.style.display = display;
+  $("outlineTool").title = "";
+  $("mode").options[0].textContent = "Color";
+  if (settings.mode === 4) setMode(0); // only meshlets have it
+}
 function showLod() {
   const s = scene, auto = settings.lodAuto;
   document.querySelectorAll("[data-lod]").forEach(e => { e.style.display = s.levels > 1 && (!e.dataset.lod || e.dataset.lod === (auto ? "auto" : "fixed")) ? "" : "none"; });
@@ -3598,6 +3612,21 @@ async function open(buffer, name, example = false) {
   }
 }
 
+// Back to the empty page: no scene, and no cameras, as opening an example takes them away too.
+function clearScene() {
+  renderer.upload(null);
+  scene = null;
+  if (capture) setCapture(null);
+  camera.fixed = null;
+  $("error").textContent = "";
+  showExample();
+  showNoInfo();
+  showLineWidth();
+  showPointSize();
+  hideProgress(); // shows how to open a file
+  dirty = true;
+}
+
 // ---------- Input ----------
 const view = $("view");
 let drag = null;
@@ -3723,7 +3752,7 @@ $("file").addEventListener("change", e => {
 $("badge").src = $("icon").href;
 $("example").addEventListener("change", async e => {
   const menu = e.target, name = menu.value;
-  if (!name) return;
+  if (!name) { clearScene(); return; } // None, with an example open
   menu.disabled = true; // one download at a time
   await openUrl(`examples/${encodeURIComponent(name)}`);
   menu.disabled = false;
