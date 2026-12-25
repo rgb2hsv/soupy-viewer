@@ -1,0 +1,5 @@
+garden-soup.zsoup filter=lfs diff=lfs merge=lfs -text
+kids_room-soup.zsoup filter=lfs diff=lfs merge=lfs -text
+garden-splats.ply filter=lfs diff=lfs merge=lfs -text
+metasphere.mlod filter=lfs diff=lfs merge=lfs -text
+garden-mesh.ply filter=lfs diff=lfs merge=lfs -text
