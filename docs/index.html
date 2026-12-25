@@ -4,6 +4,8 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Soupy Viewer</title>
+<!-- A polygon soup: loose polygons that share no vertices, one over the others. The panel's title shows it too. -->
+<link id="icon" rel="icon" type="image/svg+xml" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='7' fill='%2315171c'/><g stroke='%2315171c' stroke-width='1.2' stroke-linejoin='round'><path d='M4 7.5 14.5 3.5 17.5 13 7 16.5z' fill='%2367c8ff'/><path d='M19 4.5 28.5 8 27 17 18.5 15.5z' fill='%23f8eb7d'/><path d='M3.5 19 13 14.5 16 25 7.5 28.5z' fill='%2362d9a0'/><path d='M20 17.5 28.5 20 26.5 28 18 28.5z' fill='%23b18cff'/><path d='M11 11.5 22.5 12.5 16.5 23.5z' fill='%23ff7d5c'/></g></svg>">
 <!--
   Soupy Viewer ("soupy"): a viewer for gsoup's scenes, in a browser:
   - .zsoup files (gsoup.CompressSpringlSoup's output: a zip of a glTF whose GSOUP_springl_atlas extension holds a
@@ -43,8 +45,8 @@
   canvas { display: block; }
   #panel { position: absolute; top: 0; right: 0; bottom: 0; width: 320px; background: var(--panel); border-left: 1px solid var(--line); overflow-y: auto; overflow-x: hidden; }
   body.hidden-panel #panel { display: none; }
-  #panel h1 { font-size: 15px; margin: 0; padding: 14px 16px; border-bottom: 1px solid var(--line); display: flex; justify-content: space-between; align-items: center; }
-  #panel h1 span { color: var(--dim); font-weight: normal; font-size: 12px; }
+  #panel h1 { font-size: 15px; margin: 0; padding: 14px 16px; border-bottom: 1px solid var(--line); display: flex; align-items: center; gap: 10px; }
+  #panel h1 span { display: block; color: var(--dim); font-weight: normal; font-size: 12px; }
   section { padding: 10px 16px 12px; border-bottom: 1px solid var(--line); }
   section h2 { font-size: 11px; text-transform: uppercase; letter-spacing: .06em; color: var(--dim); margin: 0 0 8px; font-weight: 600; }
   .row { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin: 6px 0; }
@@ -108,7 +110,7 @@
   <button id="toggle" title="Hide the panel" aria-label="Hide the panel"><svg viewBox="0 0 16 16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><g class="out"><path d="M9.5 2.5h4v4M13.5 2.5l-4.5 4.5M6.5 13.5h-4v-4M2.5 13.5l4.5-4.5"/></g><g class="in"><path d="M13 7h-4v-4M9 7l4.5-4.5M3 9h4v4M7 9l-4.5 4.5"/></g></svg></button>
 </div>
 <div id="panel">
-  <h1>Soupy Viewer <span>soups, splats, meshes, points</span></h1>
+  <h1><img id="badge" alt="" width="32" height="32"><div>Soupy Viewer <span>soups, splats, meshes, points</span></div></h1>
   <section>
     <h2>File</h2>
     <div class="buttons" style="justify-content: center">
@@ -3223,6 +3225,7 @@ $("file").addEventListener("change", e => {
   const f = e.target.files[0];
   if (f) openFile(f);
 });
+$("badge").src = $("icon").href;
 $("example").addEventListener("change", async e => {
   const menu = e.target, name = menu.value;
   if (!name) return;
