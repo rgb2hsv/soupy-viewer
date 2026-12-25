@@ -13,3 +13,14 @@ is within a number of pixels, or those of one level. The Level of detail section
 freezes the choice to look at it from elsewhere.
 
 antsy-library has this repo as a submodule, `external/soupy-viewer`.
+
+## Examples
+
+[`docs/examples`](docs/examples) holds files to try: drop one on the page, or serve `docs` and open it by its URL.
+
+```bash
+python3 -m http.server --directory docs
+```
+
+- `metasphere.mlod`: <http://localhost:8000/?file=examples/metasphere.mlod>. meshlet-viewer's `metasphere.ply` (132,524
+  triangles) in 11 levels of detail, built by `meshlet-optimizer metasphere.ply -o metasphere.mlod`.
