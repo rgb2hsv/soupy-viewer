@@ -1,0 +1,2878 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Soupy Viewer</title>
+<!--
+  Soupy Viewer ("soupy"): a viewer for gsoup's scenes, in a browser:
+  - .zsoup files (gsoup.CompressSpringlSoup's output: a zip of a glTF whose GSOUP_springl_atlas extension holds a
+    compressed springl soup, and its atlas pages), drawn the way the trainer's splat renderer draws them
+    (antsy-library's src/raster/fog/splat_math.hpp, splat_kernels.cu): each springl is projected to the screen, with an
+    optical depth of `peak` inside its projected rectangle and peak exp(-(t / w)^n / 2) at t pixels past it; its color is
+    the cell its pixel's ray meets, plus the harmonics seen from the eye toward its center.
+  - gsoup soup PLYs (gsoup.TrainSpringlSoup's soup.ply: separate quads with their own grids of colors), drawn the same
+    way with nothing quantized: the colors in a half-float atlas.
+  - Gaussian splats in a 3DGS .ply (x, y, z, f_dc_*, f_rest_*, opacity, scale_*, rot_*), drawn as 3DGS and OpenSplat draw
+    them: each Gaussian's covariance projected to the screen, with 0.3 px² of blur, alpha at most 0.999.
+  - Meshes in a .ply (faces of any size, with colors on vertices or faces, and normals if it has them), opaque.
+  - Point clouds in a .ply (vertices with no faces and none of a Gaussian's fields, such as COLMAP's fused.ply, with
+    colors and normals if it has them): each point a round disc facing the camera, or a right cone whose tip is the
+    point and points toward the camera's plane (where neighbors overlap, they meet along lines, as in a Voronoi
+    diagram), or a sphere (each pixel's depth displaced onto the ball's front, so neighbors meet where they intersect),
+    opaque, its normal the file's or, without one, a sphere's (or the cone's).
+  Springls and Gaussians are composited far to near by their centers' depth, in float, clamped to 0 to 1 only at the
+  end.
+
+  WebGPU when the browser has it: the depths are sorted on the GPU, with a radix sort in compute shaders (4 bits a pass,
+  8 passes, each a count, a scan and a stable scatter). Otherwise WebGL2, sorting on the CPU (a radix sort, 11 bits a
+  pass). ?renderer=webgl picks WebGL2. See antsy-library's
+  docs/superpowers/specs/2026-12-24-springl-atlas-design.md for the .zsoup format. No dependencies: open it in a
+  browser, then drop a file on it, or give one as ?file=<url>.
+  &camera=qw,qx,qy,qz,tx,ty,tz,fx,fy,cx,cy,width,height views it from a COLMAP camera (world to camera) at its own size.
+-->
+<style>
+  :root { --panel: #1d1f24; --line: #30333a; --text: #d9dce1; --dim: #8b919c; --accent: #6aa7ff; }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; background: #111; color: var(--text); font: 13px/1.4 system-ui, sans-serif; overflow: hidden; }
+  #view { position: absolute; inset: 0 320px 0 0; display: flex; align-items: center; justify-content: center; background: #0c0d0f; touch-action: none; }
+  body.hidden-panel #view { right: 0; }
+  canvas { display: block; }
+  #panel { position: absolute; top: 0; right: 0; bottom: 0; width: 320px; background: var(--panel); border-left: 1px solid var(--line); overflow-y: auto; overflow-x: hidden; }
+  body.hidden-panel #panel { display: none; }
+  #panel h1 { font-size: 15px; margin: 0; padding: 14px 16px; border-bottom: 1px solid var(--line); display: flex; justify-content: space-between; align-items: center; }
+  #panel h1 span { color: var(--dim); font-weight: normal; font-size: 12px; }
+  section { padding: 10px 16px 12px; border-bottom: 1px solid var(--line); }
+  section h2 { font-size: 11px; text-transform: uppercase; letter-spacing: .06em; color: var(--dim); margin: 0 0 8px; font-weight: 600; }
+  .row { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin: 6px 0; }
+  .row > * { min-width: 0; }
+  .row label { color: var(--text); flex: 1 1 auto; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .row output { color: var(--dim); font-variant-numeric: tabular-nums; min-width: 2.5em; text-align: right; flex: none; }
+  dl { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 3px 12px; margin: 0; }
+  dt, dd { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  dt { color: var(--dim); }
+  dd { margin: 0; text-align: right; font-variant-numeric: tabular-nums; }
+  button, select, input[type=color] { background: #2a2d34; color: var(--text); border: 1px solid #3a3e47; border-radius: 4px; padding: 4px 10px; font: inherit; cursor: pointer; }
+  button:hover, select:hover { border-color: var(--accent); }
+  input[type=range] { width: 130px; flex: 0 1 130px; accent-color: var(--accent); }
+  select { max-width: 150px; text-overflow: ellipsis; }
+  input[type=checkbox] { accent-color: var(--accent); }
+  input[type=color] { padding: 0 2px; width: 44px; height: 24px; }
+  .buttons { display: flex; gap: 8px; flex-wrap: wrap; }
+  #drop { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; pointer-events: none; color: var(--dim); font-size: 15px; text-align: center; }
+  body.dragging::after { content: ""; position: fixed; inset: 0; z-index: 10; pointer-events: none; background: rgba(106, 167, 255, .12); outline: 2px dashed var(--accent); outline-offset: -8px; }
+  body.dragging #drop { color: var(--text); }
+  /* Loading: the file's name, the stage, and a bar that fills as bytes arrive (or slides while a stage can't say how far it is) */
+  #progress { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); width: min(420px, calc(100% - 48px));
+    padding: 14px 16px 16px; border: 1px solid #2f333b; border-radius: 8px; background: rgba(23, 25, 30, .92);
+    box-shadow: 0 6px 24px rgba(0, 0, 0, .45); pointer-events: none; }
+  #progress[hidden] { display: none; }
+  #progress .what { display: flex; gap: 12px; align-items: baseline; margin-bottom: 10px; font-size: 12px; }
+  #progressName { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text); font-weight: 600; }
+  #progressText { flex: none; color: var(--dim); font-variant-numeric: tabular-nums; }
+  #progress .track { height: 6px; border-radius: 3px; background: #2a2d34; overflow: hidden; }
+  #progressFill { height: 100%; width: 0; border-radius: 3px; background: var(--accent); transition: width .15s linear; }
+  /* a transform, which the compositor keeps animating while a decode holds the page */
+  #progressFill.sliding { width: 30%; transition: none; animation: progress-slide 1.1s ease-in-out infinite; }
+  @keyframes progress-slide { from { transform: translateX(-100%); } to { transform: translateX(340%); } }
+  @media (prefers-reduced-motion: reduce) { #progressFill.sliding { width: 100%; opacity: .45; animation: none; } }
+  #error { color: #ff8a80; white-space: pre-wrap; }
+  #tools { position: absolute; top: 10px; right: 330px; z-index: 2; display: flex; gap: 6px; }
+  body.hidden-panel #tools { right: 10px; }
+  #tools button { padding: 2px 8px; height: 26px; display: inline-flex; align-items: center; }
+  button svg { width: 15px; height: 15px; flex: none; }
+  #open { display: inline-flex; align-items: center; gap: 6px; }
+  #toggle .in, body.hidden-panel #toggle .out { display: none; }
+  body.hidden-panel #toggle .in { display: inline; }
+  kbd { background: #2a2d34; border: 1px solid #3a3e47; border-radius: 3px; padding: 0 3px; font-size: 11px; }
+  .color-only.off { opacity: .45; }
+</style>
+</head>
+<body>
+<div id="view">
+  <canvas id="canvas"></canvas>
+  <div id="drop">Drop a .zsoup, or a soup, splat, mesh or point cloud .ply, anywhere in the window, or open one from the panel</div>
+  <div id="progress" role="progressbar" aria-label="Loading" hidden>
+    <div class="what"><span id="progressName"></span><span id="progressText"></span></div>
+    <div class="track"><div id="progressFill"></div></div>
+  </div>
+</div>
+<div id="tools">
+  <button id="toggle" title="Hide the panel" aria-label="Hide the panel"><svg viewBox="0 0 16 16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><g class="out"><path d="M9.5 2.5h4v4M13.5 2.5l-4.5 4.5M6.5 13.5h-4v-4M2.5 13.5l4.5-4.5"/></g><g class="in"><path d="M13 7h-4v-4M9 7l4.5-4.5M3 9h4v4M7 9l-4.5 4.5"/></g></svg></button>
+</div>
+<div id="panel">
+  <h1>Soupy Viewer <span>soups, splats, meshes, points</span></h1>
+  <section>
+    <h2>File</h2>
+    <div class="buttons" style="justify-content: center">
+      <button id="open" title="Open a .zsoup or .ply"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M1.5 3.5h4l1.5 1.5h7.5v8h-13z" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"/><path d="M1.5 7h13" stroke="currentColor" stroke-width="1.3"/></svg>Open .zsoup or .ply…</button>
+      <input id="file" type="file" accept=".zsoup,.ply" hidden>
+    </div>
+    <div id="error"></div>
+    <dl id="info" style="margin-top: 8px"></dl>
+  </section>
+  <section>
+    <h2>Display</h2>
+    <div class="row"><label for="mode">Shading</label>
+      <select id="mode"><option value="0">Color</option><option value="1">Matcap</option><option value="2">Normals</option><option value="3">Depth</option></select></div>
+    <div class="row"><label for="outline" id="outlineLabel" title="Each springl's rectangle, each polygon's edges, each Gaussian's 2σ ellipse, or a ring around each point">Wireframe</label><input id="outline" type="checkbox"></div>
+    <div class="row"><label for="lineWidth" title="The wireframe's width in world units, from a hundredth to three times the scene's typical springl, Gaussian, edge or point spacing">Line width</label><input id="lineWidth" type="range" min="-2" max="0.5" step="0.05" value="-1"><output id="lineWidthOut">—</output></div>
+    <div class="row" data-for="points"><label for="pointShape" title="Disc: a round disc facing the camera at each point. Cone: a right cone under each point, its tip the point and pointing toward the camera's plane, as deep as it is wide: where neighbors overlap, they meet along lines (the nearer reaching further), as in a Voronoi diagram. Sphere: a ball around each point, its depth displaced per pixel, so neighbors meet where their spheres intersect">Point shape</label>
+      <select id="pointShape"><option value="disc">Disc</option><option value="cone">Cone</option><option value="sphere">Sphere</option></select></div>
+    <div class="row" data-for="points"><label for="pointSize" title="Each point's diameter in world units, from a tenth to ten times the points' spacing (estimated from their number and the scene's size)">Point size</label><input id="pointSize" type="range" min="-1" max="1" step="0.05" value="0"><output id="pointSizeOut">—</output></div>
+    <div class="row" data-for="soup"><label for="cells">Outline cells</label><input id="cells" type="checkbox"></div>
+    <div class="row color-only" data-for="soup splats"><label for="harmonics">View-dependent color</label><input id="harmonics" type="checkbox" checked></div>
+    <div class="row color-only" data-for="soup splats"><label for="degree">Harmonics degree</label><select id="degree"></select></div>
+    <div class="row color-only" data-for="soup"><label for="overflow">Colors past 0 to 1</label><input id="overflow" type="checkbox" checked></div>
+    <div class="row" data-for="soup splats"><label for="opacity">Opacity</label><input id="opacity" type="range" min="0" max="2" step="0.01" value="1"><output id="opacityOut">1.00</output></div>
+    <div class="row" data-for="soup splats"><label for="blur">Blur (px²)</label><input id="blur" type="range" min="0" max="2" step="0.05" value="0.3"><output id="blurOut">0.30</output></div>
+    <div class="row"><label for="background">Background</label><input id="background" type="color" value="#000000"></div>
+  </section>
+  <section>
+    <h2>Camera</h2>
+    <div class="row"><label for="fov">Field of view</label><input id="fov" type="range" min="10" max="120" step="1" value="60"><output id="fovOut">60°</output></div>
+    <div class="row"><label for="up">Up axis</label><select id="up"><option value="-y">−y (COLMAP)</option><option value="y">+y</option><option value="z">+z</option><option value="-z">−z</option></select></div>
+    <div class="row"><label for="spin" title="Turn the camera around the up axis">Auto-rotate</label><input id="spin" type="checkbox"></div>
+    <div class="row"><label for="spinSpeed">Rotation speed</label><input id="spinSpeed" type="range" min="-90" max="90" step="1" value="20"><output id="spinSpeedOut">20°/s</output></div>
+    <div class="row"><label for="scale">Resolution</label><select id="scale"><option value="1">Screen</option><option value="0.5">Half</option><option value="2">Double</option></select></div>
+    <div class="buttons" style="margin-top: 8px">
+      <button id="reset" title="Frame the scene again, or go back to the URL's camera">Reset view</button>
+      <button id="save" title="Save the view as a PNG">Save PNG</button>
+    </div>
+  </section>
+  <section>
+    <h2>Stats</h2>
+    <dl id="stats"></dl>
+  </section>
+  <section id="help" style="color: var(--dim); font-size: 12px" title="URL: ?file=<url> (.zsoup or .ply), &camera=qw,qx,qy,qz,tx,ty,tz,fx,fy,cx,cy,width,height (a COLMAP camera, world to camera), &renderer=webgl">
+    Drag: orbit, shift-drag: pan, scroll: zoom<br>
+    <kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> move, <kbd>Q</kbd> <kbd>E</kbd> down, up, <kbd>Shift</kbd> faster
+  </section>
+</div>
+
+<!-- ======================== WebGL2: shaders (each is put after gl-header and gl-common) ======================== -->
+<script id="gl-header" type="x-shader/x-glsl">#version 300 es
+precision highp float;
+precision highp int;
+precision highp sampler2D;
+precision highp usampler2D;
+precision highp sampler2DArray;
+precision highp isampler2DArray;
+</script>
+
+<script id="gl-common" type="x-shader/x-glsl">
+const float Pi = 3.141592653589793, Near = 0.01, Cutoff = 4.5;
+
+float expm1(float x) { return abs(x) < 1e-4 ? x + 0.5 * x * x : exp(x) - 1.0; }
+
+// The basis, signs and order of src/raster/fog/fog_sh.hpp (and 3DGS's), for a unit direction from the eye.
+void shBasis(vec3 d, out float Y[16]) {
+  float x = d.x, y = d.y, z = d.z, xx = x * x, yy = y * y, zz = z * z;
+  Y[0] = 0.28209479177387814;
+  Y[1] = -0.4886025119029199 * y; Y[2] = 0.4886025119029199 * z; Y[3] = -0.4886025119029199 * x;
+  Y[4] = 1.0925484305920792 * x * y; Y[5] = -1.0925484305920792 * y * z; Y[6] = 0.31539156525252005 * (2.0 * zz - xx - yy);
+  Y[7] = -1.0925484305920792 * x * z; Y[8] = 0.5462742152960396 * (xx - yy);
+  Y[9] = -0.5900435899266435 * y * (3.0 * xx - yy); Y[10] = 2.890611442640554 * x * y * z;
+  Y[11] = -0.4570457994644658 * y * (4.0 * zz - xx - yy); Y[12] = 0.3731763325901154 * z * (2.0 * zz - 3.0 * xx - 3.0 * yy);
+  Y[13] = -0.4570457994644658 * x * (4.0 * zz - xx - yy); Y[14] = 1.445305721320277 * z * (xx - yy);
+  Y[15] = -0.5900435899266435 * x * (xx - 3.0 * yy);
+}
+
+// A clay matcap from the camera's view of a normal (x right, y down, z forward, turned toward the eye).
+vec3 matcap(vec3 n) {
+  vec3 light = normalize(vec3(-0.45, -0.6, -0.65)), halfway = normalize(light + vec3(0.0, 0.0, -1.0));
+  float diffuse = max(dot(n, light), 0.0), fill = 0.5 + 0.15 * n.y;
+  float specular = pow(max(dot(n, halfway), 0.0), 48.0), rim = pow(1.0 - abs(n.z), 3.0);
+  return vec3(0.78, 0.74, 0.70) * (0.18 * fill + 0.8 * diffuse) + 0.3 * specular + 0.18 * rim;
+}
+// Turbo (Google's polynomial fit), from 0 (far, blue) to 1 (near, red).
+vec3 turbo(float x) {
+  x = clamp(x, 0.0, 1.0);
+  vec4 v4 = vec4(1.0, x, x * x, x * x * x);
+  vec2 v2 = v4.zw * v4.z;
+  return vec3(dot(v4, vec4(0.13572138, 4.61539260, -42.66032258, 132.13108234)) + dot(v2, vec2(-152.94239396, 59.28637943)),
+              dot(v4, vec4(0.09140261, 2.19418839, 4.84296658, -14.18503333)) + dot(v2, vec2(4.27729857, 2.82956604)),
+              dot(v4, vec4(0.10667330, 12.64194608, -60.58204836, 110.36276771)) + dot(v2, vec2(-89.90310912, 27.34824973)));
+}
+const vec3 WireColor = vec3(0.35, 0.85, 1.0);
+// How much of a pixel a line covers: the line reaches `reach` (world units) from where d = 0, d is this pixel's world
+// distance from there and `pixel` the world size of a pixel there, for antialiasing.
+float lineCover(float d, float pixel, float reach) { return clamp(0.5 + (reach - d) / max(pixel, 1e-20), 0.0, 1.0); }
+</script>
+
+<script id="gl-soup-vertex" type="x-shader/x-vertex">
+uniform sampler2D uPoly;   // 6 texels a springl: center and tau0; offsets 0 and 1; front and back tiles; harmonic rows
+uniform sampler2D uSh;     // 15 texels a side with harmonics: the rest of each basis (RGB)
+uniform int uDataWidth;
+uniform mat3 uR;           // world to camera (x right, y down, z forward)
+uniform vec3 uT;
+uniform vec3 uEye;
+uniform vec4 uLens;        // fx, fy, cx, cy in pixels (pixel centers at +0.5)
+uniform vec2 uSize;
+uniform float uSigma, uExponent, uBlur, uOpacity;
+uniform vec3 uJ;           // makeFogConst's j[0..2]
+uniform int uBases;        // 1 for none, 4, 9 or 16
+
+in uint aId;
+
+flat out vec3 vCorner[4];  // pixel x, y and 1 / depth, turning with a positive area
+flat out vec2 vShape;      // peak, width (the falloff's width in pixels, times the depth)
+flat out vec4 vTile;       // cells along a side, layer, texel x and y of the tile's corner
+flat out vec3 vSh;         // the harmonics' part of the color
+flat out vec3 vP0, vE0, vE1; // corner 0 and the edges to corners 1 and 3, in camera space
+flat out vec3 vNormal, vNormalCamera; // the seen side's normal, toward the eye: in the world and the camera's axes
+
+vec4 fetch(int i) { return texelFetch(uPoly, ivec2(i % uDataWidth, i / uDataWidth), 0); }
+vec3 rest(int row, int b) { int i = row * 15 + b - 1; return texelFetch(uSh, ivec2(i % uDataWidth, i / uDataWidth), 0).rgb; }
+
+void cull() { gl_Position = vec4(2.0, 2.0, 2.0, 1.0); }
+
+void main() {
+  int base = int(aId) * 6;
+  vec4 t0 = fetch(base);
+  vec3 center = t0.xyz, o0 = fetch(base + 1).xyz, o1 = fetch(base + 2).xyz;
+  float tau0 = t0.w * uOpacity;
+  vec3 w[4] = vec3[4](center + o0, center + o1, center - o0, center - o1);
+  vec3 v[4];
+  for (int k = 0; k < 4; k++) {
+    v[k] = uR * w[k] + uT;
+    // The trainer clips at the near plane; a springl that reaches it is left out here.
+    if (v[k].z < Near) { cull(); return; }
+  }
+  // The side the eye sees (gridBack): behind the plane that corners 0, 1 and 3 turn counterclockwise in is the back.
+  vec3 normal = normalize(cross(w[1] - w[0], w[3] - w[0]));
+  bool back = dot(normal, uEye - w[0]) < 0.0;
+  vNormal = back ? -normal : normal;
+  vNormalCamera = uR * vNormal;
+  vec4 tile = fetch(base + (back ? 4 : 3));
+  vec4 rows = fetch(base + 5);
+  float row = back ? rows.y : rows.x;
+  vTile = tile;
+  vSh = vec3(0.0);
+  if (row >= 0.0 && uBases > 1) {
+    float Y[16];
+    shBasis(normalize(center - uEye), Y);
+    for (int b = 1; b < 16; b++) {
+      if (b >= uBases) break;
+      vSh += rest(int(row), b) * Y[b];
+    }
+  }
+
+  // projectPolygon: the total optical depth of thin fog in square pixels, over the 2D falloff's total.
+  float face = 0.0, surface = 0.0;
+  vec3 middle = vec3(0.0);
+  for (int k = 1; k < 3; k++) {
+    vec3 a = v[k] - v[0], b = v[k + 1] - v[0];
+    float size = 0.5 * length(cross(a, b));
+    face += size / (v[0].z * v[k].z * v[k + 1].z);
+    surface += size;
+    middle += size * (v[0] + v[k] + v[k + 1]) / 3.0;
+  }
+  middle = surface > 0.0 ? middle / surface : 0.25 * (v[0] + v[1] + v[2] + v[3]);
+  float z = max(middle.z, Near), distance = max(length(middle), Near);
+  vec2 pixel[4];
+  for (int k = 0; k < 4; k++) pixel[k] = uLens.xy * v[k].xy / v[k].z;
+  float area = 0.0, perimeter2 = 0.0, perimeter3 = 0.0;
+  for (int k = 0; k < 4; k++) {
+    int next = (k + 1) % 4;
+    vec2 a = pixel[k] - pixel[0], b = pixel[next] - pixel[0];
+    area += 0.5 * (a.x * b.y - a.y * b.x);
+    perimeter2 += length(pixel[next] - pixel[k]);
+    perimeter3 += length(v[next] - v[k]);
+  }
+  bool flip = area < 0.0;
+  area = abs(area);
+  float pixelScale = uLens.x * uLens.y * distance;
+  float edges = uSigma * (Pi * uJ.y * perimeter3 + 4.0 * Pi * uJ.z * uSigma) / (z * z * z);
+  float total = pixelScale * (face + edges / (2.0 * uJ.x));
+  float focalSigma = uSigma * 0.5 * (uLens.x + uLens.y);
+  float wide = sqrt(focalSigma * focalSigma / (z * z) + uBlur);
+  float peak = total / (area + perimeter2 * wide * uJ.x + 2.0 * Pi * uJ.y * wide * wide);
+  vShape = vec2(peak * tau0, focalSigma);
+
+  vec2 low = vec2(1e30), high = vec2(-1e30);
+  float most = 0.0;
+  for (int k = 0; k < 4; k++) {
+    int from = flip ? 3 - k : k;
+    vec2 p = pixel[from] + uLens.zw - 0.5;
+    vCorner[k] = vec3(p, 1.0 / v[from].z);
+    low = min(low, p);
+    high = max(high, p);
+    most = max(most, 1.0 / v[from].z);
+  }
+  // Past the cutoff, where (t / w)^n / 2 = 4.5, there's nothing to draw.
+  float widest = sqrt(focalSigma * most * focalSigma * most + uBlur);
+  float reach = widest * pow(2.0 * Cutoff, 1.0 / uExponent) + 1.0;
+  low -= reach;
+  high += reach;
+  if (high.x < -0.5 || high.y < -0.5 || low.x > uSize.x || low.y > uSize.y) { cull(); return; }
+  vec2 at = vec2((gl_VertexID & 1) != 0 ? high.x : low.x, (gl_VertexID & 2) != 0 ? high.y : low.y);
+  gl_Position = vec4((at.x + 0.5) / uSize.x * 2.0 - 1.0, 1.0 - (at.y + 0.5) / uSize.y * 2.0, 0.0, 1.0);
+  vP0 = v[0];
+  vE0 = v[1] - v[0];
+  vE1 = v[3] - v[0];
+}
+</script>
+
+<script id="gl-soup-fragment" type="x-shader/x-fragment">
+uniform sampler2DArray uAtlas;  // the atlas pages, RGBA8, one layer each
+uniform isampler2DArray uOver;  // how far each texel's colors are past 0 to 1, in steps of uOverStep
+uniform float uOverStep;
+uniform vec4 uLens;
+uniform vec2 uSize, uDepthRange;
+uniform float uExponent, uBlur, uBeyond;
+uniform int uMode;              // 0 color, 1 matcap, 2 normals, 3 depth
+uniform bool uOverflow, uCells, uOutline;
+uniform float uLineWidth;       // the wireframe's width, in world units
+
+flat in vec3 vCorner[4];
+flat in vec2 vShape;
+flat in vec4 vTile;
+flat in vec3 vSh;
+flat in vec3 vP0, vE0, vE1;
+flat in vec3 vNormal, vNormalCamera;
+
+out vec4 outColor;
+
+// Where this pixel's ray (direction d from the eye) meets the springl's plane, in the camera's axes; a ray that misses
+// it goes off toward a side, as gridCellAt takes it.
+vec3 planeHit(vec3 d) {
+  vec3 n = cross(vE0, vE1);
+  float q = dot(n, d), h = dot(n, vP0);
+  return q != 0.0 && h / q > 0.0 ? d * (h / q) : vP0 + (d - n * (q / dot(n, n))) * 1e6;
+}
+// The hit's (u, v) across the widened grid (gridEye).
+vec2 gridUV(vec3 hit, float beyond) {
+  vec3 o = hit - vP0;
+  float l0 = length(vE0), l1 = length(vE1);
+  return vec2((dot(o, vE0) / l0 + beyond) / (l0 + 2.0 * beyond), (dot(o, vE1) / l1 + beyond) / (l1 + 2.0 * beyond));
+}
+
+void main() {
+  // Pixels as the trainer numbers them: from the top left, whole numbers at their centers.
+  vec2 p = vec2(gl_FragCoord.x - 0.5, uSize.y - gl_FragCoord.y - 0.5);
+  int n = max(int(vTile.x), 1);
+  vec3 hit = planeHit(vec3((p.x - (uLens.z - 0.5)) / uLens.x, (p.y - (uLens.w - 0.5)) / uLens.y, 1.0));
+  vec2 uv = gridUV(hit, uBeyond) * float(n), uvWidth = fwidth(uv);
+  // The hit's world distance to the rectangle's edges, in its plane (before any discard, for the derivative).
+  vec3 o = hit - vP0;
+  float l0 = length(vE0), l1 = length(vE1), s0 = dot(o, vE0) / l0, s1 = dot(o, vE1) / l1;
+  float toEdge = min(min(s0, l0 - s0), min(s1, l1 - s1)), edgePixel = fwidth(toEdge);
+
+  // polygonSplat, without centered edges: peak inside, peak exp(-(t / w)^n / 2) at distance t outside.
+  float best = 1e30, bestT = 0.0;
+  int edge = 0;
+  bool inside = true;
+  for (int k = 0; k < 4; k++) {
+    vec3 a = vCorner[k], b = vCorner[(k + 1) % 4];
+    vec2 e = b.xy - a.xy, q = p - a.xy;
+    float ee = dot(e, e), t = ee > 0.0 ? clamp(dot(q, e) / ee, 0.0, 1.0) : 0.0;
+    vec2 d = q - t * e;
+    float d2 = dot(d, d);
+    if (d2 < best) { best = d2; bestT = t; edge = k; }
+    if (e.x * q.y - e.y * q.x < 0.0) inside = false;
+  }
+  float tau = vShape.x;
+  if (!inside) {
+    float inverse = mix(vCorner[edge].z, vCorner[(edge + 1) % 4].z, bestT);
+    float w0 = vShape.y * inverse, u2 = best / (w0 * w0 + uBlur);
+    float un = uExponent == 2.0 ? u2 : pow(u2, 0.5 * uExponent);
+    if (0.5 * un > Cutoff) discard;
+    tau *= exp(-0.5 * un);
+  }
+  float alpha = -expm1(-tau);
+
+  vec3 color;
+  if (uMode == 1) color = matcap(normalize(vNormalCamera));
+  else if (uMode == 2) color = 0.5 + 0.5 * normalize(vNormal);
+  else if (uMode == 3) color = turbo(1.0 - (hit.z - uDepthRange.x) / max(uDepthRange.y - uDepthRange.x, 1e-9));
+  else {
+    color = vec3(0.5);
+    if (vTile.x > 0.0) {
+      ivec2 cell = clamp(ivec2(floor(uv)), ivec2(0), ivec2(n - 1));
+      ivec3 texel = ivec3(int(vTile.z) + 1 + cell.x, int(vTile.w) + 1 + cell.y, int(vTile.y));
+      color = texelFetch(uAtlas, texel, 0).rgb;
+      if (uOverflow) color += vec3(texelFetch(uOver, texel, 0).rgb) * uOverStep;
+    }
+    color = max(color + vSh, 0.0);
+  }
+  if (uCells && vTile.x > 0.0) {
+    vec2 f = fract(uv), toEdge = min(f, 1.0 - f) / max(uvWidth, vec2(1e-6));
+    if (min(toEdge.x, toEdge.y) < 0.75 && all(greaterThan(uv, vec2(0.0))) && all(lessThan(uv, vec2(n)))) color *= 0.35;
+  }
+  if (uOutline) {
+    // A band uLineWidth wide inside the rectangle's edges.
+    float cover = lineCover(toEdge, edgePixel, uLineWidth) * clamp(0.5 + toEdge / max(edgePixel, 1e-20), 0.0, 1.0);
+    color = mix(color, WireColor, cover);
+    alpha = mix(alpha, max(alpha, 0.9), cover);
+  }
+  if (alpha < 1.0 / 1024.0) discard;
+  outColor = vec4(color * alpha, alpha);
+}
+</script>
+
+<script id="gl-splat-vertex" type="x-shader/x-vertex">
+uniform sampler2D uSplat;  // 4 texels a Gaussian: center and opacity; covariance xx xy xz yy; yz zz and normal x y; base color and normal z
+uniform usampler2D uShHalf; // the rest of the harmonics, 8 half floats a texel, uShTexels texels a Gaussian, (b - 1) * 3 + c
+uniform int uDataWidth, uShTexels;
+uniform mat3 uR;
+uniform vec3 uT, uEye;
+uniform vec4 uLens;
+uniform vec2 uSize;
+uniform float uBlur, uOpacity;
+uniform int uBases;
+
+in uint aId;
+
+flat out vec2 vMean;       // the center, in pixels numbered from the top left, whole numbers at their centers
+flat out vec3 vConic;      // the inverse of the 2D covariance: xx, xy, yy
+flat out float vOpacity, vDepth;
+flat out vec3 vColor, vNormal, vNormalCamera;
+
+vec4 fetch(int i) { return texelFetch(uSplat, ivec2(i % uDataWidth, i / uDataWidth), 0); }
+uvec4 fetchSh(int i) { return texelFetch(uShHalf, ivec2(i % uDataWidth, i / uDataWidth), 0); }
+void cull() { gl_Position = vec4(2.0, 2.0, 2.0, 1.0); }
+
+void main() {
+  int id = int(aId), base = id * 4;
+  vec4 a0 = fetch(base), a1 = fetch(base + 1), a2 = fetch(base + 2), a3 = fetch(base + 3);
+  vec3 t = uR * a0.xyz + uT;
+  if (t.z < Near) { cull(); return; }
+  // 3DGS's projection: the Jacobian at the center (clamped a little past the view, as 3DGS clamps it), then blur.
+  float fx = uLens.x, fy = uLens.y;
+  float limX = 1.3 * max(uLens.z, uSize.x - uLens.z) / fx, limY = 1.3 * max(uLens.w, uSize.y - uLens.w) / fy;
+  float tx = clamp(t.x / t.z, -limX, limX) * t.z, ty = clamp(t.y / t.z, -limY, limY) * t.z;
+  mat3 rows = transpose(uR);
+  vec3 m0 = (fx / t.z) * rows[0] - (fx * tx / (t.z * t.z)) * rows[2];
+  vec3 m1 = (fy / t.z) * rows[1] - (fy * ty / (t.z * t.z)) * rows[2];
+  mat3 S = mat3(a1.x, a1.y, a1.z, a1.y, a1.w, a2.x, a1.z, a2.x, a2.y);
+  vec3 s0 = S * m0, s1 = S * m1;
+  float a = dot(m0, s0) + uBlur, b = dot(m0, s1), c = dot(m1, s1) + uBlur, det = a * c - b * b;
+  if (!(det > 0.0)) { cull(); return; }
+  vConic = vec3(c, -b, a) / det;
+  float mid = 0.5 * (a + c), radius = ceil(3.0 * sqrt(mid + sqrt(max(0.1, mid * mid - det))));
+  vMean = vec2(fx * t.x / t.z + uLens.z - 0.5, fy * t.y / t.z + uLens.w - 0.5);
+  vec2 low = vMean - radius, high = vMean + radius;
+  if (high.x < -0.5 || high.y < -0.5 || low.x > uSize.x || low.y > uSize.y) { cull(); return; }
+  vOpacity = a0.w * uOpacity;
+  vDepth = t.z;
+  vec3 normal = vec3(a2.z, a2.w, a3.w);
+  if (dot(normal, uEye - a0.xyz) < 0.0) normal = -normal;
+  vNormal = normal;
+  vNormalCamera = uR * normal;
+  vec3 color = a3.rgb;
+  if (uBases > 1) {
+    float Y[16], h[48];
+    shBasis(normalize(a0.xyz - uEye), Y);
+    for (int k = 0; k < 6; k++) {
+      if (k >= uShTexels) break;
+      uvec4 q = fetchSh(id * uShTexels + k);
+      for (int j = 0; j < 4; j++) {
+        vec2 two = unpackHalf2x16(q[j]);
+        h[k * 8 + j * 2] = two.x;
+        h[k * 8 + j * 2 + 1] = two.y;
+      }
+    }
+    for (int b = 1; b < 16; b++) {
+      if (b >= uBases) break;
+      color += vec3(h[(b - 1) * 3], h[(b - 1) * 3 + 1], h[(b - 1) * 3 + 2]) * Y[b];
+    }
+  }
+  vColor = max(color, 0.0);
+  vec2 at = vec2((gl_VertexID & 1) != 0 ? high.x : low.x, (gl_VertexID & 2) != 0 ? high.y : low.y);
+  gl_Position = vec4((at.x + 0.5) / uSize.x * 2.0 - 1.0, 1.0 - (at.y + 0.5) / uSize.y * 2.0, 0.0, 1.0);
+}
+</script>
+
+<script id="gl-splat-fragment" type="x-shader/x-fragment">
+uniform vec2 uSize, uDepthRange;
+uniform vec4 uLens;
+uniform int uMode;
+uniform bool uOutline;
+uniform float uLineWidth;  // the wireframe's width, in world units
+flat in vec2 vMean;
+flat in vec3 vConic;
+flat in float vOpacity, vDepth;
+flat in vec3 vColor, vNormal, vNormalCamera;
+out vec4 outColor;
+
+void main() {
+  vec2 p = vec2(gl_FragCoord.x - 0.5, uSize.y - gl_FragCoord.y - 0.5), d = vMean - p;
+  float power = -0.5 * (vConic.x * d.x * d.x + vConic.z * d.y * d.y) - vConic.y * d.x * d.y;
+  float sigmas = sqrt(max(-2.0 * power, 0.0)), sigmasSlope = length(vec2(dFdx(sigmas), dFdy(sigmas)));
+  if (power > 0.0) discard;
+  float alpha = min(0.999, vOpacity * exp(power));
+  vec3 color;
+  if (uMode == 1) color = matcap(normalize(vNormalCamera));
+  else if (uMode == 2) color = 0.5 + 0.5 * normalize(vNormal);
+  else if (uMode == 3) color = turbo(1.0 - (vDepth - uDepthRange.x) / max(uDepthRange.y - uDepthRange.x, 1e-9));
+  else color = vColor;
+  if (uOutline) {
+    // The 2-sigma ellipse, uLineWidth wide: pixels from it, in world units at the Gaussian's depth.
+    float pixel = vDepth / uLens.x, cover = lineCover(abs(sigmas - 2.0) / max(sigmasSlope, 1e-20) * pixel, pixel, 0.5 * uLineWidth);
+    color = mix(color, WireColor, cover);
+    alpha = mix(alpha, max(alpha, 0.9), cover);
+  }
+  if (alpha < 1.0 / 255.0) discard;
+  outColor = vec4(color * alpha, alpha);
+}
+</script>
+
+<script id="gl-mesh-vertex" type="x-shader/x-vertex">
+uniform mat3 uR;
+uniform vec3 uT;
+uniform vec4 uLens;
+uniform vec2 uSize;
+uniform float uNear;
+in vec3 aPosition;
+in vec4 aColor;            // RGB, and in A which of the triangle's edges are its polygon's (bit i: the edge facing corner i)
+in vec4 aNormal;           // 0 where the file has none
+out vec3 vWorld, vColor, vNormal, vBary;
+out float vDepth;
+flat out int vEdges;
+
+void main() {
+  vec3 t = uR * aPosition + uT;
+  vWorld = aPosition;
+  vDepth = t.z;
+  vColor = aColor.rgb;
+  vNormal = aNormal.xyz;
+  int corner = gl_VertexID % 3;
+  vBary = vec3(corner == 0, corner == 1, corner == 2);
+  vEdges = int(aColor.a * 255.0 + 0.5);
+  // Pixels from the top left, as the splats number them; depth 1 - 2 near / z (no far plane), w = z for perspective.
+  vec2 pixel = uLens.xy * t.xy + uLens.zw * t.z;
+  gl_Position = vec4(pixel.x / uSize.x * 2.0 - t.z, t.z - pixel.y / uSize.y * 2.0, t.z - 2.0 * uNear, t.z);
+}
+</script>
+
+<script id="gl-mesh-fragment" type="x-shader/x-fragment">
+uniform mat3 uR;
+uniform vec3 uEye;
+uniform vec2 uDepthRange;
+uniform int uMode;
+uniform bool uOutline, uHasColor;
+uniform float uLineWidth;  // the wireframe's width, in world units
+in vec3 vWorld, vColor, vNormal, vBary;
+in float vDepth;
+flat in int vEdges;
+out vec4 outColor;
+
+void main() {
+  vec3 wx = dFdx(vWorld), wy = dFdy(vWorld), flat_ = cross(wx, wy);
+  vec3 n = normalize(dot(vNormal, vNormal) > 0.25 ? vNormal : flat_);
+  if (dot(n, uEye - vWorld) < 0.0) n = -n;
+  vec3 color;
+  if (uMode == 2) color = 0.5 + 0.5 * n;
+  else if (uMode == 3) color = turbo(1.0 - (vDepth - uDepthRange.x) / max(uDepthRange.y - uDepthRange.x, 1e-9));
+  else if (uMode == 0 && uHasColor) color = vColor;
+  else color = matcap(normalize(uR * n));
+  if (uOutline) {
+    // World distances to the edges: barycentric coordinates are affine in the triangle's plane, so their world gradient
+    // comes from the screen derivatives, and its length is 1 over the altitude.
+    float a = dot(wx, wx), b = dot(wx, wy), c = dot(wy, wy), det = max(a * c - b * b, 1e-30);
+    vec3 bx = dFdx(vBary), by = dFdy(vBary), altitude = inversesqrt(max((c * bx * bx - 2.0 * b * bx * by + a * by * by) / det, vec3(1e-30)));
+    vec3 d = vBary * altitude, pixel = fwidth(vBary) * altitude;
+    float cover = 0.0;
+    for (int i = 0; i < 3; i++) if ((vEdges & (1 << i)) != 0) cover = max(cover, lineCover(d[i], pixel[i], 0.5 * uLineWidth)); // half from each side of a shared edge
+    color = mix(color, WireColor, cover);
+  }
+  outColor = vec4(color, 1.0);
+}
+</script>
+
+<script id="gl-points-vertex" type="x-shader/x-vertex">
+uniform mat3 uR;
+uniform vec3 uT;
+uniform vec4 uLens;
+uniform vec2 uSize;
+uniform float uNear;
+uniform float uPointRadius;  // in world units
+in vec3 aPosition;            // a point's, one each instance
+in vec4 aColor;
+in vec4 aNormal;              // 0 where the file has none
+out vec2 vUv;
+out vec3 vColor, vNormal, vCenter;
+out float vRadius;
+
+void main() {
+  vec3 t = uR * aPosition + uT;
+  // A square facing the camera, at least 1.5 pixels across.
+  float radius = max(uPointRadius, 0.75 * t.z / uLens.x);
+  vec2 corner = vec2(float(gl_VertexID & 1), float(gl_VertexID >> 1)) * 2.0 - 1.0;
+  vUv = corner;
+  vColor = aColor.rgb;
+  vNormal = aNormal.xyz;
+  vCenter = t;
+  vRadius = radius;
+  vec3 c = vec3(t.xy + corner * radius, t.z);
+  vec2 pixel = uLens.xy * c.xy + uLens.zw * c.z;
+  gl_Position = vec4(pixel.x / uSize.x * 2.0 - c.z, c.z - pixel.y / uSize.y * 2.0, c.z - 2.0 * uNear, c.z);
+}
+</script>
+
+<script id="gl-points-fragment" type="x-shader/x-fragment">
+uniform mat3 uR;
+uniform vec2 uDepthRange;
+uniform int uMode;
+uniform bool uOutline, uHasColor;
+uniform float uLineWidth;  // the ring's width, in world units
+uniform float uNear;
+uniform int uShape;        // 0 a disc, 1 a right cone under each point (its tip the point, toward the camera's plane), 2 a sphere
+in vec2 vUv;
+in vec3 vColor, vNormal, vCenter;
+in float vRadius;
+out vec4 outColor;
+
+void main() {
+  float r2 = dot(vUv, vUv), r = sqrt(r2), pixel = fwidth(r) * vRadius;  // before the discard, as derivatives need
+  if (r2 > 1.0) discard;
+  // A cone's surface is as far behind its tip as it is out from its axis (45°): where cones meet, the nearer wins. A
+  // sphere's front is in front of its center: spheres meet where they intersect.
+  float z = vCenter.z + (uShape == 1 ? r * vRadius : uShape == 2 ? -sqrt(max(0.0, 1.0 - r2)) * vRadius : 0.0);
+  gl_FragDepth = 1.0 - uNear / z;  // as the vertex shader's projection has it at the disc
+  // As the camera sees it: the file's normal, turned toward the eye, else a sphere's or the cone's.
+  vec3 n;
+  if (dot(vNormal, vNormal) > 0.25) { n = normalize(uR * vNormal); if (dot(n, vCenter) > 0.0) n = -n; }
+  else if (uShape == 1) n = r > 1e-4 ? normalize(vec3(vUv / r, -1.0)) : vec3(0.0, 0.0, -1.0);
+  else n = vec3(vUv, -sqrt(1.0 - r2));
+  vec3 color;
+  if (uMode == 2) color = 0.5 + 0.5 * (n * uR);  // in world space
+  else if (uMode == 3) color = turbo(1.0 - (z - uDepthRange.x) / max(uDepthRange.y - uDepthRange.x, 1e-9));
+  else if (uMode == 0 && uHasColor) color = vColor;
+  else color = matcap(n);
+  if (uOutline) color = mix(color, WireColor, lineCover((1.0 - r) * vRadius, pixel, uLineWidth));
+  outColor = vec4(color, 1.0);
+}
+</script>
+
+<script id="gl-resolve-vertex" type="x-shader/x-vertex">
+void main() { vec2 p = vec2(float((gl_VertexID << 1) & 2), float(gl_VertexID & 2)); gl_Position = vec4(p * 2.0 - 1.0, 0.0, 1.0); }
+</script>
+<script id="gl-resolve-fragment" type="x-shader/x-fragment">
+uniform sampler2D uImage;
+out vec4 outColor;
+void main() { outColor = vec4(clamp(texelFetch(uImage, ivec2(gl_FragCoord.xy), 0).rgb, 0.0, 1.0), 1.0); }
+</script>
+
+<!-- ======================== WebGPU: shaders (each is put after gpu-common) ======================== -->
+<script id="gpu-common" type="text/wgsl">
+struct View {
+  r0: vec4f, r1: vec4f, r2: vec4f, t: vec4f, // world to camera: rows of R, and T
+  eye: vec4f,
+  lens: vec4f,                               // fx, fy, cx, cy in pixels (pixel centers at +0.5)
+  size: vec4f,                               // width, height, sigma, exponent
+  shape: vec4f,                              // blur, opacity, beyond, bases (1, 4, 9 or 16)
+  j: vec4f,                                  // makeFogConst's j[0..2], shading (0 color, 1 matcap, 2 normals, 3 depth)
+  flags: vec4f,                              // colors past 0 to 1, outline cells, wireframe, the mesh has colors
+  depth: vec4f,                              // the depth range the depth shading spans, the mesh's near plane, the step of `over`
+  counts: vec4u,                             // springls or Gaussians, workgroups across, harmonics texels a Gaussian
+  line: vec4f,                               // the wireframe's width in world units, a point's radius, its shape (0 disc, 1 cone, 2 sphere)
+}
+
+const Near = 0.01;
+const Pi = 3.141592653589793;
+const Cutoff = 4.5;
+const WireColor = vec3f(0.35, 0.85, 1.0);
+
+// How much of a pixel a line covers: the line reaches `reach` (world units) from where d = 0, d is this pixel's world
+// distance from there and `pixel` the world size of a pixel there, for antialiasing.
+fn lineCover(d: f32, pixel: f32, reach: f32) -> f32 { return clamp(0.5 + (reach - d) / max(pixel, 1e-20), 0.0, 1.0); }
+
+fn toCamera(w: vec3f) -> vec3f { return vec3f(dot(V.r0.xyz, w), dot(V.r1.xyz, w), dot(V.r2.xyz, w)) + V.t.xyz; }
+fn turn(w: vec3f) -> vec3f { return vec3f(dot(V.r0.xyz, w), dot(V.r1.xyz, w), dot(V.r2.xyz, w)); }
+fn expm1(x: f32) -> f32 { if (abs(x) < 1e-4) { return x + 0.5 * x * x; } return exp(x) - 1.0; }
+
+// The basis, signs and order of src/raster/fog/fog_sh.hpp (and 3DGS's), for a unit direction from the eye.
+fn shBasis(d: vec3f) -> array<f32, 16> {
+  let x = d.x; let y = d.y; let z = d.z; let xx = x * x; let yy = y * y; let zz = z * z;
+  return array<f32, 16>(0.28209479177387814,
+    -0.4886025119029199 * y, 0.4886025119029199 * z, -0.4886025119029199 * x,
+    1.0925484305920792 * x * y, -1.0925484305920792 * y * z, 0.31539156525252005 * (2.0 * zz - xx - yy),
+    -1.0925484305920792 * x * z, 0.5462742152960396 * (xx - yy),
+    -0.5900435899266435 * y * (3.0 * xx - yy), 2.890611442640554 * x * y * z, -0.4570457994644658 * y * (4.0 * zz - xx - yy),
+    0.3731763325901154 * z * (2.0 * zz - 3.0 * xx - 3.0 * yy), -0.4570457994644658 * x * (4.0 * zz - xx - yy),
+    1.445305721320277 * z * (xx - yy), -0.5900435899266435 * x * (xx - 3.0 * yy));
+}
+fn matcap(n: vec3f) -> vec3f {
+  let light = normalize(vec3f(-0.45, -0.6, -0.65));
+  let halfway = normalize(light + vec3f(0.0, 0.0, -1.0));
+  let diffuse = max(dot(n, light), 0.0);
+  let fill = 0.5 + 0.15 * n.y;
+  let specular = pow(max(dot(n, halfway), 0.0), 48.0);
+  let rim = pow(1.0 - abs(n.z), 3.0);
+  return vec3f(0.78, 0.74, 0.70) * (0.18 * fill + 0.8 * diffuse) + 0.3 * specular + 0.18 * rim;
+}
+fn turbo(t: f32) -> vec3f {
+  let x = clamp(t, 0.0, 1.0);
+  let v4 = vec4f(1.0, x, x * x, x * x * x);
+  let v2 = v4.zw * v4.z;
+  return vec3f(dot(v4, vec4f(0.13572138, 4.61539260, -42.66032258, 132.13108234)) + dot(v2, vec2f(-152.94239396, 59.28637943)),
+               dot(v4, vec4f(0.09140261, 2.19418839, 4.84296658, -14.18503333)) + dot(v2, vec2f(4.27729857, 2.82956604)),
+               dot(v4, vec4f(0.10667330, 12.64194608, -60.58204836, 110.36276771)) + dot(v2, vec2f(-89.90310912, 27.34824973)));
+}
+fn depthColor(z: f32) -> vec3f { return turbo(1.0 - (z - V.depth.x) / max(V.depth.y - V.depth.x, 1e-9)); }
+// Pixel x, y (from the top left, whole numbers at their centers) to clip space, at depth 0.
+fn clipAt(at: vec2f) -> vec4f { return vec4f((at.x + 0.5) / V.size.x * 2.0 - 1.0, 1.0 - (at.y + 0.5) / V.size.y * 2.0, 0.0, 1.0); }
+</script>
+
+<script id="gpu-soup" type="text/wgsl">
+@group(0) @binding(0) var<uniform> V: View;
+@group(0) @binding(1) var<storage, read> poly: array<vec4f>;  // 6 a springl, as in WebGL2's texture
+@group(0) @binding(2) var<storage, read> sh: array<vec4f>;    // 15 a side with harmonics
+@group(0) @binding(3) var<storage, read> order: array<u32>;   // far to near
+@group(0) @binding(4) var atlas: texture_2d_array<f32>;
+@group(0) @binding(5) var over: texture_2d_array<i32>;
+
+struct Out {
+  @builtin(position) position: vec4f,
+  @location(0) @interpolate(flat) c0: vec3f,
+  @location(1) @interpolate(flat) c1: vec3f,
+  @location(2) @interpolate(flat) c2: vec3f,
+  @location(3) @interpolate(flat) c3: vec3f,
+  @location(4) @interpolate(flat) shape: vec2f,
+  @location(5) @interpolate(flat) tile: vec4f,
+  @location(6) @interpolate(flat) harmonic: vec3f,
+  @location(7) @interpolate(flat) p0: vec3f,
+  @location(8) @interpolate(flat) e0: vec3f,
+  @location(9) @interpolate(flat) e1: vec3f,
+  @location(10) @interpolate(flat) normal: vec3f,
+  @location(11) @interpolate(flat) normalCamera: vec3f,
+}
+
+@vertex
+fn vertexMain(@builtin(vertex_index) vertex: u32, @builtin(instance_index) instance: u32) -> Out {
+  var o: Out;
+  o.position = vec4f(2.0, 2.0, 2.0, 1.0); // culled until it's known to show
+  let base = order[instance] * 6u;
+  let t0 = poly[base];
+  let center = t0.xyz;
+  let o0 = poly[base + 1u].xyz;
+  let o1 = poly[base + 2u].xyz;
+  let tau0 = t0.w * V.shape.y;
+  var w = array<vec3f, 4>(center + o0, center + o1, center - o0, center - o1);
+  var v: array<vec3f, 4>;
+  for (var k = 0; k < 4; k++) {
+    v[k] = toCamera(w[k]);
+    if (v[k].z < Near) { return o; } // the trainer clips at the near plane; a springl that reaches it is left out here
+  }
+  // The side the eye sees (gridBack).
+  let normal = normalize(cross(w[1] - w[0], w[3] - w[0]));
+  let back = dot(normal, V.eye.xyz - w[0]) < 0.0;
+  o.normal = select(normal, -normal, back);
+  o.normalCamera = turn(o.normal);
+  o.tile = select(poly[base + 3u], poly[base + 4u], back);
+  let rows = poly[base + 5u];
+  let row = select(rows.x, rows.y, back);
+  let bases = u32(V.shape.w);
+  o.harmonic = vec3f(0.0);
+  if (row >= 0.0 && bases > 1u) {
+    var Y = shBasis(normalize(center - V.eye.xyz));
+    for (var b = 1u; b < bases; b++) { o.harmonic += sh[u32(row) * 15u + b - 1u].xyz * Y[b]; }
+  }
+
+  // projectPolygon.
+  var face = 0.0;
+  var surface = 0.0;
+  var middle = vec3f(0.0);
+  for (var k = 1; k < 3; k++) {
+    let a = v[k] - v[0];
+    let b = v[k + 1] - v[0];
+    let size = 0.5 * length(cross(a, b));
+    face += size / (v[0].z * v[k].z * v[k + 1].z);
+    surface += size;
+    middle += size * (v[0] + v[k] + v[k + 1]) / 3.0;
+  }
+  if (surface > 0.0) { middle = middle / surface; } else { middle = 0.25 * (v[0] + v[1] + v[2] + v[3]); }
+  let z = max(middle.z, Near);
+  let distance = max(length(middle), Near);
+  var pixel: array<vec2f, 4>;
+  for (var k = 0; k < 4; k++) { pixel[k] = V.lens.xy * v[k].xy / v[k].z; }
+  var area = 0.0;
+  var perimeter2 = 0.0;
+  var perimeter3 = 0.0;
+  for (var k = 0; k < 4; k++) {
+    let next = (k + 1) % 4;
+    let a = pixel[k] - pixel[0];
+    let b = pixel[next] - pixel[0];
+    area += 0.5 * (a.x * b.y - a.y * b.x);
+    perimeter2 += length(pixel[next] - pixel[k]);
+    perimeter3 += length(v[next] - v[k]);
+  }
+  let flip = area < 0.0;
+  area = abs(area);
+  let sigma = V.size.z;
+  let pixelScale = V.lens.x * V.lens.y * distance;
+  let edges = sigma * (Pi * V.j.y * perimeter3 + 4.0 * Pi * V.j.z * sigma) / (z * z * z);
+  let total = pixelScale * (face + edges / (2.0 * V.j.x));
+  let focalSigma = sigma * 0.5 * (V.lens.x + V.lens.y);
+  let wide = sqrt(focalSigma * focalSigma / (z * z) + V.shape.x);
+  let peak = total / (area + perimeter2 * wide * V.j.x + 2.0 * Pi * V.j.y * wide * wide);
+  o.shape = vec2f(peak * tau0, focalSigma);
+
+  var low = vec2f(1e30);
+  var high = vec2f(-1e30);
+  var most = 0.0;
+  var corner: array<vec3f, 4>;
+  for (var k = 0; k < 4; k++) {
+    let source = select(k, 3 - k, flip);
+    let p = pixel[source] + V.lens.zw - 0.5;
+    corner[k] = vec3f(p, 1.0 / v[source].z);
+    low = min(low, p);
+    high = max(high, p);
+    most = max(most, 1.0 / v[source].z);
+  }
+  o.c0 = corner[0]; o.c1 = corner[1]; o.c2 = corner[2]; o.c3 = corner[3];
+  let widest = sqrt(focalSigma * most * focalSigma * most + V.shape.x);
+  let reach = widest * pow(2.0 * Cutoff, 1.0 / V.size.w) + 1.0;
+  low -= vec2f(reach);
+  high += vec2f(reach);
+  if (high.x < -0.5 || high.y < -0.5 || low.x > V.size.x || low.y > V.size.y) { return o; }
+  o.position = clipAt(vec2f(select(low.x, high.x, (vertex & 1u) != 0u), select(low.y, high.y, (vertex & 2u) != 0u)));
+  o.p0 = v[0];
+  o.e0 = v[1] - v[0];
+  o.e1 = v[3] - v[0];
+  return o;
+}
+
+fn planeHit(i: Out, d: vec3f) -> vec3f {
+  let n = cross(i.e0, i.e1);
+  let q = dot(n, d);
+  let h = dot(n, i.p0);
+  if (q != 0.0 && h / q > 0.0) { return d * (h / q); }
+  return i.p0 + (d - n * (q / dot(n, n))) * 1e6;
+}
+fn gridUV(i: Out, hit: vec3f, beyond: f32) -> vec2f {
+  let o = hit - i.p0;
+  let l0 = length(i.e0);
+  let l1 = length(i.e1);
+  return vec2f((dot(o, i.e0) / l0 + beyond) / (l0 + 2.0 * beyond), (dot(o, i.e1) / l1 + beyond) / (l1 + 2.0 * beyond));
+}
+
+@fragment
+fn fragmentMain(i: Out) -> @location(0) vec4f {
+  let p = i.position.xy - 0.5; // from the top left, whole numbers at pixel centers, as the trainer numbers them
+  let n = max(i32(i.tile.x), 1);
+  let hit = planeHit(i, vec3f((p.x - (V.lens.z - 0.5)) / V.lens.x, (p.y - (V.lens.w - 0.5)) / V.lens.y, 1.0));
+  let uv = gridUV(i, hit, V.shape.z) * f32(n);
+  let uvWidth = fwidth(uv);
+  // The hit's world distance to the rectangle's edges, in its plane (before any discard, for the derivative).
+  let o = hit - i.p0;
+  let l0 = length(i.e0);
+  let l1 = length(i.e1);
+  let s0 = dot(o, i.e0) / l0;
+  let s1 = dot(o, i.e1) / l1;
+  let toEdge = min(min(s0, l0 - s0), min(s1, l1 - s1));
+  let edgePixel = fwidth(toEdge);
+
+  var corners = array<vec3f, 4>(i.c0, i.c1, i.c2, i.c3);
+  var best = 1e30;
+  var bestT = 0.0;
+  var edge = 0;
+  var inside = true;
+  for (var k = 0; k < 4; k++) {
+    let a = corners[k];
+    let b = corners[(k + 1) % 4];
+    let e = b.xy - a.xy;
+    let q = p - a.xy;
+    let ee = dot(e, e);
+    var t = 0.0;
+    if (ee > 0.0) { t = clamp(dot(q, e) / ee, 0.0, 1.0); }
+    let d = q - t * e;
+    let d2 = dot(d, d);
+    if (d2 < best) { best = d2; bestT = t; edge = k; }
+    if (e.x * q.y - e.y * q.x < 0.0) { inside = false; }
+  }
+  var tau = i.shape.x;
+  if (!inside) {
+    let inverse = mix(corners[edge].z, corners[(edge + 1) % 4].z, bestT);
+    let w0 = i.shape.y * inverse;
+    let u2 = best / (w0 * w0 + V.shape.x);
+    var un = u2;
+    if (V.size.w != 2.0) { un = pow(u2, 0.5 * V.size.w); }
+    if (0.5 * un > Cutoff) { discard; }
+    tau *= exp(-0.5 * un);
+  }
+  var alpha = -expm1(-tau);
+
+  let mode = u32(V.j.w);
+  var color: vec3f;
+  if (mode == 1u) { color = matcap(normalize(i.normalCamera)); }
+  else if (mode == 2u) { color = 0.5 + 0.5 * normalize(i.normal); }
+  else if (mode == 3u) { color = depthColor(hit.z); }
+  else {
+    color = vec3f(0.5);
+    if (i.tile.x > 0.0) {
+      let cell = clamp(vec2i(floor(uv)), vec2i(0), vec2i(n - 1));
+      let texel = vec2i(i32(i.tile.z) + 1 + cell.x, i32(i.tile.w) + 1 + cell.y);
+      let layer = i32(i.tile.y);
+      color = textureLoad(atlas, texel, layer, 0).rgb;
+      if (V.flags.x > 0.0) { color += vec3f(textureLoad(over, texel, layer, 0).rgb) * V.depth.w; }
+    }
+    color = max(color + i.harmonic, vec3f(0.0));
+  }
+  if (V.flags.y > 0.0 && i.tile.x > 0.0) {
+    let f = fract(uv);
+    let toEdge = min(f, 1.0 - f) / max(uvWidth, vec2f(1e-6));
+    if (min(toEdge.x, toEdge.y) < 0.75 && all(uv > vec2f(0.0)) && all(uv < vec2f(f32(n)))) { color *= 0.35; }
+  }
+  if (V.flags.z > 0.0) {
+    // A band the wireframe's width inside the rectangle's edges.
+    let cover = lineCover(toEdge, edgePixel, V.line.x) * clamp(0.5 + toEdge / max(edgePixel, 1e-20), 0.0, 1.0);
+    color = mix(color, WireColor, cover);
+    alpha = mix(alpha, max(alpha, 0.9), cover);
+  }
+  if (alpha < 1.0 / 1024.0) { discard; }
+  return vec4f(color * alpha, alpha);
+}
+</script>
+
+<script id="gpu-splat" type="text/wgsl">
+@group(0) @binding(0) var<uniform> V: View;
+@group(0) @binding(1) var<storage, read> splat: array<vec4f>;  // 4 a Gaussian, as in WebGL2's texture
+@group(0) @binding(2) var<storage, read> shHalf: array<vec4u>; // the rest of the harmonics: 8 half floats each, counts.z a Gaussian
+@group(0) @binding(3) var<storage, read> order: array<u32>;    // far to near
+
+struct Out {
+  @builtin(position) position: vec4f,
+  @location(0) @interpolate(flat) mean: vec2f,
+  @location(1) @interpolate(flat) conic: vec3f,
+  @location(2) @interpolate(flat) opacityDepth: vec2f,
+  @location(3) @interpolate(flat) color: vec3f,
+  @location(4) @interpolate(flat) normal: vec3f,
+  @location(5) @interpolate(flat) normalCamera: vec3f,
+}
+
+@vertex
+fn vertexMain(@builtin(vertex_index) vertex: u32, @builtin(instance_index) instance: u32) -> Out {
+  var o: Out;
+  o.position = vec4f(2.0, 2.0, 2.0, 1.0);
+  let id = order[instance];
+  let base = id * 4u;
+  let a0 = splat[base];
+  let a1 = splat[base + 1u];
+  let a2 = splat[base + 2u];
+  let a3 = splat[base + 3u];
+  let t = toCamera(a0.xyz);
+  if (t.z < Near) { return o; }
+  // 3DGS's projection: the Jacobian at the center (clamped a little past the view, as 3DGS clamps it), then blur.
+  let fx = V.lens.x;
+  let fy = V.lens.y;
+  let limX = 1.3 * max(V.lens.z, V.size.x - V.lens.z) / fx;
+  let limY = 1.3 * max(V.lens.w, V.size.y - V.lens.w) / fy;
+  let tx = clamp(t.x / t.z, -limX, limX) * t.z;
+  let ty = clamp(t.y / t.z, -limY, limY) * t.z;
+  let m0 = (fx / t.z) * V.r0.xyz - (fx * tx / (t.z * t.z)) * V.r2.xyz;
+  let m1 = (fy / t.z) * V.r1.xyz - (fy * ty / (t.z * t.z)) * V.r2.xyz;
+  let S = mat3x3f(a1.x, a1.y, a1.z, a1.y, a1.w, a2.x, a1.z, a2.x, a2.y);
+  let s0 = S * m0;
+  let s1 = S * m1;
+  let a = dot(m0, s0) + V.shape.x;
+  let b = dot(m0, s1);
+  let c = dot(m1, s1) + V.shape.x;
+  let det = a * c - b * b;
+  if (!(det > 0.0)) { return o; }
+  o.conic = vec3f(c, -b, a) / det;
+  let mid = 0.5 * (a + c);
+  let radius = ceil(3.0 * sqrt(mid + sqrt(max(0.1, mid * mid - det))));
+  o.mean = vec2f(fx * t.x / t.z + V.lens.z - 0.5, fy * t.y / t.z + V.lens.w - 0.5);
+  let low = o.mean - radius;
+  let high = o.mean + radius;
+  if (high.x < -0.5 || high.y < -0.5 || low.x > V.size.x || low.y > V.size.y) { return o; }
+  o.opacityDepth = vec2f(a0.w * V.shape.y, t.z);
+  var normal = vec3f(a2.z, a2.w, a3.w);
+  if (dot(normal, V.eye.xyz - a0.xyz) < 0.0) { normal = -normal; }
+  o.normal = normal;
+  o.normalCamera = turn(normal);
+  var color = a3.rgb;
+  let bases = u32(V.shape.w);
+  if (bases > 1u) {
+    let texels = V.counts.z;
+    var h: array<f32, 48>;
+    for (var k = 0u; k < texels; k++) {
+      var q = shHalf[id * texels + k];
+      for (var j = 0u; j < 4u; j++) {
+        let two = unpack2x16float(q[j]);
+        h[k * 8u + j * 2u] = two.x;
+        h[k * 8u + j * 2u + 1u] = two.y;
+      }
+    }
+    var Y = shBasis(normalize(a0.xyz - V.eye.xyz));
+    for (var b = 1u; b < bases; b++) { color += vec3f(h[(b - 1u) * 3u], h[(b - 1u) * 3u + 1u], h[(b - 1u) * 3u + 2u]) * Y[b]; }
+  }
+  o.color = max(color, vec3f(0.0));
+  o.position = clipAt(vec2f(select(low.x, high.x, (vertex & 1u) != 0u), select(low.y, high.y, (vertex & 2u) != 0u)));
+  return o;
+}
+
+@fragment
+fn fragmentMain(i: Out) -> @location(0) vec4f {
+  let d = i.mean - (i.position.xy - 0.5);
+  let power = -0.5 * (i.conic.x * d.x * d.x + i.conic.z * d.y * d.y) - i.conic.y * d.x * d.y;
+  let sigmas = sqrt(max(-2.0 * power, 0.0));
+  let sigmasSlope = length(vec2f(dpdx(sigmas), dpdy(sigmas)));
+  if (power > 0.0) { discard; }
+  var alpha = min(0.999, i.opacityDepth.x * exp(power));
+  let mode = u32(V.j.w);
+  var color = i.color;
+  if (mode == 1u) { color = matcap(normalize(i.normalCamera)); }
+  else if (mode == 2u) { color = 0.5 + 0.5 * normalize(i.normal); }
+  else if (mode == 3u) { color = depthColor(i.opacityDepth.y); }
+  if (V.flags.z > 0.0) {
+    // The 2-sigma ellipse, the wireframe's width: pixels from it, in world units at the Gaussian's depth.
+    let pixel = i.opacityDepth.y / V.lens.x;
+    let cover = lineCover(abs(sigmas - 2.0) / max(sigmasSlope, 1e-20) * pixel, pixel, 0.5 * V.line.x);
+    color = mix(color, WireColor, cover);
+    alpha = mix(alpha, max(alpha, 0.9), cover);
+  }
+  if (alpha < 1.0 / 255.0) { discard; }
+  return vec4f(color * alpha, alpha);
+}
+</script>
+
+<script id="gpu-mesh" type="text/wgsl">
+@group(0) @binding(0) var<uniform> V: View;
+
+struct In {
+  @builtin(vertex_index) vertex: u32,
+  @location(0) position: vec3f,
+  @location(1) color: vec4f,  // RGB, and in A which of the triangle's edges are its polygon's (bit i: the edge facing corner i)
+  @location(2) normal: vec4f, // 0 where the file has none
+}
+struct Out {
+  @builtin(position) position: vec4f,
+  @location(0) world: vec3f,
+  @location(1) color: vec3f,
+  @location(2) normal: vec3f,
+  @location(3) bary: vec3f,
+  @location(4) depth: f32,
+  @location(5) @interpolate(flat) edges: u32,
+}
+
+@vertex
+fn vertexMain(v: In) -> Out {
+  var o: Out;
+  let t = toCamera(v.position);
+  o.world = v.position;
+  o.depth = t.z;
+  o.color = v.color.rgb;
+  o.normal = v.normal.xyz;
+  let corner = v.vertex % 3u;
+  o.bary = vec3f(f32(corner == 0u), f32(corner == 1u), f32(corner == 2u));
+  o.edges = u32(v.color.a * 255.0 + 0.5);
+  // Pixels from the top left, as the splats number them; depth 1 - near / z (no far plane), w = z for perspective.
+  let pixel = V.lens.xy * t.xy + V.lens.zw * t.z;
+  o.position = vec4f(pixel.x / V.size.x * 2.0 - t.z, t.z - pixel.y / V.size.y * 2.0, t.z - V.depth.z, t.z);
+  return o;
+}
+
+@fragment
+fn fragmentMain(i: Out) -> @location(0) vec4f {
+  let wx = dpdx(i.world);
+  let wy = dpdy(i.world);
+  let flatNormal = cross(wx, wy);
+  // World distances to the edges: barycentric coordinates are affine in the triangle's plane, so their world gradient
+  // comes from the screen derivatives, and its length is 1 over the altitude.
+  let a = dot(wx, wx);
+  let b = dot(wx, wy);
+  let c = dot(wy, wy);
+  let det = max(a * c - b * b, 1e-30);
+  let bx = dpdx(i.bary);
+  let by = dpdy(i.bary);
+  let altitude = inverseSqrt(max((c * bx * bx - 2.0 * b * bx * by + a * by * by) / det, vec3f(1e-30)));
+  let toEdge = i.bary * altitude;
+  let pixel = fwidth(i.bary) * altitude;
+  var n = normalize(select(flatNormal, i.normal, dot(i.normal, i.normal) > 0.25));
+  if (dot(n, V.eye.xyz - i.world) < 0.0) { n = -n; }
+  let mode = u32(V.j.w);
+  var color: vec3f;
+  if (mode == 2u) { color = 0.5 + 0.5 * n; }
+  else if (mode == 3u) { color = depthColor(i.depth); }
+  else if (mode == 0u && V.flags.w > 0.0) { color = i.color; }
+  else { color = matcap(normalize(turn(n))); }
+  if (V.flags.z > 0.0) {
+    var cover = 0.0;
+    for (var k = 0u; k < 3u; k++) {
+      if ((i.edges & (1u << k)) != 0u) { cover = max(cover, lineCover(toEdge[k], pixel[k], 0.5 * V.line.x)); } // half from each side of a shared edge
+    }
+    color = mix(color, WireColor, cover);
+  }
+  return vec4f(color, 1.0);
+}
+</script>
+
+<script id="gpu-points" type="text/wgsl">
+@group(0) @binding(0) var<uniform> V: View;
+
+struct In {
+  @builtin(vertex_index) vertex: u32,
+  @location(0) position: vec3f,  // a point's, one each instance
+  @location(1) color: vec4f,
+  @location(2) normal: vec4f,    // 0 where the file has none
+}
+struct Out {
+  @builtin(position) position: vec4f,
+  @location(0) uv: vec2f,
+  @location(1) color: vec3f,
+  @location(2) normal: vec3f,
+  @location(3) center: vec3f,
+  @location(4) radius: f32,
+}
+
+@vertex
+fn vertexMain(v: In) -> Out {
+  var o: Out;
+  let t = toCamera(v.position);
+  // A square facing the camera, at least 1.5 pixels across.
+  let radius = max(V.line.y, 0.75 * t.z / V.lens.x);
+  let corner = vec2f(f32(v.vertex & 1u), f32(v.vertex >> 1u)) * 2.0 - 1.0;
+  o.uv = corner;
+  o.color = v.color.rgb;
+  o.normal = v.normal.xyz;
+  o.center = t;
+  o.radius = radius;
+  let c = vec3f(t.xy + corner * radius, t.z);
+  let pixel = V.lens.xy * c.xy + V.lens.zw * c.z;
+  o.position = vec4f(pixel.x / V.size.x * 2.0 - c.z, c.z - pixel.y / V.size.y * 2.0, c.z - V.depth.z, c.z);
+  return o;
+}
+
+struct Fragment {
+  @location(0) color: vec4f,
+  @builtin(frag_depth) depth: f32,
+}
+
+@fragment
+fn fragmentMain(i: Out) -> Fragment {
+  let r2 = dot(i.uv, i.uv);
+  let r = sqrt(r2);
+  let pixel = fwidth(r) * i.radius;  // before the discard: derivatives need every pixel of the quad
+  if (r2 > 1.0) { discard; }
+  // line.z: 0 a disc, at its point's depth; 1 a right cone under each point (its tip the point, toward the camera's
+  // plane), as far behind its tip as it is out from its axis (45°), so where cones meet the nearer wins; 2 a sphere,
+  // its front in front of its center, so spheres meet where they intersect.
+  let shape = u32(V.line.z);
+  let cone = shape == 1u;
+  var z = i.center.z;
+  if (cone) { z += r * i.radius; } else if (shape == 2u) { z -= sqrt(max(0.0, 1.0 - r2)) * i.radius; }
+  // As the camera sees it: the file's normal, turned toward the eye, else a sphere's or the cone's.
+  var n: vec3f;
+  if (dot(i.normal, i.normal) > 0.25) {
+    n = normalize(turn(i.normal));
+    if (dot(n, i.center) > 0.0) { n = -n; }
+  } else if (cone) {
+    n = select(vec3f(0.0, 0.0, -1.0), normalize(vec3f(i.uv / max(r, 1e-4), -1.0)), r > 1e-4);
+  } else { n = vec3f(i.uv, -sqrt(max(0.0, 1.0 - r2))); }
+  let mode = u32(V.j.w);
+  var color: vec3f;
+  if (mode == 2u) { color = 0.5 + 0.5 * (V.r0.xyz * n.x + V.r1.xyz * n.y + V.r2.xyz * n.z); }  // in world space
+  else if (mode == 3u) { color = depthColor(z); }
+  else if (mode == 0u && V.flags.w > 0.0) { color = i.color; }
+  else { color = matcap(n); }
+  if (V.flags.z > 0.0) { color = mix(color, WireColor, lineCover((1.0 - r) * i.radius, pixel, V.line.x)); }
+  var o: Fragment;
+  o.color = vec4f(color, 1.0);
+  o.depth = 1.0 - V.depth.z / z;  // as the vertex shader's projection has it at the disc
+  return o;
+}
+</script>
+
+<script id="gpu-resolve" type="text/wgsl">
+@group(0) @binding(0) var image: texture_2d<f32>;
+@vertex
+fn vertexMain(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f {
+  let p = vec2f(f32((i << 1u) & 2u), f32(i & 2u));
+  return vec4f(p * 2.0 - 1.0, 0.0, 1.0);
+}
+@fragment
+fn fragmentMain(@builtin(position) position: vec4f) -> @location(0) vec4f {
+  return vec4f(clamp(textureLoad(image, vec2i(position.xy), 0).rgb, vec3f(0.0), vec3f(1.0)), 1.0);
+}
+</script>
+
+<script id="gpu-keys" type="text/wgsl">
+// Each springl's or Gaussian's sort key: its center's camera depth, as bits that sort far to near.
+@group(0) @binding(0) var<uniform> V: View;
+@group(0) @binding(1) var<storage, read> centers: array<vec4f>;
+@group(0) @binding(2) var<storage, read_write> keys: array<u32>;
+@group(0) @binding(3) var<storage, read_write> values: array<u32>;
+@compute @workgroup_size(256)
+fn main(@builtin(workgroup_id) group: vec3u, @builtin(local_invocation_index) t: u32) {
+  let i = (group.y * V.counts.y + group.x) * 256u + t;
+  if (i >= V.counts.x) { return; }
+  let bits = bitcast<u32>(dot(V.r2.xyz, centers[i].xyz) + V.t.z);
+  let ordered = select(bits | 0x80000000u, ~bits, (bits & 0x80000000u) != 0u); // ascending like the floats
+  keys[i] = ~ordered;                                                         // so ascending keys go far to near
+  values[i] = i;
+}
+</script>
+
+<script id="gpu-radix" type="text/wgsl">
+// One 4-bit pass of an LSD radix sort, in three steps over blocks of 256 keys: count each block's digits; scan the counts
+// (digit by digit, block by block) into where each block's keys of each digit go; scatter the keys there, in order.
+struct Pass { count: u32, shift: u32, blocks: u32, across: u32 }
+@group(0) @binding(0) var<uniform> P: Pass;
+@group(0) @binding(1) var<storage, read_write> counts: array<u32>; // [digit * blocks + block]
+
+#ifdef COUNT
+@group(0) @binding(2) var<storage, read> keys: array<u32>;
+var<workgroup> tally: array<atomic<u32>, 16>;
+@compute @workgroup_size(256)
+fn main(@builtin(workgroup_id) group: vec3u, @builtin(local_invocation_index) t: u32) {
+  let block = group.y * P.across + group.x;
+  if (t < 16u) { atomicStore(&tally[t], 0u); }
+  workgroupBarrier();
+  let i = block * 256u + t;
+  if (block < P.blocks && i < P.count) { atomicAdd(&tally[(keys[i] >> P.shift) & 15u], 1u); }
+  workgroupBarrier();
+  if (t < 16u && block < P.blocks) { counts[t * P.blocks + block] = atomicLoad(&tally[t]); }
+}
+#endif
+
+#ifdef SCAN
+var<workgroup> sums: array<u32, 256>;
+@compute @workgroup_size(256)
+fn main(@builtin(local_invocation_index) t: u32) {
+  let total = P.blocks * 16u;
+  let each = (total + 255u) / 256u;
+  let first = min(t * each, total);
+  let last = min(first + each, total);
+  var sum = 0u;
+  for (var i = first; i < last; i++) { sum += counts[i]; }
+  sums[t] = sum;
+  workgroupBarrier();
+  for (var step = 1u; step < 256u; step <<= 1u) {
+    var add = 0u;
+    if (t >= step) { add = sums[t - step]; }
+    workgroupBarrier();
+    sums[t] += add;
+    workgroupBarrier();
+  }
+  var run = sums[t] - sum;
+  for (var i = first; i < last; i++) { let v = counts[i]; counts[i] = run; run += v; }
+}
+#endif
+
+#ifdef SCATTER
+@group(0) @binding(2) var<storage, read> keysIn: array<u32>;
+@group(0) @binding(3) var<storage, read> valuesIn: array<u32>;
+@group(0) @binding(4) var<storage, read_write> keysOut: array<u32>;
+@group(0) @binding(5) var<storage, read_write> valuesOut: array<u32>;
+// Each key's rank among the block's keys of its digit: how many earlier keys in the block share it (a stable order).
+var<workgroup> digits: array<u32, 256>;
+@compute @workgroup_size(256)
+fn main(@builtin(workgroup_id) group: vec3u, @builtin(local_invocation_index) t: u32) {
+  let block = group.y * P.across + group.x;
+  let i = block * 256u + t;
+  let valid = block < P.blocks && i < P.count;
+  var key = 0u;
+  var value = 0u;
+  var digit = 16u; // none: past the end
+  if (valid) {
+    key = keysIn[i];
+    value = valuesIn[i];
+    digit = (key >> P.shift) & 15u;
+  }
+  digits[t] = digit;
+  workgroupBarrier();
+  if (valid) {
+    var rank = 0u;
+    for (var j = 0u; j < t; j++) { rank += u32(digits[j] == digit); }
+    let at = counts[digit * P.blocks + block] + rank;
+    keysOut[at] = key;
+    valuesOut[at] = value;
+  }
+}
+#endif
+</script>
+
+<script>
+"use strict";
+const $ = id => document.getElementById(id);
+let canvas = $("canvas");
+const mb = bytes => `${(bytes / 2 ** 20).toFixed(2)} MB`;
+
+// ---------- Zip ----------
+// The central directory of a zip, and each entry's bytes on request (stored, or deflated: DecompressionStream).
+function readZip(buffer) {
+  const bytes = new Uint8Array(buffer), view = new DataView(buffer);
+  let end = -1;
+  for (let i = bytes.length - 22; i >= Math.max(0, bytes.length - 65557); i--) {
+    if (view.getUint32(i, true) === 0x06054b50) { end = i; break; }
+  }
+  if (end < 0) throw new Error("This isn't a zip, so not a .zsoup");
+  const count = view.getUint16(end + 10, true);
+  let at = view.getUint32(end + 16, true);
+  const entries = new Map();
+  for (let k = 0; k < count; k++) {
+    if (view.getUint32(at, true) !== 0x02014b50) throw new Error("The zip's directory is damaged");
+    const method = view.getUint16(at + 10, true), packed = view.getUint32(at + 20, true);
+    const nameLength = view.getUint16(at + 28, true), extra = view.getUint16(at + 30, true), comment = view.getUint16(at + 32, true);
+    const local = view.getUint32(at + 42, true);
+    const name = new TextDecoder().decode(bytes.subarray(at + 46, at + 46 + nameLength));
+    entries.set(name, { method, packed, local });
+    at += 46 + nameLength + extra + comment;
+  }
+  return {
+    names: [...entries.keys()],
+    async read(name) {
+      const e = entries.get(name);
+      if (!e) throw new Error(`The .zsoup has no ${name}`);
+      const start = e.local + 30 + view.getUint16(e.local + 26, true) + view.getUint16(e.local + 28, true);
+      const data = bytes.subarray(start, start + e.packed);
+      if (e.method === 0) return data.slice();
+      if (e.method !== 8) throw new Error(`${name} is compressed in a way this viewer can't read (method ${e.method})`);
+      const stream = new Blob([data]).stream().pipeThrough(new DecompressionStream("deflate-raw"));
+      return new Uint8Array(await new Response(stream).arrayBuffer());
+    },
+  };
+}
+
+// ---------- The compressed soup ----------
+const Extension = "GSOUP_springl_atlas", Version = 3;
+
+function gamma(x) {
+  if (x < 0.5) return Math.PI / (Math.sin(Math.PI * x) * gamma(1 - x));
+  const c = [0.99999999999980993, 676.5203681218851, -1259.1392167224028, 771.32342877765313, -176.61502916214059,
+    12.507343278686905, -0.13857109526572012, 9.9843695780195716e-6, 1.5056327351493116e-7];
+  x -= 1;
+  let a = c[0];
+  const t = x + 7.5;
+  for (let i = 1; i < 9; i++) a += c[i] / (x + i);
+  return Math.sqrt(2 * Math.PI) * Math.pow(t, x + 0.5) * Math.exp(-t) * a;
+}
+
+async function loadZsoup(buffer, name) {
+  const t0 = performance.now();
+  const zip = readZip(buffer);
+  const gltfName = zip.names.find(n => n.endsWith(".gltf"));
+  if (!gltfName) throw new Error("The .zsoup holds no glTF");
+  const doc = JSON.parse(new TextDecoder().decode(await zip.read(gltfName)));
+  const x = doc.extensions && doc.extensions[Extension];
+  if (!x) throw new Error(`${name} has no compressed soup (it was written with no-extension): only its mesh, for other glTF viewers`);
+  if (x.version !== Version) throw new Error(`${name} is a compressed soup of version ${x.version}; this viewer reads version ${Version}`);
+  const bin = await zip.read(doc.buffers[0].uri);
+  if (bin.length !== doc.buffers[0].byteLength) throw new Error("The glTF's buffer isn't the size it says");
+  const view = (key, Type, count) => {
+    const v = doc.bufferViews[x.bufferViews[key]];
+    if (v.byteLength !== count * Type.BYTES_PER_ELEMENT) throw new Error(`The soup's ${key} has the wrong size`);
+    return new Type(bin.buffer, v.byteOffset || 0, count);
+  };
+  const info = x.info, polygons = x.polygons, sides = info.twoSided ? 2 : 1, allSides = polygons * sides;
+  const rest = ((info.shDegree + 1) ** 2 - 1) * 3;
+  const centers = view("centers", Float32Array, polygons * 3);
+  const offsets = view("offsets", x.offsetBits <= 8 ? Int8Array : Int16Array, polygons * 6);
+  const opacity = view("opacity", Uint8Array, polygons);
+  const sideSizes = view("sideSizes", Uint8Array, allSides);
+  const sideHarmonics = view("sideHarmonics", Uint8Array, allSides);
+  const sideTiles = view("sideTiles", Uint32Array, allSides);
+  let withHarmonics = 0;
+  for (let k = 0; k < allSides; k++) withHarmonics += sideHarmonics[k] !== 0;
+  const scales = view("harmonicsScales", Uint8Array, withHarmonics);
+  const harmonicBytes = view("harmonics", Uint8Array, Math.ceil(withHarmonics * rest * x.harmonicsBits / 8));
+  const overflowView = doc.bufferViews[x.bufferViews.overflow];
+  const overflow = new Uint8Array(bin.buffer, overflowView.byteOffset || 0, overflowView.byteLength);
+
+  // Atlas pages: one layer each of a texture array as large as the largest.
+  const layers = [], layerOf = new Map();
+  for (const a of x.atlases) {
+    a.images.forEach((image, page) => {
+      layerOf.set(`${a.cells}/${page}`, layers.length);
+      layers.push({ cells: a.cells, page, uri: doc.images[image].uri });
+    });
+  }
+  const bitmaps = await Promise.all(layers.map(async l => createImageBitmap(new Blob([await zip.read(l.uri)], { type: "image/png" }),
+    { premultiplyAlpha: "none", colorSpaceConversion: "none" })));
+  const atlasWidth = Math.max(...bitmaps.map(b => b.width)), atlasHeight = Math.max(...bitmaps.map(b => b.height));
+  const atlases = new Map(x.atlases.map(a => [a.cells, a]));
+  const place = (n, tile) => {
+    const a = atlases.get(n), t = n + 2, page = Math.floor(tile / a.tilesPerPage), j = tile % a.tilesPerPage;
+    return [layerOf.get(`${n}/${page}`), (j % a.columns) * t, Math.floor(j / a.columns) * t];
+  };
+
+  // Springls, in the file's units: COLMAP's (world = scene / sceneScale + sceneTranslation) unless saved in scene units.
+  const world = info.sceneUnits === 0, scale = world ? 1 / info.sceneScale : 1, shift = world ? info.sceneTranslation : [0, 0, 0];
+  const dataWidth = 4096;
+  const polyRows = Math.max(1, Math.ceil(polygons * 6 / dataWidth)), poly = new Float32Array(dataWidth * polyRows * 4);
+  const shRows = Math.max(1, Math.ceil(withHarmonics * 15 / dataWidth)), sh = new Float32Array(dataWidth * shRows * 4);
+  const step = x.offsetStep, centersWorld = new Float32Array(polygons * 3);
+  const most = (1 << (x.harmonicsBits - 1)) - 1;
+  let bit = 0;
+  const bits = count => {
+    let v = 0;
+    for (let b = 0; b < count; b++, bit++) v |= ((harmonicBytes[bit >> 3] >> (bit & 7)) & 1) << b;
+    return v;
+  };
+  const sideRows = new Int32Array(allSides).fill(-1);
+  for (let k = 0, row = 0; k < allSides; k++) {
+    if (!sideHarmonics[k]) continue;
+    const s = x.harmonicsTop * Math.pow(2, -scales[row] / 16) / most;
+    for (let j = 0; j < rest; j++) sh[(row * 15 + Math.floor(j / 3)) * 4 + j % 3] = (bits(x.harmonicsBits) - most) * s; // rest[(b - 1) * 3 + c]
+    sideRows[k] = row++;
+  }
+  for (let p = 0; p < polygons; p++) {
+    const o = p * 24;
+    for (let a = 0; a < 3; a++) {
+      const c = centers[p * 3 + a] * scale + shift[a];
+      centersWorld[p * 3 + a] = c;
+      poly[o + a] = c;
+      poly[o + 4 + a] = offsets[p * 6 + a] * step * scale;
+      poly[o + 8 + a] = offsets[p * 6 + 3 + a] * step * scale;
+    }
+    const a0 = Math.min(Math.max(opacity[p] / 255, 0.5 / 255), 1 - 0.5 / 255);
+    poly[o + 3] = -Math.log(1 - a0);
+    for (let s = 0; s < 2; s++) {
+      // A side with no cells of its own (packed soups) shows the other's; one-sided soups show theirs on both.
+      let k = p * sides + Math.min(s, sides - 1);
+      if (sideSizes[k] === 0 && sides === 2) k = p * sides + (1 - s);
+      const n = sideSizes[k], at = o + 12 + s * 4;
+      if (n > 0) poly.set([n, ...place(n, sideTiles[k])], at);
+      poly[o + 20 + s] = sideRows[k];
+    }
+  }
+
+  // The colors past 0 to 1, in the order the cells come: polygon, side, row, column, over sides with tiles.
+  const over = new Int16Array(atlasWidth * atlasHeight * layers.length * 4);
+  let read = 0;
+  const varint = () => {
+    let v = 0, weight = 1;
+    for (;;) {
+      if (read >= overflow.length) throw new Error("The soup's colors past 0 to 1 are cut short");
+      const b = overflow[read++];
+      v += (b & 0x7f) * weight;
+      if (!(b & 0x80)) return v;
+      weight *= 128;
+    }
+  };
+  let left = x.overflowCells, cellIndex = 0, mask = 0;
+  const nextAfter = last => { if (left === 0) return -1; const v = varint(); mask = v % 8; return last + 1 + Math.floor(v / 8); };
+  let next = nextAfter(-1);
+  for (let k = 0; k < allSides && left > 0; k++) {
+    const n = sideSizes[k];
+    if (n === 0) continue;
+    if (next >= cellIndex + n * n) { cellIndex += n * n; continue; }
+    const [layer, tx, ty] = place(n, sideTiles[k]);
+    for (let cell = 0; cell < n * n; cell++, cellIndex++) {
+      if (cellIndex !== next) continue;
+      const at = ((layer * atlasHeight + ty + 1 + Math.floor(cell / n)) * atlasWidth + tx + 1 + cell % n) * 4;
+      for (let ch = 0; ch < 3; ch++) {
+        if (!((mask >> ch) & 1)) continue;
+        const v = varint();
+        over[at + ch] = (Math.floor(v / 2) + 1) * (v & 1 ? -1 : 1);
+      }
+      left--;
+      next = nextAfter(cellIndex);
+    }
+  }
+  if (left > 0) throw new Error("The soup's colors past 0 to 1 don't match its cells");
+
+  const sigma = Math.exp(x.logSigma) * scale, exponent = info.exponent;
+  return {
+    name, bytes: buffer.byteLength, info, polygons, sides, withHarmonics, overflowCells: x.overflowCells,
+    sigma, beyond: info.gridReach * sigma, exponent, j: [1, 2, 3].map(k => Math.pow(2, k / exponent) * gamma(k / exponent) / exponent),
+    poly, polyRows, sh, shRows, dataWidth, centers: centersWorld, bitmaps, atlasWidth, atlasHeight, over, layers,
+    count: polygons, shDegree: info.shDegree, overStep: 1 / 255, decodeMs: performance.now() - t0,
+    rows: [["File", name], ["Size", mb(buffer.byteLength)], ["Springls", polygons.toLocaleString()],
+      ["Sides", `${(polygons * sides).toLocaleString()}${sides === 2 ? " (two-sided)" : ""}`],
+      ["Atlas pages", `${layers.length} (${[...new Set(layers.map(l => l.cells))].join(", ")} cells)`],
+      ["Harmonics", `degree ${info.shDegree}, ${withHarmonics.toLocaleString()} sides`],
+      ["Colors past 0–1", `${x.overflowCells.toLocaleString()} cells`],
+      ["Sigma", sigma.toPrecision(3)], ["Exponent", String(exponent)], ["Training step", info.step.toLocaleString()]],
+  };
+}
+
+// ---------- PLY: Gaussian splats and meshes ----------
+const PlyTypes = {
+  char: ["Int8", 1], int8: ["Int8", 1], uchar: ["Uint8", 1], uint8: ["Uint8", 1],
+  short: ["Int16", 2], int16: ["Int16", 2], ushort: ["Uint16", 2], uint16: ["Uint16", 2],
+  int: ["Int32", 4], int32: ["Int32", 4], uint: ["Uint32", 4], uint32: ["Uint32", 4],
+  float: ["Float32", 4], float32: ["Float32", 4], double: ["Float64", 8], float64: ["Float64", 8],
+};
+
+function plyHeader(buffer, name) {
+  const bytes = new Uint8Array(buffer);
+  const text = new TextDecoder("latin1").decode(bytes.subarray(0, Math.min(bytes.length, 1 << 16)));
+  const end = /end_header[ \t]*\r?\n/.exec(text);
+  if (!text.startsWith("ply") || !end) throw new Error(`${name} isn't a PLY file`);
+  let format = null;
+  const elements = [];
+  for (const line of text.slice(0, end.index).split(/\r?\n/)) {
+    const w = line.trim().split(/\s+/);
+    if (w[0] === "format") format = w[1];
+    else if (w[0] === "element") elements.push({ name: w[1], count: Number(w[2]), props: [] });
+    else if (w[0] === "property") {
+      const e = elements[elements.length - 1];
+      if (!e) throw new Error(`${name}: a PLY property before any element`);
+      const p = w[1] === "list" ? { name: w[4], list: true, countType: w[2], type: w[3] } : { name: w[2], type: w[1] };
+      for (const t of p.list ? [p.countType, p.type] : [p.type]) if (!PlyTypes[t]) throw new Error(`${name}: unknown PLY type ${t}`);
+      e.props.push(p);
+    }
+  }
+  if (!["ascii", "binary_little_endian", "binary_big_endian"].includes(format)) throw new Error(`${name}: unknown PLY format ${format}`);
+  return { name, format, elements, start: end.index + end[0].length, element: n => elements.find(e => e.name === n) };
+}
+
+// Reads the elements in order. One without lists becomes a table (col(name) gives a function from row to value);
+// one with lists goes to onList(element, value), which must read all of it with value(type).
+function plyBody(buffer, header, onList) {
+  const bytes = new Uint8Array(buffer), view = new DataView(buffer), ascii = header.format === "ascii";
+  const little = header.format === "binary_little_endian";
+  const short = () => new Error(`${header.name} ends before its PLY header says it does`);
+  let at = header.start, tokens = null, next = 0;
+  if (ascii) tokens = new TextDecoder().decode(bytes.subarray(header.start)).trim().split(/\s+/);
+  const value = type => {
+    if (ascii) {
+      if (next >= tokens.length) throw short();
+      return Number(tokens[next++]);
+    }
+    const [fn, size] = PlyTypes[type];
+    if (at + size > bytes.length) throw short();
+    const v = view["get" + fn](at, little);
+    at += size;
+    return v;
+  };
+  const tables = {};
+  for (const e of header.elements) {
+    if (e.props.some(p => p.list)) { onList(e, value); continue; }
+    const index = new Map(e.props.map((p, k) => [p.name, k]));
+    const table = { count: e.count, has: n => index.has(n), type: n => e.props[index.get(n)].type };
+    if (ascii) {
+      const np = e.props.length, data = new Float64Array(e.count * np);
+      for (let i = 0; i < data.length; i++) data[i] = value("double");
+      table.col = n => { const k = index.get(n); return k === undefined ? null : i => data[i * np + k]; };
+    } else {
+      const offsets = [];
+      let stride = 0;
+      for (const p of e.props) { offsets.push(stride); stride += PlyTypes[p.type][1]; }
+      const base = at;
+      if (base + e.count * stride > bytes.length) throw short();
+      at += e.count * stride;
+      table.col = n => {
+        const k = index.get(n);
+        if (k === undefined) return null;
+        const get = view["get" + PlyTypes[e.props[k].type][0]].bind(view), off = base + offsets[k];
+        return i => get(off + i * stride, little);
+      };
+    }
+    tables[e.name] = table;
+  }
+  return tables;
+}
+const skipList = (e, value) => {
+  for (let i = 0; i < e.count; i++) for (const p of e.props) {
+    if (p.list) { const n = value(p.countType); for (let k = 0; k < n; k++) value(p.type); } else value(p.type);
+  }
+};
+
+async function loadPly(buffer, name) {
+  const t0 = performance.now();
+  const header = plyHeader(buffer, name);
+  if (header.element("polygon") || header.element("soup_info")) return loadSoupPly(buffer, header, t0);
+  const vertex = header.element("vertex"), face = header.element("face");
+  if (!vertex || vertex.count === 0) throw new Error(`${name} has no vertices`);
+  const names = new Set(vertex.props.map(p => p.name));
+  if (face && face.count > 0) return loadMesh(buffer, header, t0);
+  if (["f_dc_0", "opacity", "scale_0", "rot_0"].every(n => names.has(n))) return loadSplats(buffer, header, t0);
+  return loadPoints(buffer, header, t0);
+}
+
+// A point cloud: vertices with no faces and none of a Gaussian's fields (COLMAP's fused.ply, a scan), with their colors
+// and normals if the file has them.
+function loadPoints(buffer, header, t0) {
+  const v = plyBody(buffer, header, skipList).vertex, n = v.count;
+  const need = c => { const f = v.col(c); if (!f) throw new Error(`${header.name}'s vertices have no ${c}`); return f; };
+  const [x, y, z] = ["x", "y", "z"].map(need);
+  const positions = new Float32Array(n * 3), color = new Uint8Array(n * 4), normal = new Int8Array(n * 4);
+  for (let i = 0; i < n; i++) { positions[i * 3] = x(i); positions[i * 3 + 1] = y(i); positions[i * 3 + 2] = z(i); }
+  const colorNames = ["red", "green", "blue"].every(c => v.has(c)) ? ["red", "green", "blue"]
+    : ["diffuse_red", "diffuse_green", "diffuse_blue"].every(c => v.has(c)) ? ["diffuse_red", "diffuse_green", "diffuse_blue"] : null;
+  if (colorNames) {
+    const cols = colorNames.map(c => v.col(c)), scale = v.type(colorNames[0]).startsWith("float") || v.type(colorNames[0]).startsWith("double") ? 255 : 1;
+    for (let i = 0; i < n; i++) for (let ch = 0; ch < 3; ch++) color[i * 4 + ch] = Math.max(0, Math.min(255, Math.round(cols[ch](i) * scale)));
+  }
+  for (let i = 0; i < n; i++) color[i * 4 + 3] = 255;
+  const fileNormals = ["nx", "ny", "nz"].every(c => v.has(c));
+  let withNormals = 0;
+  if (fileNormals) {
+    const [nx, ny, nz] = ["nx", "ny", "nz"].map(c => v.col(c));
+    for (let i = 0; i < n; i++) {
+      const a = nx(i), b = ny(i), c = nz(i), l = Math.hypot(a, b, c);
+      if (!(l > 0)) continue;  // 0 (or NaN): shaded as a sphere
+      normal[i * 4] = Math.round(a / l * 127); normal[i * 4 + 1] = Math.round(b / l * 127); normal[i * 4 + 2] = Math.round(c / l * 127);
+      withNormals++;
+    }
+  }
+  const rows = [["File", header.name], ["Size", mb(buffer.byteLength)], ["Points", n.toLocaleString()],
+    ["Colors", colorNames ? "on points" : "none (matcap)"],
+    ["Normals", withNormals === n ? "the file's" : withNormals > 0 ? `the file's (${withNormals.toLocaleString()}; spheres elsewhere)` : "none: shaded as spheres"]];
+  return { kind: "points", name: header.name, count: n, centers: positions, color, normal, hasColors: !!colorNames, shDegree: 0,
+    rows, decodeMs: performance.now() - t0 };
+}
+
+// float to half (IEEE 754 binary16), rounding to nearest.
+const halfBits = new Float32Array(1), halfWord = new Uint32Array(halfBits.buffer);
+// A gsoup soup PLY (gsoup.TrainSpringlSoup's soup.ply, src/soup/fog/soup_ply.cpp): separate quads, each with its corners,
+// log sigma, opacity (a logit), an n x n grid of colors on each side (stored grid x grid apart; color = 0.5 + C0 f_dc)
+// and harmonics on each side, or a packed soup's, whose sides keep their cells and harmonics in elements of their own. Drawn as a .zsoup is, but with nothing quantized: the colors go into a half-float atlas,
+// and the parts past 0 to 1 in steps of 1/4096.
+function loadSoupPly(buffer, header, t0) {
+  const name = header.name, polygonElement = header.element("polygon");
+  const props = new Set(polygonElement.props.map(p => p.name));
+  if (!props.has("x0")) throw new Error(`${name} is a connected soup (its polygons share vertices): this viewer reads separate springls`);
+  const tables = plyBody(buffer, header, e => { throw new Error(`${name}'s ${e.name} has lists, which soups don't`); });
+  const infoTable = tables.soup_info, info = {};
+  if (!infoTable || infoTable.count !== 1) throw new Error(`${name} has no soup_info`);
+  for (const p of header.element("soup_info").props) info[p.name] = infoTable.col(p.name)(0);
+  if (info.texture_size !== undefined) throw new Error(`${name} is a textured soup: this viewer reads soups with grids of colors`);
+  const t = tables.polygon, polygons = t.count, sides = info.grid_sides === 2 ? 2 : 1;
+  if (polygons === 0) throw new Error(`${name} has no polygons`);
+  const degree = info.sh_degree | 0, grid = Math.max(1, info.grid | 0), rest = ((degree + 1) ** 2 - 1) * 3, perSide = rest / 3;
+  const col = n => { const c = t.col(n); if (!c) throw new Error(`${name}'s polygons have no ${n}`); return c; };
+  const cornersOf = t.col("corners"), packed = t.has("grid_side_0");
+  const xyz = [0, 1, 2, 3].map(k => ["x", "y", "z"].map(a => col(a + k))), logSigma = col("log_sigma"), logit = col("opacity");
+
+  // Each side's cells along each side (sideN), and where its colors are: colorAt(k, cell, channel) is a cell's f_dc, and
+  // restAt(k, b, channel) a harmonic's, for side k = polygon * sides + side. harmRow[k] is its row of harmonics, -1 for none.
+  // A packed soup (gsoup's cell-pixels) stores only what each side uses: its cells are rows of color_cell and its harmonics
+  // rows of harmonics, one side after another (raster/fog/grid_slots.hpp), as half floats when they're ushorts. A side
+  // that stores nothing shows the other's cells, without harmonics (borrow[k] is the other's k, else -1).
+  const allSides = polygons * sides, sideN = new Uint8Array(allSides), harmRow = new Int32Array(allSides).fill(-1);
+  const borrow = new Int32Array(allSides).fill(-1);
+  let colorAt, restAt, storedCells = 0;
+  if (packed) {
+    const cellTable = tables.color_cell, harmTable = tables.harmonics;
+    if (!cellTable) throw new Error(`${name} is packed but has no color_cell`);
+    const cellStart = new Int32Array(allSides);
+    const stores = Array.from({ length: sides }, (_, s) => [col(`grid_side_${s}`), col(`rest_${s}`)]);
+    let cells = 0, rows = 0;
+    for (let p = 0; p < polygons; p++) {
+      for (let s = 0; s < sides; s++) {
+        const k = p * sides + s, n = stores[s][0](p);
+        if (!(n >= 0 && n <= grid)) throw new Error(`${name}'s polygon ${p} has a grid_side_${s} of ${n}`);
+        sideN[k] = n;
+        cellStart[k] = cells;
+        cells += n * n;
+        if (n > 0 && stores[s][1](p) && degree > 0) harmRow[k] = rows++;
+      }
+    }
+    if (cells !== cellTable.count) throw new Error(`${name}'s polygons store ${cells} cells, but its color_cell has ${cellTable.count}`);
+    if (degree > 0 && (!harmTable || rows !== harmTable.count)) throw new Error(`${name}'s polygons store ${rows} rows of harmonics, but its harmonics has ${harmTable ? harmTable.count : 0}`);
+    for (let k = 0; k < allSides; k++) {
+      if (sideN[k] > 0) continue;
+      const other = sides === 2 ? k ^ 1 : k;
+      if (sideN[other] === 0) throw new Error(`${name}'s polygon ${Math.floor(k / sides)} stores no colors`);
+      borrow[k] = other;
+      sideN[k] = sideN[other];
+      cellStart[k] = cellStart[other];
+    }
+    const decoder = (table, n) => {
+      const c = table.col(n);
+      if (!c) throw new Error(`${name}'s ${table === cellTable ? "color_cell" : "harmonics"} has no ${n}`);
+      return table.type(n) === "ushort" || table.type(n) === "uint16" ? i => fromHalf(c(i)) : c;
+    };
+    const dcCols = [0, 1, 2].map(ch => decoder(cellTable, `f_dc_${ch}`));
+    const restCols = degree > 0 ? Array.from({ length: rest }, (_, i) => decoder(harmTable, `f_rest_${i}`)) : [];
+    colorAt = (k, cell, ch) => dcCols[ch](cellStart[k] + cell);
+    restAt = (k, b, ch) => restCols[ch * perSide + b](harmRow[k]);
+    storedCells = cells;
+  } else {
+    const gridSide = t.col("grid_side");
+    const dc = Array.from({ length: sides * grid * grid * 3 }, (_, i) => col(`f_dc_${i}`));
+    const fr = Array.from({ length: rest * sides }, (_, i) => col(`f_rest_${i}`));
+    for (let p = 0; p < polygons; p++) {
+      const n = gridSide ? gridSide(p) : grid;
+      if (!(n >= 1 && n <= grid)) throw new Error(`${name}'s polygon ${p} has a grid_side of ${n}`);
+      for (let s = 0; s < sides; s++) {
+        sideN[p * sides + s] = n;
+        if (degree > 0) harmRow[p * sides + s] = p * sides + s;
+      }
+      storedCells += n * n * sides;
+    }
+    colorAt = (k, cell, ch) => dc[(k % sides) * grid * grid * 3 + cell * 3 + ch](Math.floor(k / sides));
+    restAt = (k, b, ch) => fr[(k % sides) * rest + ch * perSide + b](Math.floor(k / sides));
+  }
+
+  // Every side's tile, (n + 2) texels square with a border, packed into rows of one size on layers of Page x Page. A side
+  // that borrows the other's cells borrows its tile.
+  const Page = 2048;
+  let low = Infinity, high = -Infinity, sigmaSum = 0;
+  for (let p = 0; p < polygons; p++) {
+    if (cornersOf && cornersOf(p) !== 4) throw new Error(`${name}'s polygon ${p} has ${cornersOf(p)} corners: springls are quads`);
+    const l = logSigma(p);
+    low = Math.min(low, l); high = Math.max(high, l); sigmaSum += l;
+  }
+  const order = Array.from(sideN.keys()).filter(k => borrow[k] < 0).sort((a, b) => sideN[a] - sideN[b] || a - b);
+  const place = new Int32Array(allSides * 3);
+  let x = 0, y = 0, layer = 0, rowN = 0, usedHeight = 0;
+  for (const k of order) {
+    const size = sideN[k] + 2;
+    if (sideN[k] !== rowN || x + size > Page) {
+      if (rowN) y += rowN + 2;
+      x = 0;
+      rowN = sideN[k];
+    }
+    if (y + size > Page) { layer++; y = 0; }
+    place.set([layer, x, y], k * 3);
+    usedHeight = layer ? Page : Math.max(usedHeight, y + size);
+    x += size;
+  }
+  for (let k = 0; k < allSides; k++) if (borrow[k] >= 0) place.copyWithin(k * 3, borrow[k] * 3, borrow[k] * 3 + 3);
+  const layers = layer + 1, atlasWidth = Page, atlasHeight = usedHeight;
+  const atlasHalf = new Uint16Array(atlasWidth * atlasHeight * layers * 4), over = new Int16Array(atlasHalf.length), OverSteps = 4096;
+
+  let withHarmonics = 0;
+  for (let k = 0; k < allSides; k++) withHarmonics = Math.max(withHarmonics, harmRow[k] + 1);
+  const dataWidth = 4096;
+  const polyRows = Math.max(1, Math.ceil(polygons * 6 / dataWidth)), poly = new Float32Array(dataWidth * polyRows * 4);
+  const shRows = Math.max(1, Math.ceil(withHarmonics * 15 / dataWidth)), sh = new Float32Array(dataWidth * shRows * 4);
+  const centers = new Float32Array(polygons * 3), C0 = 0.28209479177387814, one = toHalf(1);
+  let overflowCells = 0;
+  for (let p = 0; p < polygons; p++) {
+    const o = p * 24, c = xyz.map(k => k.map(f => f(p)));
+    for (let a = 0; a < 3; a++) {
+      const m = 0.25 * (c[0][a] + c[1][a] + c[2][a] + c[3][a]);
+      centers[p * 3 + a] = poly[o + a] = m;
+      poly[o + 4 + a] = c[0][a] - m;
+      poly[o + 8 + a] = c[1][a] - m;
+    }
+    const v = logit(p);
+    poly[o + 3] = v > 30 ? v : Math.log1p(Math.exp(v)); // the peak optical depth: -log(1 - sigmoid(v))
+    for (let s = 0; s < 2; s++) {
+      const side = Math.min(s, sides - 1), k = p * sides + side, n = sideN[k], [l, tx, ty] = place.subarray(k * 3, k * 3 + 3);
+      poly.set([n, l, tx, ty], o + 12 + s * 4);
+      poly[o + 20 + s] = harmRow[k];
+      if (s !== side || borrow[k] >= 0) continue;
+      for (let ry = 0; ry < n + 2; ry++) {
+        for (let rx = 0; rx < n + 2; rx++) {
+          const cell = Math.min(Math.max(ry - 1, 0), n - 1) * n + Math.min(Math.max(rx - 1, 0), n - 1), inside = rx >= 1 && rx <= n && ry >= 1 && ry <= n;
+          const at = ((l * atlasHeight + ty + ry) * atlasWidth + tx + rx) * 4;
+          let past = false;
+          for (let ch = 0; ch < 3; ch++) {
+            const value = 0.5 + C0 * colorAt(k, cell, ch), clamped = Math.min(Math.max(value, 0), 1);
+            atlasHalf[at + ch] = toHalf(clamped);
+            const e = Math.round((value - clamped) * OverSteps);
+            over[at + ch] = Math.max(-32767, Math.min(32767, e));
+            past = past || e !== 0;
+          }
+          atlasHalf[at + 3] = one;
+          if (past && inside) overflowCells++;
+        }
+      }
+      // The shader wants a basis function's channels together.
+      if (harmRow[k] >= 0) for (let b = 0; b < perSide; b++) for (let ch = 0; ch < 3; ch++) sh[(harmRow[k] * 15 + b) * 4 + ch] = restAt(k, b, ch);
+    }
+  }
+  const exponent = info.exponent, sigma = Math.exp(sigmaSum / polygons), gridReach = info.grid_reach || 0;
+  const fileUnits = info.scene_units === 0 ? "COLMAP's" : "the scene's";
+  return {
+    kind: "soup", name, bytes: buffer.byteLength, polygons, sides, withHarmonics, overflowCells, sigma, beyond: gridReach * sigma, exponent,
+    j: [1, 2, 3].map(k => Math.pow(2, k / exponent) * gamma(k / exponent) / exponent),
+    poly, polyRows, sh, shRows, dataWidth, centers, atlasHalf, atlasWidth, atlasHeight, over, overStep: 1 / OverSteps,
+    layers: Array.from({ length: layers }, (_, page) => ({ cells: 0, page })),
+    count: polygons, shDegree: degree, decodeMs: performance.now() - t0,
+    rows: [["File", name], ["Size", mb(buffer.byteLength)], ["Format", packed ? "soup PLY, packed (not compressed)" : "soup PLY (not compressed)"], ["Springls", polygons.toLocaleString()],
+      ["Sides", `${(polygons * sides).toLocaleString()}${sides === 2 ? " (two-sided)" : ""}`], ["Cells", `${storedCells.toLocaleString()}, up to ${grid} × ${grid} a side`],
+      ["Harmonics", degree > 0 ? `degree ${degree}, ${withHarmonics.toLocaleString()} sides` : "none"], ["Colors past 0–1", `${overflowCells.toLocaleString()} cells`],
+      ["Sigma", sigma.toPrecision(3) + (high - low > 1e-4 ? " (mean: they differ)" : "")], ["Exponent", String(exponent)],
+      ["Units", fileUnits], ["Training step", (info.step | 0).toLocaleString()],
+      ...(tables.vertex && tables.vertex.count ? [["Points", `${tables.vertex.count.toLocaleString()} (not drawn)`]] : [])],
+  };
+}
+
+function fromHalf(h) {
+  const e = (h >>> 10) & 0x1f, m = h & 0x3ff, sign = h & 0x8000 ? -1 : 1;
+  if (e === 0) return sign * m * 2 ** -24;
+  if (e === 31) return m ? NaN : sign * Infinity;
+  return sign * (1 + m / 1024) * 2 ** (e - 15);
+}
+
+function toHalf(v) {
+  halfBits[0] = v;
+  const x = halfWord[0], sign = (x >>> 16) & 0x8000, e = ((x >>> 23) & 0xff) - 112, m = x & 0x7fffff;
+  if (((x >>> 23) & 0xff) === 0xff) return sign | 0x7c00 | (m ? 0x200 : 0);
+  if (e >= 31) return sign | 0x7c00;
+  if (e <= 0) return e < -10 ? sign : sign | (((m | 0x800000) >>> (1 - e)) + 0x1000 >>> 13);
+  return sign | ((e << 10) + ((m + 0x1000) >>> 13));
+}
+
+function loadSplats(buffer, header, t0) {
+  const v = plyBody(buffer, header, skipList).vertex, n = v.count;
+  const need = n => { const c = v.col(n); if (!c) throw new Error(`${header.name}'s Gaussians have no ${n}`); return c; };
+  const [x, y, z, op] = ["x", "y", "z", "opacity"].map(need);
+  const dc = [0, 1, 2].map(k => need(`f_dc_${k}`)), scale = [0, 1, 2].map(k => need(`scale_${k}`)), rot = [0, 1, 2, 3].map(k => need(`rot_${k}`));
+  let restCount = 0;
+  while (v.has(`f_rest_${restCount}`)) restCount++;
+  // 3DGS stores the rest channel by channel: f_rest[c * per + b - 1].
+  const per = Math.floor(restCount / 3);
+  let degree = 3;
+  while (degree > 0 && (degree + 1) ** 2 - 1 > per) degree--;
+  const bases = (degree + 1) ** 2, coefficients = (bases - 1) * 3, shTexels = Math.max(1, Math.ceil(coefficients / 8));
+  const rest = Array.from({ length: per * 3 }, (_, k) => v.col(`f_rest_${k}`));
+  const dataWidth = 4096, splatRows = Math.max(1, Math.ceil(n * 4 / dataWidth)), shRows = Math.max(1, Math.ceil(n * shTexels / dataWidth));
+  const splat = new Float32Array(dataWidth * splatRows * 4), sh = new Uint32Array(dataWidth * shRows * 4);
+  const halves = new Uint16Array(sh.buffer), centers = new Float32Array(n * 3), C0 = 0.28209479177387814;
+  let opacitySum = 0;
+  for (let i = 0; i < n; i++) {
+    const px = x(i), py = y(i), pz = z(i), o = i * 16;
+    centers[i * 3] = px; centers[i * 3 + 1] = py; centers[i * 3 + 2] = pz;
+    const alpha = 1 / (1 + Math.exp(-op(i)));
+    opacitySum += alpha;
+    let qw = rot[0](i), qx = rot[1](i), qy = rot[2](i), qz = rot[3](i);
+    const ql = Math.hypot(qw, qx, qy, qz) || 1;
+    qw /= ql; qx /= ql; qy /= ql; qz /= ql;
+    const R = [1 - 2 * (qy * qy + qz * qz), 2 * (qx * qy - qw * qz), 2 * (qx * qz + qw * qy),
+      2 * (qx * qy + qw * qz), 1 - 2 * (qx * qx + qz * qz), 2 * (qy * qz - qw * qx),
+      2 * (qx * qz - qw * qy), 2 * (qy * qz + qw * qx), 1 - 2 * (qx * qx + qy * qy)];
+    const s = scale.map(c => Math.exp(c(i))), s2 = s.map(e => e * e);
+    const cov = (a, b) => R[a * 3] * R[b * 3] * s2[0] + R[a * 3 + 1] * R[b * 3 + 1] * s2[1] + R[a * 3 + 2] * R[b * 3 + 2] * s2[2];
+    const thin = s[0] <= s[1] && s[0] <= s[2] ? 0 : s[1] <= s[2] ? 1 : 2; // its normal: the shortest axis
+    splat.set([px, py, pz, alpha, cov(0, 0), cov(0, 1), cov(0, 2), cov(1, 1), cov(1, 2), cov(2, 2), R[thin], R[3 + thin],
+      0.5 + C0 * dc[0](i), 0.5 + C0 * dc[1](i), 0.5 + C0 * dc[2](i), R[6 + thin]], o);
+    const h = i * shTexels * 8;
+    for (let b = 1; b < bases; b++) for (let c = 0; c < 3; c++) halves[h + (b - 1) * 3 + c] = toHalf(rest[c * per + b - 1](i));
+  }
+  const rows = [["File", header.name], ["Size", mb(buffer.byteLength)], ["Gaussians", n.toLocaleString()],
+    ["Harmonics", `degree ${degree}${restCount && restCount !== coefficients ? ` (of ${restCount} rest values)` : ""}`],
+    ["Mean opacity", (opacitySum / n).toFixed(3)]];
+  return { kind: "splats", name: header.name, count: n, centers, splat, splatRows, sh, shRows, shTexels, dataWidth, shDegree: degree, rows,
+    decodeMs: performance.now() - t0 };
+}
+
+function loadMesh(buffer, header, t0) {
+  // Faces become triangle fans, each with which of its edges are the polygon's, and the face's color if it has one.
+  let cap = 1 << 16, triangles = 0, polygons = 0;
+  let tris = new Uint32Array(cap * 3), edges = new Uint8Array(cap), faceColors = null;
+  const grow = () => {
+    cap *= 2;
+    const t = new Uint32Array(cap * 3); t.set(tris); tris = t;
+    const e = new Uint8Array(cap); e.set(edges); edges = e;
+    if (faceColors) { const c = new Uint8Array(cap * 3); c.set(faceColors); faceColors = c; }
+  };
+  const onList = (e, value) => {
+    if (e.name !== "face") return skipList(e, value);
+    const ids = e.props.find(p => p.list && (p.name === "vertex_indices" || p.name === "vertex_index"));
+    if (!ids) throw new Error(`${header.name}'s faces have no vertex_indices`);
+    const colorAt = ["red", "green", "blue"].map(c => e.props.findIndex(p => p.name === c && !p.list));
+    const hasColor = colorAt.every(k => k >= 0), scale = hasColor && e.props[colorAt[0]].type.startsWith("float") ? 255 : 1;
+    if (hasColor) faceColors = new Uint8Array(cap * 3);
+    const corner = [], color = [0, 0, 0];
+    for (let f = 0; f < e.count; f++) {
+      corner.length = 0;
+      for (let k = 0; k < e.props.length; k++) {
+        const p = e.props[k];
+        if (p === ids) { const m = value(p.countType); for (let j = 0; j < m; j++) corner.push(value(p.type)); }
+        else if (p.list) { const m = value(p.countType); for (let j = 0; j < m; j++) value(p.type); }
+        else {
+          const val = value(p.type), c = colorAt.indexOf(k);
+          if (c >= 0) color[c] = Math.max(0, Math.min(255, Math.round(val * scale)));
+        }
+      }
+      if (corner.length < 3) continue;
+      polygons++;
+      for (let j = 1; j + 1 < corner.length; j++) {
+        if (triangles === cap) grow();
+        tris[triangles * 3] = corner[0]; tris[triangles * 3 + 1] = corner[j]; tris[triangles * 3 + 2] = corner[j + 1];
+        // Bit i: the edge facing corner i is one of the polygon's own (not a diagonal of the fan).
+        edges[triangles] = 1 | (j + 2 === corner.length ? 2 : 0) | (j === 1 ? 4 : 0);
+        if (hasColor) faceColors.set(color, triangles * 3);
+        triangles++;
+      }
+    }
+  };
+  const v = plyBody(buffer, header, onList).vertex, n = v.count;
+  const need = c => { const f = v.col(c); if (!f) throw new Error(`${header.name}'s vertices have no ${c}`); return f; };
+  const [x, y, z] = ["x", "y", "z"].map(need);
+  const positions = new Float32Array(n * 3);
+  for (let i = 0; i < n; i++) { positions[i * 3] = x(i); positions[i * 3 + 1] = y(i); positions[i * 3 + 2] = z(i); }
+  for (let t = 0; t < triangles * 3; t++) if (tris[t] >= n) throw new Error(`${header.name} has a face with vertex ${tris[t]}, of ${n}`);
+  let normals = null, fileNormals = ["nx", "ny", "nz"].every(c => v.has(c));
+  if (fileNormals) {
+    const [nx, ny, nz] = ["nx", "ny", "nz"].map(c => v.col(c));
+    normals = new Float32Array(n * 3);
+    for (let i = 0; i < n; i++) { normals[i * 3] = nx(i); normals[i * 3 + 1] = ny(i); normals[i * 3 + 2] = nz(i); }
+  } else {
+    // Area-weighted face normals, summed at the vertices: smooth where faces share vertices.
+    normals = new Float32Array(n * 3);
+    for (let t = 0; t < triangles; t++) {
+      const a = tris[t * 3] * 3, b = tris[t * 3 + 1] * 3, c = tris[t * 3 + 2] * 3;
+      const ux = positions[b] - positions[a], uy = positions[b + 1] - positions[a + 1], uz = positions[b + 2] - positions[a + 2];
+      const wx = positions[c] - positions[a], wy = positions[c + 1] - positions[a + 1], wz = positions[c + 2] - positions[a + 2];
+      const cx = uy * wz - uz * wy, cy = uz * wx - ux * wz, cz = ux * wy - uy * wx;
+      for (const k of [a, b, c]) { normals[k] += cx; normals[k + 1] += cy; normals[k + 2] += cz; }
+    }
+  }
+  const vertexColor = ["red", "green", "blue"].every(c => v.has(c)) ? ["red", "green", "blue"].map(c => v.col(c)) : null;
+  const vertexScale = vertexColor && v.type("red").startsWith("float") ? 255 : 1;
+  // Three corners a triangle, each with its own position, color (and edges in alpha) and normal.
+  const corners = triangles * 3, position = new Float32Array(corners * 3), color = new Uint8Array(corners * 4), normal = new Int8Array(corners * 4);
+  const unit = new Float32Array(3);
+  for (let t = 0; t < triangles; t++) {
+    for (let k = 0; k < 3; k++) {
+      const c = t * 3 + k, i = tris[c];
+      position[c * 3] = positions[i * 3]; position[c * 3 + 1] = positions[i * 3 + 1]; position[c * 3 + 2] = positions[i * 3 + 2];
+      if (faceColors) { color[c * 4] = faceColors[t * 3]; color[c * 4 + 1] = faceColors[t * 3 + 1]; color[c * 4 + 2] = faceColors[t * 3 + 2]; }
+      else if (vertexColor) for (let ch = 0; ch < 3; ch++) color[c * 4 + ch] = Math.max(0, Math.min(255, Math.round(vertexColor[ch](i) * vertexScale)));
+      color[c * 4 + 3] = edges[t];
+      const nx = normals[i * 3], ny = normals[i * 3 + 1], nz = normals[i * 3 + 2], l = Math.hypot(nx, ny, nz);
+      if (l > 0) {
+        unit[0] = nx / l; unit[1] = ny / l; unit[2] = nz / l;
+        for (let a = 0; a < 3; a++) normal[c * 4 + a] = Math.round(unit[a] * 127);
+      }
+    }
+  }
+  const colors = faceColors ? "on faces" : vertexColor ? "on vertices" : "none (matcap)";
+  const rows = [["File", header.name], ["Size", mb(buffer.byteLength)], ["Vertices", n.toLocaleString()],
+    ["Polygons", polygons.toLocaleString()], ["Triangles", triangles.toLocaleString()], ["Colors", colors],
+    ["Normals", fileNormals ? "the file's" : "averaged from the faces"]];
+  return { kind: "mesh", name: header.name, count: n, centers: positions, corners, position, color, normal,
+    hasColors: !!(faceColors || vertexColor), shDegree: 0, rows, decodeMs: performance.now() - t0 };
+}
+
+// ---------- WebGPU renderer: GPU radix sort ----------
+async function createGpuRenderer() {
+  if (!navigator.gpu) return null;
+  const adapter = await navigator.gpu.requestAdapter({ powerPreference: "high-performance" });
+  if (!adapter) return null;
+  const timing = adapter.features.has("timestamp-query");
+  // Blending in 32-bit floats where the GPU can, as the trainer composites; else 16-bit.
+  const float32 = adapter.features.has("float32-blendable"), targetFormat = float32 ? "rgba32float" : "rgba16float";
+  const device = await adapter.requestDevice({
+    requiredFeatures: [...(timing ? ["timestamp-query"] : []), ...(float32 ? ["float32-blendable"] : [])],
+    requiredLimits: { maxStorageBufferBindingSize: adapter.limits.maxStorageBufferBindingSize, maxBufferSize: adapter.limits.maxBufferSize },
+  });
+  const context = canvas.getContext("webgpu");
+  if (!context) return null;
+  const format = navigator.gpu.getPreferredCanvasFormat();
+  context.configure({ device, format, alphaMode: "opaque" });
+  let lost = null;
+  device.lost.then(info => { lost = info.message; $("error").textContent = `The GPU was lost: ${info.message}`; });
+
+  // Shaders that don't compile leave the pipelines invalid: catch that here and fall back to WebGL2.
+  device.pushErrorScope("validation");
+  const common = $("gpu-common").textContent;
+  const module = (code, defines = []) => {
+    const source = defines.reduce((s, d) => s.replace(new RegExp(`#ifdef ${d}\\n([\\s\\S]*?)#endif`, "g"), "$1"), code)
+      .replace(/#ifdef \w+\n[\s\S]*?#endif/g, "");
+    return device.createShaderModule({ code: (source.includes("var<uniform> V") ? common : "") + source });
+  };
+  const depthFormat = "depth32float";
+  const blend = { color: { srcFactor: "one", dstFactor: "one-minus-src-alpha" }, alpha: { srcFactor: "one", dstFactor: "one-minus-src-alpha" } };
+  // Springls and Gaussians: far to near, "over", premultiplied; they neither test nor write depth.
+  const blended = m => device.createRenderPipeline({
+    layout: "auto",
+    vertex: { module: m, entryPoint: "vertexMain" },
+    fragment: { module: m, entryPoint: "fragmentMain", targets: [{ format: targetFormat, blend }] },
+    primitive: { topology: "triangle-strip" },
+    depthStencil: { format: depthFormat, depthWriteEnabled: false, depthCompare: "always" },
+  });
+  const soupPipeline = blended(module($("gpu-soup").textContent)), splatPipeline = blended(module($("gpu-splat").textContent));
+  const meshModule = module($("gpu-mesh").textContent);
+  const meshPipeline = device.createRenderPipeline({
+    layout: "auto",
+    vertex: { module: meshModule, entryPoint: "vertexMain", buffers: [
+      { arrayStride: 12, attributes: [{ shaderLocation: 0, offset: 0, format: "float32x3" }] },
+      { arrayStride: 4, attributes: [{ shaderLocation: 1, offset: 0, format: "unorm8x4" }] },
+      { arrayStride: 4, attributes: [{ shaderLocation: 2, offset: 0, format: "snorm8x4" }] }] },
+    fragment: { module: meshModule, entryPoint: "fragmentMain", targets: [{ format: targetFormat }] },
+    primitive: { topology: "triangle-list" },
+    depthStencil: { format: depthFormat, depthWriteEnabled: true, depthCompare: "less" },
+  });
+  // Points: one square each (an instance), opaque and depth-tested as meshes are.
+  const pointModule = module($("gpu-points").textContent);
+  const pointPipeline = device.createRenderPipeline({
+    layout: "auto",
+    vertex: { module: pointModule, entryPoint: "vertexMain", buffers: [
+      { arrayStride: 12, stepMode: "instance", attributes: [{ shaderLocation: 0, offset: 0, format: "float32x3" }] },
+      { arrayStride: 4, stepMode: "instance", attributes: [{ shaderLocation: 1, offset: 0, format: "unorm8x4" }] },
+      { arrayStride: 4, stepMode: "instance", attributes: [{ shaderLocation: 2, offset: 0, format: "snorm8x4" }] }] },
+    fragment: { module: pointModule, entryPoint: "fragmentMain", targets: [{ format: targetFormat }] },
+    primitive: { topology: "triangle-strip" },
+    depthStencil: { format: depthFormat, depthWriteEnabled: true, depthCompare: "less" },
+  });
+  const resolveModule = module($("gpu-resolve").textContent);
+  const resolvePipeline = device.createRenderPipeline({
+    layout: "auto",
+    vertex: { module: resolveModule, entryPoint: "vertexMain" },
+    fragment: { module: resolveModule, entryPoint: "fragmentMain", targets: [{ format }] },
+  });
+  const compute = (code, defines) => device.createComputePipeline({ layout: "auto", compute: { module: module(code, defines), entryPoint: "main" } });
+  const radix = $("gpu-radix").textContent;
+  const keysPipeline = compute($("gpu-keys").textContent, []);
+  const countPipeline = compute(radix, ["COUNT"]), scanPipeline = compute(radix, ["SCAN"]), scatterPipeline = compute(radix, ["SCATTER"]);
+  const failure = await device.popErrorScope();
+  if (failure) throw new Error(failure.message);
+
+  const viewBuffer = device.createBuffer({ size: 208, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+  const querySet = timing ? device.createQuerySet({ type: "timestamp", count: 4 }) : null;
+  const queryBuffer = timing ? device.createBuffer({ size: 32, usage: GPUBufferUsage.QUERY_RESOLVE | GPUBufferUsage.COPY_SRC }) : null;
+  const readBuffer = timing ? device.createBuffer({ size: 32, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST }) : null;
+  let reading = false;
+  let scene = null, target = null;
+  const stats = { sortMs: null, drawMs: null };
+  const buffer = (data, usage) => {
+    const b = device.createBuffer({ size: Math.max(16, Math.ceil(data.byteLength / 4) * 4), usage: usage | GPUBufferUsage.COPY_DST });
+    device.queue.writeBuffer(b, 0, data);
+    return b;
+  };
+  const storage = data => buffer(data, GPUBufferUsage.STORAGE);
+  const entries = list => list.map((resource, binding) => ({ binding, resource: resource instanceof GPUTextureView ? resource : { buffer: resource } }));
+  const group = (pipeline, list) => device.createBindGroup({ layout: pipeline.getBindGroupLayout(0), entries: entries(list) });
+
+  // A radix sort of n centers' depths: its passes, and where the order ends up (values[0], after 8 passes).
+  const makeSort = (centers, n, owned) => {
+    const blocks = Math.ceil(n / 256), across = Math.max(1, Math.min(blocks, 65535)), down = Math.ceil(blocks / across);
+    const four = new Float32Array(n * 4);
+    for (let i = 0; i < n; i++) four.set(centers.subarray(i * 3, i * 3 + 3), i * 4);
+    const centerBuffer = storage(four);
+    const keys = [0, 1].map(() => device.createBuffer({ size: Math.max(16, n * 4), usage: GPUBufferUsage.STORAGE }));
+    const values = [0, 1].map(() => device.createBuffer({ size: Math.max(16, n * 4), usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC }));
+    const counts = device.createBuffer({ size: Math.max(16, blocks * 16 * 4), usage: GPUBufferUsage.STORAGE });
+    owned.push(centerBuffer, ...keys, ...values, counts);
+    const passes = [];
+    for (let pass = 0; pass < 8; pass++) {
+      const params = buffer(new Uint32Array([n, pass * 4, blocks, across]), GPUBufferUsage.UNIFORM);
+      owned.push(params);
+      const from = pass % 2, to = 1 - from;
+      passes.push({
+        count: group(countPipeline, [params, counts, keys[from]]),
+        scan: group(scanPipeline, [params, counts]),
+        scatter: group(scatterPipeline, [params, counts, keys[from], values[from], keys[to], values[to]]),
+      });
+    }
+    return { n, across, down, passes, sorted: values[0], keysGroup: group(keysPipeline, [viewBuffer, centerBuffer, keys[0], values[0]]) };
+  };
+
+  return {
+    name: "WebGPU",
+    sorting: "GPU radix sort",
+    blending: float32 ? "32-bit float" : "16-bit float",
+    stats,
+    upload(s) {
+      if (scene) for (const b of scene.owned) b.destroy();
+      scene = null;
+      stats.sortMs = stats.drawMs = null;
+      const owned = [], next = { kind: s.kind, owned };
+      if (s.kind === "mesh") {
+        next.corners = s.corners;
+        next.vertexBuffers = [buffer(s.position, GPUBufferUsage.VERTEX), buffer(s.color, GPUBufferUsage.VERTEX), buffer(s.normal, GPUBufferUsage.VERTEX)];
+        owned.push(...next.vertexBuffers);
+        next.drawGroup = group(meshPipeline, [viewBuffer]);
+      } else if (s.kind === "points") {
+        next.count = s.count;
+        next.vertexBuffers = [buffer(s.centers, GPUBufferUsage.VERTEX), buffer(s.color, GPUBufferUsage.VERTEX), buffer(s.normal, GPUBufferUsage.VERTEX)];
+        owned.push(...next.vertexBuffers);
+        next.drawGroup = group(pointPipeline, [viewBuffer]);
+      } else {
+        next.sort = makeSort(s.centers, s.count, owned);
+        if (s.kind === "soup") {
+          const poly = storage(s.poly.subarray(0, s.count * 24)), sh = storage(s.sh.subarray(0, Math.max(1, s.withHarmonics) * 60));
+          // A .zsoup's PNG pages, or a soup PLY's colors in half floats.
+          const atlas = device.createTexture({ size: [s.atlasWidth, s.atlasHeight, s.layers.length], format: s.atlasHalf ? "rgba16float" : "rgba8unorm",
+            usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST | GPUTextureUsage.RENDER_ATTACHMENT });
+          if (s.atlasHalf) device.queue.writeTexture({ texture: atlas }, s.atlasHalf, { bytesPerRow: s.atlasWidth * 8, rowsPerImage: s.atlasHeight }, [s.atlasWidth, s.atlasHeight, s.layers.length]);
+          else s.bitmaps.forEach((b, layer) => device.queue.copyExternalImageToTexture({ source: b }, { texture: atlas, origin: [0, 0, layer], premultipliedAlpha: false }, [b.width, b.height]));
+          s.atlasHalf = null;
+          const over = device.createTexture({ size: [s.atlasWidth, s.atlasHeight, s.layers.length], format: "rgba16sint",
+            usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST });
+          device.queue.writeTexture({ texture: over }, s.over, { bytesPerRow: s.atlasWidth * 8, rowsPerImage: s.atlasHeight }, [s.atlasWidth, s.atlasHeight, s.layers.length]);
+          s.over = null;
+          owned.push(poly, sh, atlas, over);
+          next.drawGroup = group(soupPipeline, [viewBuffer, poly, sh, next.sort.sorted,
+            atlas.createView({ dimension: "2d-array" }), over.createView({ dimension: "2d-array" })]);
+        } else {
+          const splat = storage(s.splat.subarray(0, s.count * 16)), sh = storage(s.sh.subarray(0, s.count * s.shTexels * 4));
+          owned.push(splat, sh);
+          next.drawGroup = group(splatPipeline, [viewBuffer, splat, sh, next.sort.sorted]);
+        }
+      }
+      scene = next;
+    },
+    // The last draw's order, far to near (for checking the sort).
+    async order() {
+      if (!scene || !scene.sort) return null;
+      const n = scene.sort.n, b = device.createBuffer({ size: n * 4, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST });
+      const e = device.createCommandEncoder();
+      e.copyBufferToBuffer(scene.sort.sorted, 0, b, 0, n * 4);
+      device.queue.submit([e.finish()]);
+      await b.mapAsync(GPUMapMode.READ);
+      const o = new Uint32Array(b.getMappedRange().slice(0));
+      b.destroy();
+      return o;
+    },
+    draw(v) {
+      if (lost) return;
+      if (!target || target.width !== v.W || target.height !== v.H) {
+        if (target) { target.texture.destroy(); target.depth.destroy(); }
+        const texture = device.createTexture({ size: [v.W, v.H], format: targetFormat, usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING });
+        const depth = device.createTexture({ size: [v.W, v.H], format: depthFormat, usage: GPUTextureUsage.RENDER_ATTACHMENT });
+        target = { width: v.W, height: v.H, texture, depth, view: texture.createView(), depthView: depth.createView(),
+          group: device.createBindGroup({ layout: resolvePipeline.getBindGroupLayout(0), entries: [{ binding: 0, resource: texture.createView() }] }) };
+      }
+      const f = new Float32Array(52), u = new Uint32Array(f.buffer);
+      f.set([v.R[0], v.R[1], v.R[2], 0, v.R[3], v.R[4], v.R[5], 0, v.R[6], v.R[7], v.R[8], 0, ...v.T, 0, ...v.eye, 0, ...v.lens,
+        v.W, v.H, v.sigma, v.exponent, v.blur, v.opacity, v.beyond, v.bases, ...v.j, v.mode,
+        v.overflow ? 1 : 0, v.cells ? 1 : 0, v.outline ? 1 : 0, v.hasColors ? 1 : 0, v.depthRange[0], v.depthRange[1], v.near, v.overStep]);
+      u.set([scene && scene.sort ? scene.sort.n : 0, scene && scene.sort ? scene.sort.across : 0, v.shTexels, 0], 44);
+      f[48] = v.lineWidth;
+      f[49] = v.pointRadius;
+      f[50] = v.pointShape;
+      device.queue.writeBuffer(viewBuffer, 0, f);
+      const encoder = device.createCommandEncoder();
+      const sort = scene && scene.sort;
+      if (sort) {
+        const p = encoder.beginComputePass(timing ? { timestampWrites: { querySet, beginningOfPassWriteIndex: 0, endOfPassWriteIndex: 1 } } : {});
+        p.setPipeline(keysPipeline);
+        p.setBindGroup(0, sort.keysGroup);
+        p.dispatchWorkgroups(sort.across, sort.down);
+        for (const q of sort.passes) {
+          p.setPipeline(countPipeline);
+          p.setBindGroup(0, q.count);
+          p.dispatchWorkgroups(sort.across, sort.down);
+          p.setPipeline(scanPipeline);
+          p.setBindGroup(0, q.scan);
+          p.dispatchWorkgroups(1);
+          p.setPipeline(scatterPipeline);
+          p.setBindGroup(0, q.scatter);
+          p.dispatchWorkgroups(sort.across, sort.down);
+        }
+        p.end();
+      }
+      const [r, g, b] = v.background;
+      const pass = encoder.beginRenderPass({
+        colorAttachments: [{ view: target.view, clearValue: { r, g, b, a: 1 }, loadOp: "clear", storeOp: "store" }],
+        depthStencilAttachment: { view: target.depthView, depthClearValue: 1, depthLoadOp: "clear", depthStoreOp: "discard" },
+        ...(timing ? { timestampWrites: { querySet, beginningOfPassWriteIndex: 2, endOfPassWriteIndex: 3 } } : {}),
+      });
+      if (scene) {
+        if (scene.kind === "mesh") {
+          pass.setPipeline(meshPipeline);
+          pass.setBindGroup(0, scene.drawGroup);
+          scene.vertexBuffers.forEach((vb, k) => pass.setVertexBuffer(k, vb));
+          pass.draw(scene.corners);
+        } else if (scene.kind === "points") {
+          pass.setPipeline(pointPipeline);
+          pass.setBindGroup(0, scene.drawGroup);
+          scene.vertexBuffers.forEach((vb, k) => pass.setVertexBuffer(k, vb));
+          pass.draw(4, scene.count);
+        } else {
+          pass.setPipeline(scene.kind === "soup" ? soupPipeline : splatPipeline);
+          pass.setBindGroup(0, scene.drawGroup);
+          pass.draw(4, sort.n);
+        }
+      }
+      pass.end();
+      const resolve = encoder.beginRenderPass({ colorAttachments: [{ view: context.getCurrentTexture().createView(), loadOp: "clear", storeOp: "store", clearValue: { r: 0, g: 0, b: 0, a: 1 } }] });
+      resolve.setPipeline(resolvePipeline);
+      resolve.setBindGroup(0, target.group);
+      resolve.draw(3);
+      resolve.end();
+      const readNow = timing && !reading && scene;
+      if (readNow) {
+        encoder.resolveQuerySet(querySet, 0, 4, queryBuffer, 0);
+        encoder.copyBufferToBuffer(queryBuffer, 0, readBuffer, 0, 32);
+      }
+      device.queue.submit([encoder.finish()]);
+      if (readNow) {
+        reading = true;
+        const sorted = !!sort;
+        readBuffer.mapAsync(GPUMapMode.READ).then(() => {
+          const t = new BigInt64Array(readBuffer.getMappedRange());
+          stats.sortMs = sorted ? Number(t[1] - t[0]) / 1e6 : null;
+          stats.drawMs = Number(t[3] - t[2]) / 1e6;
+          readBuffer.unmap();
+          reading = false;
+          showStats();
+        }).catch(() => { reading = false; });
+      }
+    },
+  };
+}
+
+// ---------- WebGL2 renderer: CPU radix sort ----------
+function createGlRenderer() {
+  const gl = canvas.getContext("webgl2", { antialias: false, premultipliedAlpha: true, preserveDrawingBuffer: true, depth: true });
+  if (!gl) return null;
+  const floatTarget = !!gl.getExtension("EXT_color_buffer_float");
+  const header = $("gl-header").textContent, common = $("gl-common").textContent;
+  const compile = (type, id) => {
+    const s = gl.createShader(type);
+    gl.shaderSource(s, header + common + $(id).textContent);
+    gl.compileShader(s);
+    if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw new Error(`${id}: ${gl.getShaderInfoLog(s)}`);
+    return s;
+  };
+  const link = (vertex, fragment, attributes = []) => {
+    const p = gl.createProgram();
+    gl.attachShader(p, compile(gl.VERTEX_SHADER, vertex));
+    gl.attachShader(p, compile(gl.FRAGMENT_SHADER, fragment));
+    attributes.forEach((name, k) => gl.bindAttribLocation(p, k, name));
+    gl.linkProgram(p);
+    if (!gl.getProgramParameter(p, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(p));
+    const uniform = {};
+    for (let i = 0; i < gl.getProgramParameter(p, gl.ACTIVE_UNIFORMS); i++) {
+      const name = gl.getActiveUniform(p, i).name.replace(/\[0\]$/, "");
+      uniform[name] = gl.getUniformLocation(p, name);
+    }
+    return { program: p, uniform };
+  };
+  const programs = {
+    soup: link("gl-soup-vertex", "gl-soup-fragment", ["aId"]),
+    splats: link("gl-splat-vertex", "gl-splat-fragment", ["aId"]),
+    mesh: link("gl-mesh-vertex", "gl-mesh-fragment", ["aPosition", "aColor", "aNormal"]),
+    points: link("gl-points-vertex", "gl-points-fragment", ["aPosition", "aColor", "aNormal"]),
+  };
+  const resolve = link("gl-resolve-vertex", "gl-resolve-fragment");
+  const instances = gl.createVertexArray(), idBuffer = gl.createBuffer(), empty = gl.createVertexArray();
+  gl.bindVertexArray(instances);
+  gl.bindBuffer(gl.ARRAY_BUFFER, idBuffer);
+  gl.enableVertexAttribArray(0);
+  gl.vertexAttribIPointer(0, 1, gl.UNSIGNED_INT, 0, 0);
+  gl.vertexAttribDivisor(0, 1);
+  gl.bindVertexArray(null);
+  let owned = { textures: [], buffers: [], arrays: [] }, scene = null, target = null;
+  const stats = { sortMs: null, drawMs: null };
+
+  const texture = (data, width, height, internal, format, type, kind = gl.TEXTURE_2D, depth = 1) => {
+    const t = gl.createTexture();
+    gl.bindTexture(kind, t);
+    if (kind === gl.TEXTURE_2D) gl.texImage2D(kind, 0, internal, width, height, 0, format, type, data);
+    else gl.texImage3D(kind, 0, internal, width, height, depth, 0, format, type, data);
+    gl.texParameteri(kind, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+    gl.texParameteri(kind, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+    gl.texParameteri(kind, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(kind, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    return t;
+  };
+
+  // Far to near: a radix sort of the camera depths (the trainer sorts by its corners' mean depth: the center's).
+  const sortByDepth = (R, T) => {
+    const t0 = performance.now(), n = scene.n, c = scene.centers, keys = scene.keys, f = new Float32Array(1), u = new Uint32Array(f.buffer);
+    for (let p = 0; p < n; p++) {
+      f[0] = R[6] * c[p * 3] + R[7] * c[p * 3 + 1] + R[8] * c[p * 3 + 2] + T[2];
+      const b = u[0];
+      keys[p] = ~(b & 0x80000000 ? ~b : b | 0x80000000) >>> 0;
+    }
+    let from = scene.order, to = scene.scratch;
+    for (let p = 0; p < n; p++) from[p] = p;
+    const count = new Uint32Array(2048);
+    for (let shift = 0; shift < 32; shift += 11) {
+      count.fill(0);
+      for (let p = 0; p < n; p++) count[(keys[from[p]] >>> shift) & 2047]++;
+      for (let i = 0, sum = 0; i < 2048; i++) { const v = count[i]; count[i] = sum; sum += v; }
+      for (let p = 0; p < n; p++) to[count[(keys[from[p]] >>> shift) & 2047]++] = from[p];
+      [from, to] = [to, from];
+    }
+    if (from !== scene.order) { scene.scratch = scene.order; scene.order = from; }
+    gl.bindBuffer(gl.ARRAY_BUFFER, idBuffer);
+    gl.bufferSubData(gl.ARRAY_BUFFER, 0, scene.order);
+    return performance.now() - t0;
+  };
+  // Every uniform a program has, from the view; those it doesn't use are left out.
+  const setUniforms = ({ uniform }, v) => {
+    const set = (name, fn, ...args) => { if (uniform[name]) gl[fn](uniform[name], ...args); };
+    set("uR", "uniformMatrix3fv", true, v.R);
+    set("uT", "uniform3fv", v.T);
+    set("uEye", "uniform3fv", v.eye);
+    set("uLens", "uniform4fv", v.lens);
+    set("uSize", "uniform2f", v.W, v.H);
+    set("uDepthRange", "uniform2fv", v.depthRange);
+    set("uSigma", "uniform1f", v.sigma);
+    set("uExponent", "uniform1f", v.exponent);
+    set("uBlur", "uniform1f", v.blur);
+    set("uOpacity", "uniform1f", v.opacity);
+    set("uBeyond", "uniform1f", v.beyond);
+    set("uNear", "uniform1f", v.near);
+    set("uOverStep", "uniform1f", v.overStep);
+    set("uLineWidth", "uniform1f", v.lineWidth);
+    set("uPointRadius", "uniform1f", v.pointRadius);
+    set("uShape", "uniform1i", v.pointShape);
+    set("uJ", "uniform3fv", v.j);
+    set("uBases", "uniform1i", v.bases);
+    set("uMode", "uniform1i", v.mode);
+    set("uOverflow", "uniform1i", v.overflow ? 1 : 0);
+    set("uCells", "uniform1i", v.cells ? 1 : 0);
+    set("uOutline", "uniform1i", v.outline ? 1 : 0);
+    set("uHasColor", "uniform1i", v.hasColors ? 1 : 0);
+    set("uDataWidth", "uniform1i", scene.dataWidth || 1);
+    set("uShTexels", "uniform1i", v.shTexels);
+  };
+
+  return {
+    name: "WebGL2",
+    sorting: "CPU radix sort",
+    blending: floatTarget ? "16-bit float" : "8 bits (no float targets)",
+    stats,
+    upload(s) {
+      owned.textures.forEach(t => gl.deleteTexture(t));
+      owned.buffers.forEach(b => gl.deleteBuffer(b));
+      owned.arrays.forEach(a => gl.deleteVertexArray(a));
+      owned = { textures: [], buffers: [], arrays: [] };
+      stats.sortMs = stats.drawMs = null;
+      gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
+      gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
+      gl.pixelStorei(gl.UNPACK_COLORSPACE_CONVERSION_WEBGL, gl.NONE);
+      gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
+      const next = { kind: s.kind, n: s.count, dataWidth: s.dataWidth, units: [] };
+      if (s.kind === "mesh" || s.kind === "points") {
+        // A mesh's corners, or a point each instance.
+        const vao = gl.createVertexArray(), points = s.kind === "points";
+        gl.bindVertexArray(vao);
+        [[points ? s.centers : s.position, 3, gl.FLOAT, false], [s.color, 4, gl.UNSIGNED_BYTE, true], [s.normal, 4, gl.BYTE, true]].forEach(([data, size, type, normalized], k) => {
+          const b = gl.createBuffer();
+          gl.bindBuffer(gl.ARRAY_BUFFER, b);
+          gl.bufferData(gl.ARRAY_BUFFER, data, gl.STATIC_DRAW);
+          gl.enableVertexAttribArray(k);
+          gl.vertexAttribPointer(k, size, type, normalized, 0, 0);
+          if (points) gl.vertexAttribDivisor(k, 1);
+          owned.buffers.push(b);
+        });
+        gl.bindVertexArray(null);
+        owned.arrays.push(vao);
+        next.vao = vao;
+        next.corners = s.corners;
+      } else {
+        if (s.kind === "soup") {
+          const poly = texture(s.poly, s.dataWidth, s.polyRows, gl.RGBA32F, gl.RGBA, gl.FLOAT);
+          const sh = texture(s.sh, s.dataWidth, s.shRows, gl.RGBA32F, gl.RGBA, gl.FLOAT);
+          // A .zsoup's PNG pages, or a soup PLY's colors in half floats.
+          const atlas = s.atlasHalf
+            ? texture(s.atlasHalf, s.atlasWidth, s.atlasHeight, gl.RGBA16F, gl.RGBA, gl.HALF_FLOAT, gl.TEXTURE_2D_ARRAY, s.layers.length)
+            : texture(null, s.atlasWidth, s.atlasHeight, gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE, gl.TEXTURE_2D_ARRAY, s.layers.length);
+          if (!s.atlasHalf) s.bitmaps.forEach((b, layer) => gl.texSubImage3D(gl.TEXTURE_2D_ARRAY, 0, 0, 0, layer, b.width, b.height, 1, gl.RGBA, gl.UNSIGNED_BYTE, b));
+          s.atlasHalf = null;
+          const over = texture(s.over, s.atlasWidth, s.atlasHeight, gl.RGBA16I, gl.RGBA_INTEGER, gl.SHORT, gl.TEXTURE_2D_ARRAY, s.layers.length);
+          s.over = null;
+          owned.textures.push(poly, sh, atlas, over);
+          next.units = [[gl.TEXTURE_2D, "uPoly", poly], [gl.TEXTURE_2D, "uSh", sh], [gl.TEXTURE_2D_ARRAY, "uAtlas", atlas], [gl.TEXTURE_2D_ARRAY, "uOver", over]];
+        } else {
+          const splat = texture(s.splat, s.dataWidth, s.splatRows, gl.RGBA32F, gl.RGBA, gl.FLOAT);
+          const sh = texture(s.sh, s.dataWidth, s.shRows, gl.RGBA32UI, gl.RGBA_INTEGER, gl.UNSIGNED_INT);
+          owned.textures.push(splat, sh);
+          next.units = [[gl.TEXTURE_2D, "uSplat", splat], [gl.TEXTURE_2D, "uShHalf", sh]];
+        }
+        Object.assign(next, { centers: s.centers, order: new Uint32Array(s.count), keys: new Uint32Array(s.count), scratch: new Uint32Array(s.count) });
+        gl.bindBuffer(gl.ARRAY_BUFFER, idBuffer);
+        gl.bufferData(gl.ARRAY_BUFFER, next.order.byteLength, gl.DYNAMIC_DRAW);
+      }
+      scene = next;
+    },
+    draw(v) {
+      const [r, g, b] = v.background;
+      if (floatTarget && (!target || target.width !== v.W || target.height !== v.H)) {
+        if (target) { gl.deleteTexture(target.texture); gl.deleteRenderbuffer(target.depth); gl.deleteFramebuffer(target.framebuffer); }
+        const t = texture(null, v.W, v.H, gl.RGBA16F, gl.RGBA, gl.HALF_FLOAT);
+        const depth = gl.createRenderbuffer();
+        gl.bindRenderbuffer(gl.RENDERBUFFER, depth);
+        gl.renderbufferStorage(gl.RENDERBUFFER, gl.DEPTH_COMPONENT24, v.W, v.H);
+        const framebuffer = gl.createFramebuffer();
+        gl.bindFramebuffer(gl.FRAMEBUFFER, framebuffer);
+        gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, t, 0);
+        gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.RENDERBUFFER, depth);
+        target = { width: v.W, height: v.H, texture: t, depth, framebuffer };
+      }
+      gl.bindFramebuffer(gl.FRAMEBUFFER, floatTarget ? target.framebuffer : null);
+      gl.viewport(0, 0, v.W, v.H);
+      gl.clearColor(r, g, b, 1);
+      gl.clearDepth(1);
+      gl.depthMask(true);
+      gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+      if (scene) {
+        const program = programs[scene.kind];
+        if (scene.kind !== "mesh" && scene.kind !== "points") stats.sortMs = sortByDepth(v.R, v.T); // the draw's own time isn't known without timer queries
+        gl.useProgram(program.program);
+        scene.units.forEach(([kind, name, t], i) => {
+          gl.activeTexture(gl.TEXTURE0 + i);
+          gl.bindTexture(kind, t);
+          if (program.uniform[name]) gl.uniform1i(program.uniform[name], i);
+        });
+        setUniforms(program, v);
+        if (scene.kind === "mesh") {
+          gl.enable(gl.DEPTH_TEST);
+          gl.depthFunc(gl.LESS);
+          gl.bindVertexArray(scene.vao);
+          gl.drawArrays(gl.TRIANGLES, 0, scene.corners);
+          gl.disable(gl.DEPTH_TEST);
+        } else if (scene.kind === "points") {
+          gl.enable(gl.DEPTH_TEST);
+          gl.depthFunc(gl.LESS);
+          gl.bindVertexArray(scene.vao);
+          gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, scene.n);
+          gl.disable(gl.DEPTH_TEST);
+        } else {
+          gl.enable(gl.BLEND);
+          gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA); // far to near: "over", premultiplied
+          gl.bindVertexArray(instances);
+          gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, scene.n);
+          gl.disable(gl.BLEND);
+        }
+        gl.bindVertexArray(null);
+      }
+      if (floatTarget) {
+        // Clamped to 0 to 1 only now, as the trainer's image is.
+        gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+        gl.useProgram(resolve.program);
+        gl.bindVertexArray(empty);
+        gl.activeTexture(gl.TEXTURE0);
+        gl.bindTexture(gl.TEXTURE_2D, target.texture);
+        gl.uniform1i(resolve.uniform.uImage, 0);
+        gl.drawArrays(gl.TRIANGLES, 0, 3);
+        gl.bindVertexArray(null);
+      }
+    },
+  };
+}
+
+// ---------- Camera ----------
+const camera = { target: [0, 0, 0], distance: 1, yaw: 0, pitch: 0, fov: 60, up: [0, -1, 0], fixed: null };
+const sub = (a, b) => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+const add = (a, b) => [a[0] + b[0], a[1] + b[1], a[2] + b[2]];
+const mul = (a, s) => [a[0] * s, a[1] * s, a[2] * s];
+const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+const cross = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+const unit = a => mul(a, 1 / Math.hypot(...a));
+const upOf = name => ({ "y": [0, 1, 0], "-y": [0, -1, 0], "z": [0, 0, 1], "-z": [0, 0, -1] })[name];
+
+function basis(up) {
+  const any = Math.abs(up[0]) < 0.9 ? [1, 0, 0] : [0, 1, 0];
+  const e0 = unit(cross(up, any)), e1 = cross(up, e0);
+  return [e0, e1];
+}
+function eyeOf() {
+  const [e0, e1] = basis(camera.up), cp = Math.cos(camera.pitch);
+  const dir = add(add(mul(e0, cp * Math.cos(camera.yaw)), mul(e1, cp * Math.sin(camera.yaw))), mul(camera.up, Math.sin(camera.pitch)));
+  return add(camera.target, mul(dir, camera.distance));
+}
+// World to camera, COLMAP's way: x right, y down, z forward.
+function pose() {
+  const eye = eyeOf(), z = unit(sub(camera.target, eye)), x = unit(cross(z, camera.up)), y = cross(z, x);
+  return { eye, R: [...x, ...y, ...z], T: [-dot(x, eye), -dot(y, eye), -dot(z, eye)] };
+}
+// The middle of the centers and the box of their middle 98% (so strays don't push the view out), from at most 200,000.
+// A typical springl side, Gaussian size (the root of its covariance's trace) or mesh edge: the median of up to 20,000.
+// For points, the spacing they'd have spread over a surface as wide as the scene (its box's diagonal over the root of
+// their number): finding neighbors would take longer than the rest of the load.
+function featureSize(s) {
+  if (s.kind === "points") return s.bounds.size / Math.sqrt(Math.max(1, s.count)) || 1e-3;
+  const n = s.kind === "mesh" ? s.corners / 3 : s.count, every = Math.max(1, Math.floor(n / 20000)), v = [];
+  for (let i = 0; i < n; i += every) {
+    if (s.kind === "soup") { const o = i * 24; v.push(Math.hypot(s.poly[o + 8] - s.poly[o + 4], s.poly[o + 9] - s.poly[o + 5], s.poly[o + 10] - s.poly[o + 6])); }
+    else if (s.kind === "splats") { const o = i * 16; v.push(Math.sqrt(Math.max(0, s.splat[o + 4] + s.splat[o + 7] + s.splat[o + 9]))); }
+    else { const o = i * 9; v.push(Math.hypot(s.position[o + 3] - s.position[o], s.position[o + 4] - s.position[o + 1], s.position[o + 5] - s.position[o + 2])); }
+  }
+  v.sort((a, b) => a - b);
+  return v[Math.floor(v.length / 2)] || 1e-3;
+}
+const lineWidthOf = s => s ? s.feature * Math.pow(10, settings.lineWidth) : 0;
+const showLineWidth = () => { $("lineWidthOut").textContent = scene ? lineWidthOf(scene).toPrecision(2) : "—"; };
+// A point's radius in world units: half the points' spacing, times the slider's power of 10.
+const pointRadiusOf = s => s && s.kind === "points" ? 0.5 * s.feature * Math.pow(10, settings.pointSize) : 0;
+const showPointSize = () => { $("pointSizeOut").textContent = scene && scene.kind === "points" ? (2 * pointRadiusOf(scene)).toPrecision(2) : "—"; };
+function bounds(s) {
+  const n = s.count, every = Math.max(1, Math.floor(n / 200000)), m = Math.ceil(n / every), low = [], high = [], mid = [];
+  for (let a = 0; a < 3; a++) {
+    const v = new Float32Array(m);
+    for (let k = 0; k < m; k++) v[k] = s.centers[k * every * 3 + a];
+    v.sort();
+    low.push(v[Math.floor(m * 0.01)]);
+    high.push(v[Math.min(m - 1, Math.floor(m * 0.99))]);
+    mid.push(v[Math.floor(m * 0.5)]);
+  }
+  return { low, high, mid, size: Math.hypot(...sub(high, low)) || 1 };
+}
+function frame(s) {
+  camera.target = s.bounds.mid;
+  camera.distance = 0.5 * s.bounds.size / Math.tan(camera.fov * Math.PI / 360) * 1.15;
+  camera.yaw = -Math.PI / 2;
+  camera.pitch = 0.15;
+}
+// A COLMAP camera from the URL: its pose becomes the orbit's, around a point ahead of it.
+function useColmap(values) {
+  const [qw, qx, qy, qz, tx, ty, tz, fx, fy, cx, cy, width, height] = values;
+  const R = [1 - 2 * (qy * qy + qz * qz), 2 * (qx * qy - qw * qz), 2 * (qx * qz + qw * qy),
+    2 * (qx * qy + qw * qz), 1 - 2 * (qx * qx + qz * qz), 2 * (qy * qz - qw * qx),
+    2 * (qx * qz - qw * qy), 2 * (qy * qz + qw * qx), 1 - 2 * (qx * qx + qy * qy)];
+  const T = [tx, ty, tz];
+  const eye = [0, 1, 2].map(i => -(R[i] * T[0] + R[3 + i] * T[1] + R[6 + i] * T[2]));
+  const forward = [R[6], R[7], R[8]], down = [R[3], R[4], R[5]];
+  const toMiddle = dot(sub(camera.target, eye), forward);
+  camera.fixed = { R, T, eye, lens: [fx, fy, cx, cy], width, height, active: true };
+  camera.up = mul(down, -1);
+  if (toMiddle > 0) camera.distance = toMiddle;
+  camera.target = add(eye, mul(forward, camera.distance));
+  const [e0, e1] = basis(camera.up), back = mul(forward, -1);
+  camera.pitch = Math.asin(Math.max(-1, Math.min(1, dot(back, camera.up))));
+  camera.yaw = Math.atan2(dot(back, e1), dot(back, e0));
+}
+// The near and far ends of what the depth shading colors: the 2nd and 98th percentiles of the centers in front.
+function depthRange(s, R, T) {
+  const n = s.count, every = Math.max(1, Math.floor(n / 8192)), z = [];
+  for (let p = 0; p < n; p += every) {
+    const d = R[6] * s.centers[p * 3] + R[7] * s.centers[p * 3 + 1] + R[8] * s.centers[p * 3 + 2] + T[2];
+    if (d > 0.01) z.push(d);
+  }
+  if (z.length < 2) return [0, 1];
+  z.sort((a, b) => a - b);
+  return [z[Math.floor(z.length * 0.02)], z[Math.floor(z.length * 0.98)]];
+}
+
+// ---------- Drawing ----------
+const settings = { mode: 0, outline: false, lineWidth: -1, pointSize: 0, pointShape: 0, spin: false, spinSpeed: 20, cells: false, harmonics: true, degree: 3, overflow: true, opacity: 1, blur: 0.3, background: [0, 0, 0], scale: 1 };
+let renderer = null, scene = null, dirty = true, frames = [];
+
+function resize() {
+  const box = $("view").getBoundingClientRect();
+  if (camera.fixed && camera.fixed.active) {
+    const { width, height } = camera.fixed, fit = Math.min(1, box.width / width, box.height / height);
+    if (canvas.width !== width || canvas.height !== height) { canvas.width = width; canvas.height = height; }
+    canvas.style.width = `${width * fit}px`;
+    canvas.style.height = `${height * fit}px`;
+    return;
+  }
+  const ratio = (window.devicePixelRatio || 1) * settings.scale;
+  const w = Math.max(1, Math.round(box.width * ratio)), h = Math.max(1, Math.round(box.height * ratio));
+  if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; }
+  canvas.style.width = `${box.width}px`;
+  canvas.style.height = `${box.height}px`;
+}
+
+function draw() {
+  if (!renderer) return;
+  resize();
+  const W = canvas.width, H = canvas.height;
+  let R, T, eye, lens;
+  if (camera.fixed && camera.fixed.active) ({ R, T, eye, lens } = camera.fixed);
+  else {
+    ({ R, T, eye } = pose());
+    const f = 0.5 * H / Math.tan(camera.fov * Math.PI / 360);
+    lens = [f, f, 0.5 * W, 0.5 * H];
+  }
+  const s = scene, soup = s && s.kind === "soup";
+  renderer.draw({
+    R, T, eye, lens, W, H, background: settings.background, mode: settings.mode, outline: settings.outline,
+    cells: soup && settings.cells, overflow: settings.overflow, opacity: settings.opacity, blur: settings.blur,
+    sigma: soup ? s.sigma : 1, exponent: soup ? s.exponent : 2, beyond: soup ? s.beyond : 0, j: soup ? s.j : [1, 1, 1],
+    bases: s && settings.harmonics ? (Math.min(settings.degree, s.shDegree) + 1) ** 2 : 1, shTexels: s && s.shTexels || 0,
+    depthRange: s && settings.mode === 3 ? depthRange(s, R, T) : [0, 1],
+    near: s ? s.bounds.size * 1e-3 : 0.01, lineWidth: lineWidthOf(s), pointRadius: pointRadiusOf(s), pointShape: settings.pointShape, hasColors: !!(s && s.hasColors), overStep: s && s.overStep || 1 / 255,
+  });
+}
+
+let lastFrame = null;
+function loop(now) {
+  const dt = lastFrame == null ? 0 : Math.min(0.1, (now - lastFrame) / 1000);
+  lastFrame = now;
+  if (settings.spin && scene && !drag) {
+    // Around the up axis, as dragging turns it; it leaves the URL's camera for the orbit.
+    if (camera.fixed) camera.fixed.active = false;
+    camera.yaw -= settings.spinSpeed * Math.PI / 180 * dt;
+    dirty = true;
+  }
+  move(dt);
+  if (dirty) {
+    dirty = false;
+    try { draw(); } catch (e) { console.error(e); $("error").textContent = e.message; }
+    frames.push(now);
+    while (frames.length && frames[0] < now - 1000) frames.shift();
+    showStats();
+  }
+  requestAnimationFrame(loop);
+}
+
+// ---------- Panel ----------
+function showInfo(s) {
+  const rows = [...s.rows, ["Decoded in", `${s.decodeMs.toFixed(0)} ms`]];
+  $("info").innerHTML = rows.map(([k, v]) => { const t = String(v).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/"/g, "&quot;"); return `<dt title="${k}">${k}</dt><dd title="${t}">${t}</dd>`; }).join("");
+  const degree = $("degree");
+  degree.innerHTML = "";
+  for (let d = 0; d <= s.shDegree; d++) degree.add(new Option(d === 0 ? "0 (none)" : String(d), d));
+  degree.value = settings.degree = s.shDegree;
+  document.querySelectorAll("[data-for]").forEach(e => { e.style.display = e.dataset.for.split(" ").includes(s.kind) ? "" : "none"; });
+  $("outlineLabel").textContent = { soup: "Outline springls", splats: "Outline Gaussians (2σ)", mesh: "Wireframe", points: "Outline points" }[s.kind];
+}
+function showStats() {
+  if (!renderer) return;
+  const fps = frames.length > 1 ? (frames.length - 1) * 1000 / (frames[frames.length - 1] - frames[0]) : 0;
+  const ms = v => v == null ? "—" : `${v.toFixed(2)} ms`, gpu = renderer.name === "WebGPU";
+  const rows = [["Renderer", renderer.name], ["Depth sort", renderer.sorting], ["Blending", renderer.blending], ["Canvas", `${canvas.width} × ${canvas.height}`],
+    [gpu ? "Sort (GPU)" : "Sort (CPU)", ms(renderer.stats.sortMs)], ["Draw (GPU)", ms(renderer.stats.drawMs)],
+    ["Redraws", `${fps.toFixed(0)} /s`]];
+  $("stats").innerHTML = rows.map(([k, v]) => `<dt title="${k}">${k}</dt><dd title="${v}">${v}</dd>`).join("");
+}
+
+// A .zsoup (a zip) or a .ply, by its first bytes.
+async function load(buffer, name) {
+  const head = new TextDecoder("latin1").decode(new Uint8Array(buffer, 0, Math.min(4, buffer.byteLength)));
+  if (head.startsWith("PK")) return { ...await loadZsoup(buffer, name), kind: "soup" };
+  if (head.startsWith("ply")) return loadPly(buffer, name);
+  throw new Error(`${name} is neither a .zsoup (a zip) nor a .ply`);
+}
+
+// ---------- Loading progress ----------
+// name, then the stage; fraction 0..1, or null for a stage that can't say how far it is (the bar slides).
+function showProgress(name, text, fraction) {
+  const p = $("progress"), fill = $("progressFill");
+  p.hidden = false;
+  $("drop").style.display = "none";
+  $("progressName").textContent = name;
+  $("progressName").title = name;
+  $("progressText").textContent = text;
+  fill.classList.toggle("sliding", fraction == null);
+  if (fraction == null) { p.removeAttribute("aria-valuenow"); fill.style.width = ""; }
+  else {
+    const percent = Math.round(Math.min(1, Math.max(0, fraction)) * 100);
+    p.setAttribute("aria-valuenow", percent);
+    fill.style.width = `${percent}%`;
+  }
+  p.setAttribute("aria-valuetext", `${name}: ${text}`);
+}
+function hideProgress() {
+  $("progress").hidden = true;
+  if (!scene) $("drop").style.display = "";
+}
+// Lets the page draw (the progress) before a long step that holds it.
+const painted = () => new Promise(r => requestAnimationFrame(() => setTimeout(r, 0)));
+
+// A stream's bytes, showing how many have come (of total, if known: a download's Content-Length or a file's size).
+async function readAll(stream, total, name, verb) {
+  const reader = stream.getReader();
+  let out = total > 0 ? new Uint8Array(total) : null, chunks = [], got = 0, shown = 0;
+  const show = () => showProgress(name, total > 0 ? `${verb} ${mb(Math.min(got, total)).replace(" MB", "")} of ${mb(total)}` : `${verb} ${mb(got)}`,
+                                  total > 0 ? got / total : null);
+  show();
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    if (out && got + value.length <= out.length) out.set(value, got);
+    else {
+      // More than the total said (a compressed download's Content-Length): keep the chunks instead.
+      if (out) { chunks.push(out.subarray(0, got)); out = null; }
+      chunks.push(value);
+    }
+    got += value.length;
+    const now = performance.now();
+    if (now - shown > 50) { shown = now; show(); }
+  }
+  show();
+  if (out) return got === out.length ? out.buffer : out.slice(0, got).buffer;
+  const all = new Uint8Array(got);
+  let at = 0;
+  for (const c of chunks) { all.set(c, at); at += c.length; }
+  return all.buffer;
+}
+
+async function openFile(f) {
+  try { await open(await readAll(f.stream(), f.size, f.name, "Reading"), f.name); }
+  catch (e) { console.error(e); $("error").textContent = e.message; hideProgress(); }
+}
+
+async function open(buffer, name) {
+  $("error").textContent = "";
+  showProgress(name, `Decoding ${mb(buffer.byteLength)}`, null);
+  await painted();
+  try {
+    const s = await load(buffer, name);
+    s.bounds = bounds(s);
+    s.feature = featureSize(s);
+    showProgress(name, "Uploading to the GPU", null);
+    await painted();
+    renderer.upload(s);
+    scene = s;
+    camera.fixed = null;
+    camera.up = upOf($("up").value);
+    frame(s);
+    const params = new URLSearchParams(location.search);
+    if (params.has("camera")) {
+      const values = params.get("camera").split(",").map(Number);
+      if (values.length !== 13 || values.some(v => !Number.isFinite(v))) throw new Error("camera= takes 13 numbers: qw,qx,qy,qz,tx,ty,tz,fx,fy,cx,cy,width,height");
+      useColmap(values);
+    }
+    showInfo(s);
+    showLineWidth();
+    showPointSize();
+    hideProgress();
+    dirty = true;
+  } catch (e) {
+    console.error(e);
+    $("error").textContent = e.message;
+    hideProgress();
+  }
+}
+
+// ---------- Input ----------
+const view = $("view");
+let drag = null;
+const leaveFixed = () => { if (camera.fixed) camera.fixed.active = false; };
+view.addEventListener("pointerdown", e => {
+  if (e.target !== canvas) return;
+  view.setPointerCapture(e.pointerId);
+  drag = { x: e.clientX, y: e.clientY, pan: e.button === 2 || e.shiftKey };
+  leaveFixed(); // moving leaves the photo's camera for the orbit
+});
+view.addEventListener("pointermove", e => {
+  if (!drag) return;
+  const dx = e.clientX - drag.x, dy = e.clientY - drag.y;
+  drag.x = e.clientX;
+  drag.y = e.clientY;
+  if (drag.pan) {
+    const { R } = pose(), s = camera.distance * Math.tan(camera.fov * Math.PI / 360) * 2 / canvas.clientHeight;
+    camera.target = add(camera.target, add(mul([R[0], R[1], R[2]], -dx * s), mul([R[3], R[4], R[5]], -dy * s)));
+  } else {
+    camera.yaw -= dx * 0.005;
+    camera.pitch = Math.max(-1.55, Math.min(1.55, camera.pitch + dy * 0.005));
+  }
+  dirty = true;
+});
+view.addEventListener("pointerup", () => { drag = null; });
+view.addEventListener("contextmenu", e => e.preventDefault());
+view.addEventListener("wheel", e => {
+  e.preventDefault();
+  leaveFixed();
+  camera.distance *= Math.exp(e.deltaY * 0.001);
+  dirty = true;
+}, { passive: false });
+
+const bind = (id, fn, event = "input") => $(id).addEventListener(event, e => { fn(e.target); dirty = true; });
+const showMode = () => document.querySelectorAll(".color-only").forEach(e => e.classList.toggle("off", settings.mode !== 0));
+bind("mode", t => { settings.mode = Number(t.value); showMode(); });
+bind("outline", t => settings.outline = t.checked);
+bind("cells", t => settings.cells = t.checked);
+bind("lineWidth", t => { settings.lineWidth = Number(t.value); showLineWidth(); });
+bind("pointSize", t => { settings.pointSize = Number(t.value); showPointSize(); });
+bind("pointShape", t => settings.pointShape = ["disc", "cone", "sphere"].indexOf(t.value));
+bind("spin", t => settings.spin = t.checked);
+bind("spinSpeed", t => { settings.spinSpeed = Number(t.value); $("spinSpeedOut").textContent = `${settings.spinSpeed}°/s`; });
+bind("harmonics", t => settings.harmonics = t.checked);
+bind("degree", t => settings.degree = Number(t.value));
+bind("overflow", t => settings.overflow = t.checked);
+bind("opacity", t => { settings.opacity = Number(t.value); $("opacityOut").textContent = settings.opacity.toFixed(2); });
+bind("blur", t => { settings.blur = Number(t.value); $("blurOut").textContent = settings.blur.toFixed(2); });
+bind("background", t => settings.background = [1, 3, 5].map(i => parseInt(t.value.slice(i, i + 2), 16) / 255));
+bind("fov", t => { camera.fov = Number(t.value); $("fovOut").textContent = `${camera.fov}°`; leaveFixed(); });
+bind("up", t => { camera.up = upOf(t.value); leaveFixed(); if (scene) frame(scene); });
+bind("scale", t => settings.scale = Number(t.value));
+const reset = () => {
+  if (!scene) return;
+  if (camera.fixed) camera.fixed.active = true;
+  else frame(scene);
+  dirty = true;
+};
+$("reset").addEventListener("click", reset);
+// The view as an image: drawn now and read in the same task, which WebGPU's canvas needs.
+function capture() {
+  draw();
+  const o = document.createElement("canvas");
+  o.width = canvas.width;
+  o.height = canvas.height;
+  o.getContext("2d").drawImage(canvas, 0, 0);
+  return o;
+}
+const save = () => capture().toBlob(blob => {
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob);
+  a.download = (scene ? scene.name.replace(/\.(zsoup|ply)$/, "") : "view") + ".png";
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+}, "image/png");
+$("save").addEventListener("click", save);
+// The toggle's arrows point out while the panel shows (the view takes the window) and in once it's hidden.
+function togglePanel() {
+  const hidden = document.body.classList.toggle("hidden-panel"), label = hidden ? "Show the panel" : "Hide the panel";
+  $("toggle").title = label;
+  $("toggle").setAttribute("aria-label", label);
+  dirty = true;
+}
+$("toggle").addEventListener("click", togglePanel);
+const pickFile = () => $("file").click();
+$("open").addEventListener("click", pickFile);
+$("file").addEventListener("change", e => {
+  const f = e.target.files[0];
+  if (f) openFile(f);
+});
+const setMode = m => { settings.mode = m; $("mode").value = String(m); showMode(); dirty = true; };
+// WASD moves the camera (and the point it orbits) while held: W and S along the view, A and D across it, Q and E down
+// and up; Shift is faster. Moving leaves the URL's camera for the orbit, as dragging does.
+const MoveKeys = { w: [0, 0, 1], s: [0, 0, -1], a: [-1, 0, 0], d: [1, 0, 0], q: [0, -1, 0], e: [0, 1, 0] };
+const held = new Set();
+let fast = false;
+window.addEventListener("keydown", e => {
+  if (e.target.tagName === "INPUT" || e.target.tagName === "SELECT" || e.ctrlKey || e.metaKey || e.altKey) return;
+  fast = e.shiftKey;
+  const key = e.key.toLowerCase();
+  if (!MoveKeys[key]) return;
+  e.preventDefault();
+  held.add(key);
+  dirty = true;
+});
+window.addEventListener("keyup", e => { fast = e.shiftKey; held.delete(e.key.toLowerCase()); });
+window.addEventListener("blur", () => held.clear());
+function move(dt) {
+  if (!held.size || !scene) return;
+  const { R } = pose(), right = [R[0], R[1], R[2]], forward = [R[6], R[7], R[8]];
+  let step = [0, 0, 0];
+  for (const key of held) {
+    const [x, y, z] = MoveKeys[key];
+    step = add(step, add(add(mul(right, x), mul(camera.up, y)), mul(forward, z)));
+  }
+  // A distance a second like the eye's from the point it orbits, so it moves as quickly close up as far away.
+  const speed = camera.distance * (fast ? 3 : 0.75) * dt;
+  camera.target = add(camera.target, mul(step, speed));
+  leaveFixed();
+  dirty = true;
+}
+window.addEventListener("resize", () => { dirty = true; });
+// A file dropped anywhere in the window, panel included, opens (instead of the browser opening it). Entering and leaving
+// each element fires its own events, so a count says when the drag has left the window.
+const dragsFiles = e => e.dataTransfer && [...e.dataTransfer.types].includes("Files");
+let dragDepth = 0;
+window.addEventListener("dragenter", e => { if (dragsFiles(e) && dragDepth++ === 0) document.body.classList.add("dragging"); });
+window.addEventListener("dragleave", e => { if (dragsFiles(e) && --dragDepth <= 0) { dragDepth = 0; document.body.classList.remove("dragging"); } });
+window.addEventListener("dragover", e => { if (!dragsFiles(e)) return; e.preventDefault(); e.dataTransfer.dropEffect = "copy"; });
+window.addEventListener("drop", async e => {
+  if (!dragsFiles(e)) return;
+  e.preventDefault();
+  dragDepth = 0;
+  document.body.classList.remove("dragging");
+  const f = e.dataTransfer.files[0];
+  if (f) openFile(f);
+});
+
+// ---------- Start: WebGPU if the browser has it, else WebGL2 ----------
+async function start() {
+  const params = new URLSearchParams(location.search);
+  if (params.get("renderer") !== "webgl") {
+    try { renderer = await createGpuRenderer(); } catch (e) { console.warn("WebGPU didn't start:", e); renderer = null; }
+    if (!renderer) {
+      // A canvas that WebGPU took can't be WebGL2's.
+      const fresh = document.createElement("canvas");
+      fresh.id = "canvas";
+      canvas.replaceWith(fresh);
+      canvas = fresh;
+    }
+  }
+  if (!renderer) {
+    try { renderer = createGlRenderer(); } catch (e) { console.error(e); $("error").textContent = e.message; return; }
+  }
+  if (!renderer) { $("error").textContent = "This viewer needs WebGPU or WebGL2."; return; }
+  window.soupy = {
+    get renderer() { return renderer.name; }, get scene() { return scene; }, get soup() { return scene; },
+    order: () => renderer.order && renderer.order(), pose: () => camera.fixed && camera.fixed.active ? camera.fixed : pose(),
+    capture, settings, setMode, redraw: () => { dirty = true; },
+  };
+  showStats();
+  const file = params.get("file");
+  if (file) {
+    const name = decodeURIComponent(file.split("/").pop().split("?")[0]);
+    showProgress(name, "Downloading", null);
+    try {
+      const r = await fetch(file);
+      if (!r.ok) throw new Error(`${file}: ${r.status} ${r.statusText}`);
+      const total = Number(r.headers.get("Content-Length")) || 0;
+      await open(r.body ? await readAll(r.body, total, name, "Downloading") : await r.arrayBuffer(), name);
+    } catch (e) { $("error").textContent = e.message; hideProgress(); }
+  }
+  requestAnimationFrame(loop);
+}
+start();
+</script>
+</body>
+</html>
