@@ -14,10 +14,26 @@ freezes the choice to look at it from elsewhere.
 
 antsy-library has this repo as a submodule, `external/soupy-viewer`.
 
+## Capture cameras
+
+Open a `cameras.json` with a scene, before or after it, drop both at once, or pass `&cameras=<url>`. It's 3DGS's layout, as
+gsoup's COLMAP nodes write it: an array of cameras, each with `position`, `rotation` (camera to world, by rows), `width`,
+`height`, `fx` and `fy`, and optionally `img_name`, `cx`, `cy`, `near` and `far`.
+
+- Each camera is drawn as a frustum, as in gsoup's viewer, or from its near to its far plane.
+- Click a camera's center, the blue ball, to see the scene as its photo does, from the same pose and with the same field of
+  view. The camera's own frustum then marks the photo's edge. Drag to go on from there.
+- Orbit turns the view around the point the cameras look at and the normal of the plane they look along, both computed as
+  `gsoup.FrustumGrid` does, at the cameras' median distance and pitch.
+
+The cameras stay when you open another file, so you can compare scenes of one capture. Remove cameras takes them away, and
+so does opening an example.
+
 ## Examples
 
 [`docs/examples`](docs/examples) holds files to try. Serve `docs` and pick one from the menu under the Open button, or
-open it by its URL. The menu lists the names in `docs/examples/index.json`, so add a new file's name there.
+open it by its URL. Pick None to close it again. The menu lists the names in `docs/examples/index.json`, so add a new
+file's name there.
 
 ```bash
 python3 -m http.server --directory docs
