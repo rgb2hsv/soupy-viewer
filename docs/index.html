@@ -21,6 +21,9 @@
     point and points toward the camera's plane (where neighbors overlap, they meet along lines, as in a Voronoi
     diagram), or a sphere (each pixel's depth displaced onto the ball's front, so neighbors meet where they intersect),
     opaque, its normal the file's or, without one, a sphere's (or the cone's).
+  - Meshlet hierarchies in a .mlod (as meshlet-viewer and meshlet-optimizer write them): the meshlets whose error on the
+    screen is within a number of pixels, or one level's, chosen on the CPU as meshlet-viewer's task shader chooses them,
+    in its colors, with the meshlets outlined and a grid over the texture coordinates.
   Springls and Gaussians are composited far to near by their centers' depth, in float, clamped to 0 to 1 only at the
   end.
 
@@ -91,7 +94,7 @@
 <body>
 <div id="view">
   <canvas id="canvas"></canvas>
-  <div id="drop">Drop a .zsoup, or a soup, splat, mesh or point cloud .ply, anywhere in the window, or open one from the panel</div>
+  <div id="drop">Drop a .zsoup, a .mlod, or a soup, splat, mesh or point cloud .ply, anywhere in the window, or open one from the panel</div>
   <div id="progress" role="progressbar" aria-label="Loading" hidden>
     <div class="what"><span id="progressName"></span><span id="progressText"></span></div>
     <div class="track"><div id="progressFill"></div></div>
@@ -105,8 +108,8 @@
   <section>
     <h2>File</h2>
     <div class="buttons" style="justify-content: center">
-      <button id="open" title="Open a .zsoup or .ply"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M1.5 3.5h4l1.5 1.5h7.5v8h-13z" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"/><path d="M1.5 7h13" stroke="currentColor" stroke-width="1.3"/></svg>Open .zsoup or .ply…</button>
-      <input id="file" type="file" accept=".zsoup,.ply" hidden>
+      <button id="open" title="Open a .zsoup, .ply or .mlod"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M1.5 3.5h4l1.5 1.5h7.5v8h-13z" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"/><path d="M1.5 7h13" stroke="currentColor" stroke-width="1.3"/></svg>Open .zsoup, .ply or .mlod…</button>
+      <input id="file" type="file" accept=".zsoup,.ply,.mlod" hidden>
     </div>
     <div id="error"></div>
     <dl id="info" style="margin-top: 8px"></dl>
@@ -114,7 +117,8 @@
   <section>
     <h2>Display</h2>
     <div class="row"><label for="mode">Shading</label>
-      <select id="mode"><option value="0">Color</option><option value="1">Matcap</option><option value="2">Normals</option><option value="3">Depth</option></select></div>
+      <select id="mode"><option value="0">Color</option><option value="1">Matcap</option><option value="2">Normals</option><option value="3">Depth</option><option value="4" data-for="meshlets">Triangles</option></select></div>
+    <div class="row" data-for="meshlets"><label for="meshletOutline" title="The edges around each meshlet, two and a half times as wide as the wireframe's">Outline meshlets</label><input id="meshletOutline" type="checkbox" checked></div>
     <div class="row"><label for="outline" id="outlineLabel" title="Each springl's rectangle, each polygon's edges, each Gaussian's 2σ ellipse, or a ring around each point">Wireframe</label><input id="outline" type="checkbox"></div>
     <div class="row"><label for="lineWidth" title="The wireframe's width in world units, from a hundredth to three times the scene's typical springl, Gaussian, edge or point spacing">Line width</label><input id="lineWidth" type="range" min="-2" max="0.5" step="0.05" value="-1"><output id="lineWidthOut">—</output></div>
     <div class="row" data-for="points"><label for="pointShape" title="Disc: a round disc facing the camera at each point. Cone: a right cone under each point, its tip the point and pointing toward the camera's plane, as deep as it is wide: where neighbors overlap, they meet along lines (the nearer reaching further), as in a Voronoi diagram. Sphere: a ball around each point, its depth displaced per pixel, so neighbors meet where their spheres intersect">Point shape</label>
@@ -127,6 +131,18 @@
     <div class="row" data-for="soup splats"><label for="opacity">Opacity</label><input id="opacity" type="range" min="0" max="2" step="0.01" value="1"><output id="opacityOut">1.00</output></div>
     <div class="row" data-for="soup splats"><label for="blur">Blur (px²)</label><input id="blur" type="range" min="0" max="2" step="0.05" value="0.3"><output id="blurOut">0.30</output></div>
     <div class="row"><label for="background">Background</label><input id="background" type="color" value="#000000"></div>
+  </section>
+  <section data-for="meshlets" style="display: none">
+    <h2>Level of detail</h2>
+    <div class="row" data-lod><label for="lodMode" title="Automatic: the coarsest meshlets whose error is within the threshold on the screen. Fixed level: one level's meshlets, and those below it that nothing coarser replaces">Meshlets</label>
+      <select id="lodMode"><option value="auto">Automatic</option><option value="fixed">Fixed level</option></select></div>
+    <div class="row" data-lod="auto"><label for="lodError" title="The largest simplification error on the screen, in pixels">Error</label><input id="lodError" type="range" min="-1" max="1.8" step="0.05" value="0"><output id="lodErrorOut">1.0 px</output></div>
+    <div class="row" data-lod="fixed"><label for="lodLevel" title="0 is full detail">Level</label><input id="lodLevel" type="range" min="0" max="0" step="1" value="0"><output id="lodLevelOut">0 of 0</output></div>
+    <div class="row" data-lod><label for="lodSweep" title="Step through the levels, finest to coarsest and back, one a second">Sweep levels</label><input id="lodSweep" type="checkbox"></div>
+    <div class="row" data-lod="auto"><label for="lodFreeze" title="Keep choosing meshlets for the camera as it is now, to look at them from elsewhere">Freeze LOD camera</label><input id="lodFreeze" type="checkbox"></div>
+    <div class="row"><label for="uvGrid" title="A grid over the texture coordinates, in place of the wireframe">UV grid</label><input id="uvGrid" type="checkbox"></div>
+    <div class="row" id="uvCellsRow"><label for="uvCells" title="The grid's cells across one unit of the texture coordinates">Grid cells</label><input id="uvCells" type="range" min="0" max="8" step="0.25" value="4"><output id="uvCellsOut">16</output></div>
+    <dl><dt>Drawn</dt><dd id="lodDrawn">—</dd></dl>
   </section>
   <section>
     <h2>Camera</h2>
@@ -144,7 +160,7 @@
     <h2>Stats</h2>
     <dl id="stats"></dl>
   </section>
-  <section id="help" style="color: var(--dim); font-size: 12px" title="URL: ?file=<url> (.zsoup or .ply), &camera=qw,qx,qy,qz,tx,ty,tz,fx,fy,cx,cy,width,height (a COLMAP camera, world to camera), &renderer=webgl">
+  <section id="help" style="color: var(--dim); font-size: 12px" title="URL: ?file=<url> (.zsoup, .ply or .mlod), &camera=qw,qx,qy,qz,tx,ty,tz,fx,fy,cx,cy,width,height (a COLMAP camera, world to camera), &renderer=webgl">
     Drag: orbit, shift-drag: pan, scroll: zoom<br>
     <kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> move, <kbd>Q</kbd> <kbd>E</kbd> down, up, <kbd>Shift</kbd> faster
   </section>
@@ -530,8 +546,17 @@ in vec4 aNormal;           // 0 where the file has none
 out vec3 vWorld, vColor, vNormal, vBary;
 out float vDepth;
 flat out int vEdges;
+#ifdef MESHLETS
+in vec2 aUv;               // bits 3 to 5 of aColor's A: which edges are the meshlet's
+out vec2 vUv;
+flat out uint vTriangle;
+#endif
 
 void main() {
+#ifdef MESHLETS
+  vUv = aUv;
+  vTriangle = uint(gl_VertexID / 3);
+#endif
   vec3 t = uR * aPosition + uT;
   vWorld = aPosition;
   vDepth = t.z;
@@ -557,6 +582,27 @@ in vec3 vWorld, vColor, vNormal, vBary;
 in float vDepth;
 flat in int vEdges;
 out vec4 outColor;
+#ifdef MESHLETS
+uniform float uMeshletWidth, uUvCells;  // the meshlets' outlines' width, the UV grid's cells a unit (each 0: off)
+in vec2 vUv;
+flat in uint vTriangle;
+
+vec3 hashColor(uint x) {
+  x ^= x >> 16; x *= 0x7feb352du; x ^= x >> 15; x *= 0x846ca68bu; x ^= x >> 16;
+  return vec3(x & 255u, (x >> 8) & 255u, (x >> 16) & 255u) / 255.0 * 0.75 + 0.25;
+}
+// meshlet-viewer's light, up and to the left behind the eye, for a normal from the camera.
+float meshletLight(vec3 n, vec3 toEye) {
+  return 0.12 + 0.68 * max(dot(n, normalize(vec3(-0.5, -0.7, -0.6))), 0.0) + 0.25 * max(dot(n, toEye), 0.0);
+}
+// meshlet-viewer's UV grid: how much of the pixel a line covers, and a faint checker's shade; both fade out where cells
+// are smaller than a few pixels.
+vec2 uvGrid(vec2 p) {
+  vec2 pixel = max(fwidth(p), vec2(1e-6)), away = abs(fract(p + 0.5) - 0.5) / pixel, line = clamp(1.125 - away, 0.0, 1.0);
+  float fade = clamp(1.5 - 4.0 * max(pixel.x, pixel.y), 0.0, 1.0), checker = mod(floor(p.x) + floor(p.y), 2.0);
+  return vec2(max(line.x, line.y) * fade, 1.0 - 0.1 * checker * fade);
+}
+#endif
 
 void main() {
   vec3 wx = dFdx(vWorld), wy = dFdy(vWorld), flat_ = cross(wx, wy);
@@ -565,17 +611,41 @@ void main() {
   vec3 color;
   if (uMode == 2) color = 0.5 + 0.5 * n;
   else if (uMode == 3) color = turbo(1.0 - (vDepth - uDepthRange.x) / max(uDepthRange.y - uDepthRange.x, 1e-9));
+#ifdef MESHLETS
+  else if (uMode == 0 || uMode == 4) {
+    float light = meshletLight(normalize(uR * n), normalize(uR * (uEye - vWorld)));
+    color = uMode == 0 ? vColor * mix(0.62, 1.0, clamp(light, 0.0, 1.0)) : hashColor(vTriangle) * light;
+  }
+#endif
   else if (uMode == 0 && uHasColor) color = vColor;
   else color = matcap(normalize(uR * n));
+#ifdef MESHLETS
+  if (uUvCells > 0.0) {
+    vec2 grid = uvGrid(vUv * uUvCells);
+    color = mix(color * grid.y, vec3(0.0), grid.x * 0.75);
+  }
+  if (uOutline || uMeshletWidth > 0.0) {
+#else
   if (uOutline) {
+#endif
     // World distances to the edges: barycentric coordinates are affine in the triangle's plane, so their world gradient
     // comes from the screen derivatives, and its length is 1 over the altitude.
     float a = dot(wx, wx), b = dot(wx, wy), c = dot(wy, wy), det = max(a * c - b * b, 1e-30);
     vec3 bx = dFdx(vBary), by = dFdy(vBary), altitude = inversesqrt(max((c * bx * bx - 2.0 * b * bx * by + a * by * by) / det, vec3(1e-30)));
     vec3 d = vBary * altitude, pixel = fwidth(vBary) * altitude;
     float cover = 0.0;
+#ifdef MESHLETS
+    // Black, as meshlet-viewer's: the triangles' lines, lighter, then the meshlets' outlines over them.
+    float around = 0.0;
+    for (int i = 0; i < 3; i++) {
+      if (uOutline) cover = max(cover, lineCover(d[i], pixel[i], 0.5 * uLineWidth));
+      if (uMeshletWidth > 0.0 && (vEdges & (8 << i)) != 0) around = max(around, lineCover(d[i], pixel[i], 0.5 * uMeshletWidth));
+    }
+    color *= (1.0 - 0.75 * cover) * (1.0 - around);
+#else
     for (int i = 0; i < 3; i++) if ((vEdges & (1 << i)) != 0) cover = max(cover, lineCover(d[i], pixel[i], 0.5 * uLineWidth)); // half from each side of a shared edge
     color = mix(color, WireColor, cover);
+#endif
   }
   outColor = vec4(color, 1.0);
 }
@@ -668,6 +738,7 @@ struct View {
   depth: vec4f,                              // the depth range the depth shading spans, the mesh's near plane, the step of `over`
   counts: vec4u,                             // springls or Gaussians, workgroups across, harmonics texels a Gaussian
   line: vec4f,                               // the wireframe's width in world units, a point's radius, its shape (0 disc, 1 cone, 2 sphere)
+  meshlet: vec4f,                            // the meshlets' outlines' width, the UV grid's cells a unit (each 0: off)
 }
 
 const Near = 0.01;
@@ -1038,6 +1109,9 @@ struct In {
   @location(0) position: vec3f,
   @location(1) color: vec4f,  // RGB, and in A which of the triangle's edges are its polygon's (bit i: the edge facing corner i)
   @location(2) normal: vec4f, // 0 where the file has none
+#ifdef MESHLETS
+  @location(3) uv: vec2f,     // bits 3 to 5 of the color's A: which edges are the meshlet's
+#endif
 }
 struct Out {
   @builtin(position) position: vec4f,
@@ -1047,7 +1121,31 @@ struct Out {
   @location(3) bary: vec3f,
   @location(4) depth: f32,
   @location(5) @interpolate(flat) edges: u32,
+#ifdef MESHLETS
+  @location(6) uv: vec2f,
+  @location(7) @interpolate(flat) triangle: u32,
+#endif
 }
+#ifdef MESHLETS
+fn hashColor(v: u32) -> vec3f {
+  var x = v;
+  x ^= x >> 16u; x *= 0x7feb352du; x ^= x >> 15u; x *= 0x846ca68bu; x ^= x >> 16u;
+  return vec3f(f32(x & 255u), f32((x >> 8u) & 255u), f32((x >> 16u) & 255u)) / 255.0 * 0.75 + 0.25;
+}
+// meshlet-viewer's light, up and to the left behind the eye, for a normal from the camera.
+fn meshletLight(n: vec3f, toEye: vec3f) -> f32 {
+  return 0.12 + 0.68 * max(dot(n, normalize(vec3f(-0.5, -0.7, -0.6))), 0.0) + 0.25 * max(dot(n, toEye), 0.0);
+}
+// meshlet-viewer's UV grid: how much of the pixel a line covers, and a faint checker's shade; both fade out where cells
+// are smaller than a few pixels.
+fn uvGrid(p: vec2f, size: vec2f) -> vec2f {
+  let pixel = max(size, vec2f(1e-6));
+  let line = clamp(1.125 - abs(fract(p + 0.5) - 0.5) / pixel, vec2f(0.0), vec2f(1.0));
+  let fade = clamp(1.5 - 4.0 * max(pixel.x, pixel.y), 0.0, 1.0);
+  let sum = floor(p.x) + floor(p.y);
+  return vec2f(max(line.x, line.y) * fade, 1.0 - 0.1 * (sum - 2.0 * floor(0.5 * sum)) * fade);
+}
+#endif
 
 @vertex
 fn vertexMain(v: In) -> Out {
@@ -1060,6 +1158,10 @@ fn vertexMain(v: In) -> Out {
   let corner = v.vertex % 3u;
   o.bary = vec3f(f32(corner == 0u), f32(corner == 1u), f32(corner == 2u));
   o.edges = u32(v.color.a * 255.0 + 0.5);
+#ifdef MESHLETS
+  o.uv = v.uv;
+  o.triangle = v.vertex / 3u;
+#endif
   // Pixels from the top left, as the splats number them; depth 1 - near / z (no far plane), w = z for perspective.
   let pixel = V.lens.xy * t.xy + V.lens.zw * t.z;
   o.position = vec4f(pixel.x / V.size.x * 2.0 - t.z, t.z - pixel.y / V.size.y * 2.0, t.z - V.depth.z, t.z);
@@ -1082,14 +1184,38 @@ fn fragmentMain(i: Out) -> @location(0) vec4f {
   let altitude = inverseSqrt(max((c * bx * bx - 2.0 * b * bx * by + a * by * by) / det, vec3f(1e-30)));
   let toEdge = i.bary * altitude;
   let pixel = fwidth(i.bary) * altitude;
+#ifdef MESHLETS
+  let uvPixel = fwidth(i.uv) * V.meshlet.y;
+#endif
   var n = normalize(select(flatNormal, i.normal, dot(i.normal, i.normal) > 0.25));
   if (dot(n, V.eye.xyz - i.world) < 0.0) { n = -n; }
   let mode = u32(V.j.w);
   var color: vec3f;
   if (mode == 2u) { color = 0.5 + 0.5 * n; }
   else if (mode == 3u) { color = depthColor(i.depth); }
+#ifdef MESHLETS
+  else if (mode == 0u || mode == 4u) {
+    let light = meshletLight(normalize(turn(n)), normalize(turn(V.eye.xyz - i.world)));
+    if (mode == 0u) { color = i.color * mix(0.62, 1.0, clamp(light, 0.0, 1.0)); } else { color = hashColor(i.triangle) * light; }
+  }
+#endif
   else if (mode == 0u && V.flags.w > 0.0) { color = i.color; }
   else { color = matcap(normalize(turn(n))); }
+#ifdef MESHLETS
+  if (V.meshlet.y > 0.0) {
+    let grid = uvGrid(i.uv * V.meshlet.y, uvPixel);
+    color = mix(color * grid.y, vec3f(0.0), grid.x * 0.75);
+  }
+  // Black, as meshlet-viewer's: the triangles' lines, lighter, then the meshlets' outlines over them.
+  var cover = 0.0;
+  var around = 0.0;
+  for (var k = 0u; k < 3u; k++) {
+    if (V.flags.z > 0.0) { cover = max(cover, lineCover(toEdge[k], pixel[k], 0.5 * V.line.x)); }
+    if (V.meshlet.x > 0.0 && (i.edges & (8u << k)) != 0u) { around = max(around, lineCover(toEdge[k], pixel[k], 0.5 * V.meshlet.x)); }
+  }
+  return vec4f(color * (1.0 - 0.75 * cover) * (1.0 - around), 1.0);
+#endif
+#ifndef MESHLETS
   if (V.flags.z > 0.0) {
     var cover = 0.0;
     for (var k = 0u; k < 3u; k++) {
@@ -1098,6 +1224,7 @@ fn fragmentMain(i: Out) -> @location(0) vec4f {
     color = mix(color, WireColor, cover);
   }
   return vec4f(color, 1.0);
+#endif
 }
 </script>
 
@@ -1952,7 +2079,8 @@ async function createGpuRenderer() {
   const common = $("gpu-common").textContent;
   const module = (code, defines = []) => {
     const source = defines.reduce((s, d) => s.replace(new RegExp(`#ifdef ${d}\\n([\\s\\S]*?)#endif`, "g"), "$1"), code)
-      .replace(/#ifdef \w+\n[\s\S]*?#endif/g, "");
+      .replace(/#ifdef \w+\n[\s\S]*?#endif/g, "")
+      .replace(/#ifndef (\w+)\n([\s\S]*?)#endif/g, (all, d, body) => defines.includes(d) ? "" : body);
     return device.createShaderModule({ code: (source.includes("var<uniform> V") ? common : "") + source });
   };
   const depthFormat = "depth32float";
@@ -1974,6 +2102,19 @@ async function createGpuRenderer() {
       { arrayStride: 4, attributes: [{ shaderLocation: 1, offset: 0, format: "unorm8x4" }] },
       { arrayStride: 4, attributes: [{ shaderLocation: 2, offset: 0, format: "snorm8x4" }] }] },
     fragment: { module: meshModule, entryPoint: "fragmentMain", targets: [{ format: targetFormat }] },
+    primitive: { topology: "triangle-list" },
+    depthStencil: { format: depthFormat, depthWriteEnabled: true, depthCompare: "less" },
+  });
+  // Meshlets: a mesh's corners with texture coordinates, drawn through the chosen meshlets' indices.
+  const meshletModule = module($("gpu-mesh").textContent, ["MESHLETS"]);
+  const meshletPipeline = device.createRenderPipeline({
+    layout: "auto",
+    vertex: { module: meshletModule, entryPoint: "vertexMain", buffers: [
+      { arrayStride: 12, attributes: [{ shaderLocation: 0, offset: 0, format: "float32x3" }] },
+      { arrayStride: 4, attributes: [{ shaderLocation: 1, offset: 0, format: "unorm8x4" }] },
+      { arrayStride: 4, attributes: [{ shaderLocation: 2, offset: 0, format: "snorm8x4" }] },
+      { arrayStride: 8, attributes: [{ shaderLocation: 3, offset: 0, format: "float32x2" }] }] },
+    fragment: { module: meshletModule, entryPoint: "fragmentMain", targets: [{ format: targetFormat }] },
     primitive: { topology: "triangle-list" },
     depthStencil: { format: depthFormat, depthWriteEnabled: true, depthCompare: "less" },
   });
@@ -2002,7 +2143,7 @@ async function createGpuRenderer() {
   const failure = await device.popErrorScope();
   if (failure) throw new Error(failure.message);
 
-  const viewBuffer = device.createBuffer({ size: 208, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+  const viewBuffer = device.createBuffer({ size: 224, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
   const querySet = timing ? device.createQuerySet({ type: "timestamp", count: 4 }) : null;
   const queryBuffer = timing ? device.createBuffer({ size: 32, usage: GPUBufferUsage.QUERY_RESOLVE | GPUBufferUsage.COPY_SRC }) : null;
   const readBuffer = timing ? device.createBuffer({ size: 32, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST }) : null;
@@ -2057,6 +2198,12 @@ async function createGpuRenderer() {
         next.vertexBuffers = [buffer(s.position, GPUBufferUsage.VERTEX), buffer(s.color, GPUBufferUsage.VERTEX), buffer(s.normal, GPUBufferUsage.VERTEX)];
         owned.push(...next.vertexBuffers);
         next.drawGroup = group(meshPipeline, [viewBuffer]);
+      } else if (s.kind === "meshlets") {
+        next.vertexBuffers = [s.position, s.color, s.normal, s.uv].map(data => buffer(data, GPUBufferUsage.VERTEX));
+        next.indexBuffer = device.createBuffer({ size: Math.max(16, s.cut.indices.byteLength), usage: GPUBufferUsage.INDEX | GPUBufferUsage.COPY_DST });
+        next.version = 0;
+        owned.push(...next.vertexBuffers, next.indexBuffer);
+        next.drawGroup = group(meshletPipeline, [viewBuffer]);
       } else if (s.kind === "points") {
         next.count = s.count;
         next.vertexBuffers = [buffer(s.centers, GPUBufferUsage.VERTEX), buffer(s.color, GPUBufferUsage.VERTEX), buffer(s.normal, GPUBufferUsage.VERTEX)];
@@ -2108,7 +2255,7 @@ async function createGpuRenderer() {
         target = { width: v.W, height: v.H, texture, depth, view: texture.createView(), depthView: depth.createView(),
           group: device.createBindGroup({ layout: resolvePipeline.getBindGroupLayout(0), entries: [{ binding: 0, resource: texture.createView() }] }) };
       }
-      const f = new Float32Array(52), u = new Uint32Array(f.buffer);
+      const f = new Float32Array(56), u = new Uint32Array(f.buffer);
       f.set([v.R[0], v.R[1], v.R[2], 0, v.R[3], v.R[4], v.R[5], 0, v.R[6], v.R[7], v.R[8], 0, ...v.T, 0, ...v.eye, 0, ...v.lens,
         v.W, v.H, v.sigma, v.exponent, v.blur, v.opacity, v.beyond, v.bases, ...v.j, v.mode,
         v.overflow ? 1 : 0, v.cells ? 1 : 0, v.outline ? 1 : 0, v.hasColors ? 1 : 0, v.depthRange[0], v.depthRange[1], v.near, v.overStep]);
@@ -2116,7 +2263,13 @@ async function createGpuRenderer() {
       f[48] = v.lineWidth;
       f[49] = v.pointRadius;
       f[50] = v.pointShape;
+      f[52] = v.meshletWidth;
+      f[53] = v.uvCells;
       device.queue.writeBuffer(viewBuffer, 0, f);
+      if (v.cut && scene.version !== v.cut.version) {
+        device.queue.writeBuffer(scene.indexBuffer, 0, v.cut.indices, 0, v.cut.corners);
+        scene.version = v.cut.version;
+      }
       const encoder = device.createCommandEncoder();
       const sort = scene && scene.sort;
       if (sort) {
@@ -2149,6 +2302,12 @@ async function createGpuRenderer() {
           pass.setBindGroup(0, scene.drawGroup);
           scene.vertexBuffers.forEach((vb, k) => pass.setVertexBuffer(k, vb));
           pass.draw(scene.corners);
+        } else if (scene.kind === "meshlets") {
+          pass.setPipeline(meshletPipeline);
+          pass.setBindGroup(0, scene.drawGroup);
+          scene.vertexBuffers.forEach((vb, k) => pass.setVertexBuffer(k, vb));
+          pass.setIndexBuffer(scene.indexBuffer, "uint32");
+          pass.drawIndexed(v.cut.corners);
         } else if (scene.kind === "points") {
           pass.setPipeline(pointPipeline);
           pass.setBindGroup(0, scene.drawGroup);
@@ -2194,17 +2353,17 @@ function createGlRenderer() {
   if (!gl) return null;
   const floatTarget = !!gl.getExtension("EXT_color_buffer_float");
   const header = $("gl-header").textContent, common = $("gl-common").textContent;
-  const compile = (type, id) => {
+  const compile = (type, id, defines) => {
     const s = gl.createShader(type);
-    gl.shaderSource(s, header + common + $(id).textContent);
+    gl.shaderSource(s, header + defines.map(d => `#define ${d}\n`).join("") + common + $(id).textContent);
     gl.compileShader(s);
     if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw new Error(`${id}: ${gl.getShaderInfoLog(s)}`);
     return s;
   };
-  const link = (vertex, fragment, attributes = []) => {
+  const link = (vertex, fragment, attributes = [], defines = []) => {
     const p = gl.createProgram();
-    gl.attachShader(p, compile(gl.VERTEX_SHADER, vertex));
-    gl.attachShader(p, compile(gl.FRAGMENT_SHADER, fragment));
+    gl.attachShader(p, compile(gl.VERTEX_SHADER, vertex, defines));
+    gl.attachShader(p, compile(gl.FRAGMENT_SHADER, fragment, defines));
     attributes.forEach((name, k) => gl.bindAttribLocation(p, k, name));
     gl.linkProgram(p);
     if (!gl.getProgramParameter(p, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(p));
@@ -2219,6 +2378,7 @@ function createGlRenderer() {
     soup: link("gl-soup-vertex", "gl-soup-fragment", ["aId"]),
     splats: link("gl-splat-vertex", "gl-splat-fragment", ["aId"]),
     mesh: link("gl-mesh-vertex", "gl-mesh-fragment", ["aPosition", "aColor", "aNormal"]),
+    meshlets: link("gl-mesh-vertex", "gl-mesh-fragment", ["aPosition", "aColor", "aNormal", "aUv"], ["MESHLETS"]),
     points: link("gl-points-vertex", "gl-points-fragment", ["aPosition", "aColor", "aNormal"]),
   };
   const resolve = link("gl-resolve-vertex", "gl-resolve-fragment");
@@ -2284,6 +2444,8 @@ function createGlRenderer() {
     set("uNear", "uniform1f", v.near);
     set("uOverStep", "uniform1f", v.overStep);
     set("uLineWidth", "uniform1f", v.lineWidth);
+    set("uMeshletWidth", "uniform1f", v.meshletWidth);
+    set("uUvCells", "uniform1f", v.uvCells);
     set("uPointRadius", "uniform1f", v.pointRadius);
     set("uShape", "uniform1i", v.pointShape);
     set("uJ", "uniform3fv", v.j);
@@ -2313,11 +2475,12 @@ function createGlRenderer() {
       gl.pixelStorei(gl.UNPACK_COLORSPACE_CONVERSION_WEBGL, gl.NONE);
       gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
       const next = { kind: s.kind, n: s.count, dataWidth: s.dataWidth, units: [] };
-      if (s.kind === "mesh" || s.kind === "points") {
-        // A mesh's corners, or a point each instance.
+      if (s.kind === "mesh" || s.kind === "points" || s.kind === "meshlets") {
+        // A mesh's or meshlets' corners, or a point each instance.
         const vao = gl.createVertexArray(), points = s.kind === "points";
         gl.bindVertexArray(vao);
-        [[points ? s.centers : s.position, 3, gl.FLOAT, false], [s.color, 4, gl.UNSIGNED_BYTE, true], [s.normal, 4, gl.BYTE, true]].forEach(([data, size, type, normalized], k) => {
+        [[points ? s.centers : s.position, 3, gl.FLOAT, false], [s.color, 4, gl.UNSIGNED_BYTE, true], [s.normal, 4, gl.BYTE, true],
+          ...(s.uv ? [[s.uv, 2, gl.FLOAT, false]] : [])].forEach(([data, size, type, normalized], k) => {
           const b = gl.createBuffer();
           gl.bindBuffer(gl.ARRAY_BUFFER, b);
           gl.bufferData(gl.ARRAY_BUFFER, data, gl.STATIC_DRAW);
@@ -2326,6 +2489,14 @@ function createGlRenderer() {
           if (points) gl.vertexAttribDivisor(k, 1);
           owned.buffers.push(b);
         });
+        if (s.kind === "meshlets") {
+          // The chosen meshlets' corners; the array keeps the binding.
+          const b = gl.createBuffer();
+          gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, b);
+          gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, s.cut.indices.byteLength, gl.DYNAMIC_DRAW);
+          owned.buffers.push(b);
+          next.version = 0;
+        }
         gl.bindVertexArray(null);
         owned.arrays.push(vao);
         next.vao = vao;
@@ -2378,7 +2549,7 @@ function createGlRenderer() {
       gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
       if (scene) {
         const program = programs[scene.kind];
-        if (scene.kind !== "mesh" && scene.kind !== "points") stats.sortMs = sortByDepth(v.R, v.T); // the draw's own time isn't known without timer queries
+        if (scene.kind === "soup" || scene.kind === "splats") stats.sortMs = sortByDepth(v.R, v.T); // the draw's own time isn't known without timer queries
         gl.useProgram(program.program);
         scene.units.forEach(([kind, name, t], i) => {
           gl.activeTexture(gl.TEXTURE0 + i);
@@ -2391,6 +2562,16 @@ function createGlRenderer() {
           gl.depthFunc(gl.LESS);
           gl.bindVertexArray(scene.vao);
           gl.drawArrays(gl.TRIANGLES, 0, scene.corners);
+          gl.disable(gl.DEPTH_TEST);
+        } else if (scene.kind === "meshlets") {
+          gl.enable(gl.DEPTH_TEST);
+          gl.depthFunc(gl.LESS);
+          gl.bindVertexArray(scene.vao);
+          if (scene.version !== v.cut.version) {
+            gl.bufferSubData(gl.ELEMENT_ARRAY_BUFFER, 0, v.cut.indices, 0, v.cut.corners);
+            scene.version = v.cut.version;
+          }
+          gl.drawElements(gl.TRIANGLES, v.cut.corners, gl.UNSIGNED_INT, 0);
           gl.disable(gl.DEPTH_TEST);
         } else if (scene.kind === "points") {
           gl.enable(gl.DEPTH_TEST);
@@ -2420,6 +2601,159 @@ function createGlRenderer() {
       }
     },
   };
+}
+
+// ---------- Meshlet hierarchies (.mlod) ----------
+// What meshlet-viewer and meshlet-optimizer write: a version, the builder's settings, then the mesh, its meshlets and
+// each one's place in the hierarchy, as cereal's portable binary archive (a byte for the byte order, then each value as it
+// is, bools in a byte, arrays after their length in 64 bits). Version 2 has texture coordinates.
+const NothingCoarser = 3e38; // the coarser error of a meshlet that nothing replaces
+function loadMlod(buffer, name) {
+  const t0 = performance.now(), view = new DataView(buffer);
+  let at = 1;
+  const need = bytes => { if (at + bytes > buffer.byteLength) throw new Error(`${name} is truncated or corrupt`); const o = at; at += bytes; return o; };
+  const u32 = () => view.getUint32(need(4), true), f32 = () => view.getFloat32(need(4), true);
+  const u64 = () => { const o = need(8); return view.getUint32(o, true) + view.getUint32(o + 4, true) * 2 ** 32; };
+  // n records of `size` bytes, copied so they're aligned.
+  const array = (Type, size) => { const n = u64(), o = need(n * size); return new Type(buffer.slice(o, o + n * size)); };
+  if (view.getUint8(0) !== 1) throw new Error(`${name} was written on a big-endian machine, which this viewer doesn't read`);
+  u32(); // "MLOD", which load() checked
+  const version = u32();
+  if (version !== 1 && version !== 2) throw new Error(`${name} is version ${version} of .mlod; this viewer reads versions 1 and 2`);
+  need(4 * 7 + 1 + 2 + 4 + 4); // the builder's settings
+  const vertices = array(Float32Array, 24), texcoords = version >= 2 ? array(Float32Array, 8) : new Float32Array(0);
+  const indices = array(Uint32Array, 4);
+  const low = [f32(), f32(), f32()], high = [f32(), f32(), f32()];
+  need(4 * 4); // the centroid and the radius around it
+  const edge = f32();
+  const meshlets = array(Uint32Array, 16), meshletVertices = array(Uint32Array, 4), meshletTriangles = array(Uint8Array, 1);
+  array(Uint8Array, 32); // the bounds and normal cones culling uses
+  const lods = array(Float32Array, 48), levelOf = new Uint32Array(lods.buffer);
+  array(Uint8Array, 1); // which edges are each meshlet's border: found below instead
+  need(8); // the build's seconds
+  const hasLods = view.getUint8(need(1)) !== 0;
+  need(16); // triangle counts
+  array(Uint8Array, 8);  // each level's meshlets,
+  array(Uint8Array, 8);  // and triangles: counted below. The rest (the coarsest cut's triangles, the tree that selects on the GPU) isn't needed.
+
+  const n = vertices.length / 6, count = meshlets.length / 4;
+  if (!count) throw new Error(`${name} has no meshlets`);
+  if (hasLods && lods.length !== count * 12) throw new Error(`${name} is corrupt: its meshlets and levels of detail differ in number`);
+  // Meshlet m's triangles are first[m] to first[m + 1] of those drawn.
+  const first = new Uint32Array(count + 1);
+  let levels = 1;
+  for (let m = 0; m < count; m++) {
+    const [vertexAt, triangleAt, vertexCount, triangleCount] = meshlets.subarray(m * 4, m * 4 + 4);
+    if (vertexAt + vertexCount > meshletVertices.length || triangleAt + 3 * triangleCount > meshletTriangles.length) throw new Error(`${name} is corrupt: meshlet ${m} is out of range`);
+    first[m + 1] = first[m] + triangleCount;
+    if (hasLods) levels = Math.max(levels, levelOf[m * 12 + 10] + 1);
+  }
+  const triangles = first[count], corners = triangles * 3, hasUvs = n > 0 && texcoords.length === n * 2;
+  // Three corners a triangle, as a mesh's, each with its level's color; bits 3 to 5 of the edges are the meshlet's own.
+  const position = new Float32Array(corners * 3), color = new Uint8Array(corners * 4), normal = new Int8Array(corners * 4), uv = new Float32Array(corners * 2);
+  const palette = Array.from({ length: levels }, (_, l) => levelColor(l, levels).map(c => Math.round(c * 255)));
+  const levelTriangles = new Array(levels).fill(0);
+  // A meshlet's border is the edges only one of its triangles has. Vertices at one place count as one: the file's own
+  // marks go by vertex number, and meshlet-optimizer gives almost every triangle its own (for its texture coordinates),
+  // which marks nearly every edge. `same` is each of the meshlet's vertices' first with its position, found by hashing.
+  const bits = new Uint32Array(vertices.buffer), same = new Uint8Array(256), slots = new Int16Array(1024), uses = new Uint8Array(1 << 16);
+  const word = i => bits[i] === 0x80000000 ? 0 : bits[i]; // -0 is 0
+  const edgeOf = (triangle, k) => {
+    const a = same[meshletTriangles[triangle + (k + 1) % 3]], b = same[meshletTriangles[triangle + (k + 2) % 3]];
+    return a < b ? a << 8 | b : b << 8 | a;
+  };
+  for (let m = 0; m < count; m++) {
+    const vertexAt = meshlets[m * 4], triangleAt = meshlets[m * 4 + 1], vertexCount = meshlets[m * 4 + 2];
+    const level = hasLods ? levelOf[m * 12 + 10] : 0, [red, green, blue] = palette[level];
+    const trianglesHere = first[m + 1] - first[m];
+    levelTriangles[level] += trianglesHere;
+    for (let i = 0; i < trianglesHere * 3; i++) if (meshletTriangles[triangleAt + i] >= vertexCount) throw new Error(`${name} is corrupt: meshlet ${m} names a vertex that isn't there`);
+    slots.fill(-1);
+    for (let i = 0; i < Math.min(vertexCount, 256); i++) {
+      const v = meshletVertices[vertexAt + i] * 6;
+      if (v >= n * 6) throw new Error(`${name} is corrupt: meshlet ${m} names a vertex that isn't there`);
+      const x = word(v), y = word(v + 1), z = word(v + 2), h = Math.imul(x ^ Math.imul(y ^ Math.imul(z, 0x9e3779b1), 0x85ebca6b), 0xc2b2ae35);
+      let slot = (h ^ h >>> 15) & 1023;
+      for (;; slot = (slot + 1) & 1023) {
+        if (slots[slot] < 0) { slots[slot] = same[i] = i; break; }
+        const w = meshletVertices[vertexAt + slots[slot]] * 6;
+        if (word(w) === x && word(w + 1) === y && word(w + 2) === z) { same[i] = slots[slot]; break; }
+      }
+    }
+    for (let t = 0; t < trianglesHere; t++) for (let k = 0; k < 3; k++) { const e = edgeOf(triangleAt + t * 3, k); if (uses[e] < 2) uses[e]++; }
+    for (let t = first[m], local = triangleAt; t < first[m + 1]; t++, local += 3) {
+      const edges = 7 | (uses[edgeOf(local, 0)] === 1 ? 8 : 0) | (uses[edgeOf(local, 1)] === 1 ? 16 : 0) | (uses[edgeOf(local, 2)] === 1 ? 32 : 0);
+      for (let k = 0; k < 3; k++) {
+        const c = t * 3 + k, v = meshletVertices[vertexAt + meshletTriangles[local + k]];
+        position[c * 3] = vertices[v * 6]; position[c * 3 + 1] = vertices[v * 6 + 1]; position[c * 3 + 2] = vertices[v * 6 + 2];
+        color[c * 4] = red; color[c * 4 + 1] = green; color[c * 4 + 2] = blue; color[c * 4 + 3] = edges;
+        const nx = vertices[v * 6 + 3], ny = vertices[v * 6 + 4], nz = vertices[v * 6 + 5], l = Math.hypot(nx, ny, nz);
+        if (l > 0) { normal[c * 4] = Math.round(nx / l * 127); normal[c * 4 + 1] = Math.round(ny / l * 127); normal[c * 4 + 2] = Math.round(nz / l * 127); }
+        if (hasUvs) { uv[c * 2] = texcoords[v * 2]; uv[c * 2 + 1] = texcoords[v * 2 + 1]; }
+      }
+    }
+    for (let t = 0; t < trianglesHere; t++) for (let k = 0; k < 3; k++) uses[edgeOf(triangleAt + t * 3, k)] = 0;
+  }
+  const centers = new Float32Array(n * 3);
+  for (let v = 0; v < n; v++) for (let a = 0; a < 3; a++) centers[v * 3 + a] = vertices[v * 6 + a];
+  const mid = [0, 1, 2].map(a => 0.5 * (low[a] + high[a]));
+  const rows = [["File", name], ["Size", mb(buffer.byteLength)], ["Vertices", n.toLocaleString()], ["Input triangles", (indices.length / 3).toLocaleString()],
+    ["Meshlets", count.toLocaleString()], ["Levels", hasLods ? levels.toLocaleString() : "none (one set of meshlets)"],
+    ["Finest level", `${levelTriangles[0].toLocaleString()} triangles`], ...(levels > 1 ? [["Coarsest level", `${levelTriangles[levels - 1].toLocaleString()} triangles`]] : []),
+    ["Texture coordinates", hasUvs ? "yes" : "none"]];
+  return { kind: "meshlets", name, count: n, centers, corners, position, color, normal, uv, hasUvs, hasColors: true, shDegree: 0, edge,
+    bounds: { low, high, mid, size: Math.hypot(...sub(high, low)) || 1 },
+    meshlets: count, first, lods: hasLods ? lods : null, levelOf, levels, chosen: new Uint8Array(count),
+    cut: { indices: new Uint32Array(corners), corners: 0, meshlets: 0, version: 0 }, rows, decodeMs: performance.now() - t0 };
+}
+
+// meshlet-viewer's color of a level (its lod_palette.cpp): CIELAB lightness falls evenly from 92 at the finest to 62 at
+// the coarsest, the hue turns from yellow through green, blue and magenta to red, and the chroma is the most sRGB shows,
+// up to 55.
+function levelColor(level, levels) {
+  const t = levels > 1 ? level / (levels - 1) : 0, L = 92 - 30 * t, hue = (100 + 300 * t) * Math.PI / 180;
+  const inverse = v => v > 6 / 29 ? v * v * v : 3 * (6 / 29) ** 2 * (v - 4 / 29);
+  const linear = chroma => {
+    const y = (L + 16) / 116, X = 0.95047 * inverse(y + chroma * Math.cos(hue) / 500), Y = inverse(y), Z = 1.08883 * inverse(y - chroma * Math.sin(hue) / 200);
+    return [3.2404542 * X - 1.5371385 * Y - 0.4985314 * Z, -0.969266 * X + 1.8760108 * Y + 0.041556 * Z, 0.0556434 * X - 0.2040259 * Y + 1.0572252 * Z];
+  };
+  const shows = chroma => linear(chroma).every(c => c >= -1e-4 && c <= 1 + 1e-4);
+  let low = 0, high = 55;
+  if (shows(high)) low = high;
+  else for (let i = 0; i < 24; i++) { const middle = 0.5 * (low + high); if (shows(middle)) low = middle; else high = middle; }
+  return linear(low).map(v => { const c = Math.max(0, Math.min(1, v)); return c <= 0.0031308 ? 12.92 * c : 1.055 * c ** (1 / 2.4) - 0.055; });
+}
+
+// Which meshlets to draw, as meshlet-viewer chooses them: { level }, or { eye, scale, near, threshold } for those whose
+// own error is at most `threshold` pixels on the screen while that of the coarser ones in their place is more (scale: the
+// pixels a unit of error covers at distance 1). Every meshlet of a group is tested with the same numbers as those that
+// replace it, so one or the other is drawn, and there are no cracks. Their corners go to s.cut, whose version changes
+// when they do.
+function chooseMeshlets(s, view) {
+  const d = s.lods, cut = s.cut;
+  const pixels = (o, error) => {
+    const x = d[o] - view.eye[0], y = d[o + 1] - view.eye[1], z = d[o + 2] - view.eye[2];
+    return error / Math.max(Math.sqrt(x * x + y * y + z * z) - d[o + 3], view.near) * view.scale;
+  };
+  let changed = cut.version === 0;
+  for (let m = 0; m < s.meshlets; m++) {
+    let draw = 1;
+    if (d) {
+      const o = m * 12, error = d[o + 8], coarser = d[o + 9], last = coarser >= NothingCoarser, level = s.levelOf[o + 10];
+      if (view.level != null) draw = level === view.level || level < view.level && last ? 1 : 0;
+      else draw = (last || pixels(o + 4, coarser) > view.threshold) && (error === 0 || pixels(o, error) <= view.threshold) ? 1 : 0;
+    }
+    if (s.chosen[m] !== draw) { s.chosen[m] = draw; changed = true; }
+  }
+  if (!changed) return cut;
+  cut.corners = cut.meshlets = 0;
+  for (let m = 0; m < s.meshlets; m++) {
+    if (!s.chosen[m]) continue;
+    cut.meshlets++;
+    for (let c = s.first[m] * 3, end = s.first[m + 1] * 3; c < end; c++) cut.indices[cut.corners++] = c;
+  }
+  cut.version++;
+  return cut;
 }
 
 // ---------- Camera ----------
@@ -2452,6 +2786,7 @@ function pose() {
 // For points, the spacing they'd have spread over a surface as wide as the scene (its box's diagonal over the root of
 // their number): finding neighbors would take longer than the rest of the load.
 function featureSize(s) {
+  if (s.kind === "meshlets") return s.edge || 1e-3;
   if (s.kind === "points") return s.bounds.size / Math.sqrt(Math.max(1, s.count)) || 1e-3;
   const n = s.kind === "mesh" ? s.corners / 3 : s.count, every = Math.max(1, Math.floor(n / 20000)), v = [];
   for (let i = 0; i < n; i += every) {
@@ -2462,6 +2797,8 @@ function featureSize(s) {
   v.sort((a, b) => a - b);
   return v[Math.floor(v.length / 2)] || 1e-3;
 }
+// The meshlets' outlines are 2.5 times the wireframe's lines: a quarter of the mean edge, as meshlet-viewer's, to begin with.
+const OutlineRatio = 2.5;
 const lineWidthOf = s => s ? s.feature * Math.pow(10, settings.lineWidth) : 0;
 const showLineWidth = () => { $("lineWidthOut").textContent = scene ? lineWidthOf(scene).toPrecision(2) : "—"; };
 // A point's radius in world units: half the points' spacing, times the slider's power of 10.
@@ -2516,7 +2853,8 @@ function depthRange(s, R, T) {
 }
 
 // ---------- Drawing ----------
-const settings = { mode: 0, outline: false, lineWidth: -1, pointSize: 0, pointShape: 0, spin: false, spinSpeed: 20, cells: false, harmonics: true, degree: 3, overflow: true, opacity: 1, blur: 0.3, background: [0, 0, 0], scale: 1 };
+const settings = { mode: 0, outline: false, lineWidth: -1, pointSize: 0, pointShape: 0, spin: false, spinSpeed: 20, cells: false, harmonics: true, degree: 3, overflow: true, opacity: 1, blur: 0.3, background: [0, 0, 0], scale: 1,
+  meshletOutline: true, uvGrid: false, uvCells: 16, lodAuto: true, lodError: 1, lodLevel: 0, lodSweep: false };
 let renderer = null, scene = null, dirty = true, frames = [];
 
 function resize() {
@@ -2546,15 +2884,34 @@ function draw() {
     const f = 0.5 * H / Math.tan(camera.fov * Math.PI / 360);
     lens = [f, f, 0.5 * W, 0.5 * H];
   }
-  const s = scene, soup = s && s.kind === "soup";
+  const s = scene, soup = s && s.kind === "soup", meshlets = s && s.kind === "meshlets";
+  if (meshlets) {
+    if (!lodCamera.frozen) Object.assign(lodCamera, { eye: [...eye], scale: lens[1] });
+    chooseMeshlets(s, settings.lodAuto ? { eye: lodCamera.eye, scale: lodCamera.scale, near: s.bounds.size * 2.5e-4, threshold: settings.lodError } : { level: settings.lodLevel });
+    showDrawn(s);
+  }
   renderer.draw({
-    R, T, eye, lens, W, H, background: settings.background, mode: settings.mode, outline: settings.outline,
+    cut: meshlets ? s.cut : null, meshletWidth: meshlets && settings.meshletOutline ? OutlineRatio * lineWidthOf(s) : 0,
+    uvCells: meshlets && s.hasUvs && settings.uvGrid ? settings.uvCells : 0,
+    R, T, eye, lens, W, H, background: settings.background, mode: settings.mode, outline: settings.outline && !(meshlets && s.hasUvs && settings.uvGrid),
     cells: soup && settings.cells, overflow: settings.overflow, opacity: settings.opacity, blur: settings.blur,
     sigma: soup ? s.sigma : 1, exponent: soup ? s.exponent : 2, beyond: soup ? s.beyond : 0, j: soup ? s.j : [1, 1, 1],
     bases: s && settings.harmonics ? (Math.min(settings.degree, s.shDegree) + 1) ** 2 : 1, shTexels: s && s.shTexels || 0,
     depthRange: s && settings.mode === 3 ? depthRange(s, R, T) : [0, 1],
     near: s ? s.bounds.size * 1e-3 : 0.01, lineWidth: lineWidthOf(s), pointRadius: pointRadiusOf(s), pointShape: settings.pointShape, hasColors: !!(s && s.hasColors), overStep: s && s.overStep || 1 / 255,
   });
+}
+
+// The camera the meshlets are chosen for: the view's, until it's frozen.
+const lodCamera = { eye: [0, 0, 0], scale: 1, frozen: false };
+// Sweeping: the levels from the finest to the coarsest and back, a second each. The phase is in levels, up to 2 (levels - 1).
+let sweepPhase = 0;
+function sweep(dt) {
+  if (!settings.lodSweep || !scene || scene.kind !== "meshlets" || scene.levels < 2) return;
+  const top = scene.levels - 1;
+  sweepPhase = (sweepPhase + dt) % (2 * top);
+  const step = Math.floor(sweepPhase), level = step <= top ? step : 2 * top - step;
+  if (level !== settings.lodLevel) { settings.lodLevel = level; showLod(); dirty = true; }
 }
 
 let lastFrame = null;
@@ -2568,6 +2925,7 @@ function loop(now) {
     dirty = true;
   }
   move(dt);
+  sweep(dt);
   if (dirty) {
     dirty = false;
     try { draw(); } catch (e) { console.error(e); $("error").textContent = e.message; }
@@ -2587,8 +2945,32 @@ function showInfo(s) {
   for (let d = 0; d <= s.shDegree; d++) degree.add(new Option(d === 0 ? "0 (none)" : String(d), d));
   degree.value = settings.degree = s.shDegree;
   document.querySelectorAll("[data-for]").forEach(e => { e.style.display = e.dataset.for.split(" ").includes(s.kind) ? "" : "none"; });
-  $("outlineLabel").textContent = { soup: "Outline springls", splats: "Outline Gaussians (2σ)", mesh: "Wireframe", points: "Outline points" }[s.kind];
+  $("outlineLabel").textContent = { soup: "Outline springls", splats: "Outline Gaussians (2σ)", mesh: "Wireframe", points: "Outline points", meshlets: "Wireframe" }[s.kind];
+  // Meshlets' own colors are their levels', and only they have the triangles' colors.
+  $("mode").options[0].textContent = s.kind === "meshlets" ? "LOD levels" : "Color";
+  if (settings.mode === 4 && s.kind !== "meshlets") setMode(0);
+  if (s.kind === "meshlets") {
+    settings.lodLevel = Math.min(settings.lodLevel, s.levels - 1);
+    lodCamera.frozen = $("lodFreeze").checked = false;
+    sweepPhase = settings.lodLevel;
+    showLod();
+  }
 }
+function showLod() {
+  const s = scene, auto = settings.lodAuto;
+  document.querySelectorAll("[data-lod]").forEach(e => { e.style.display = s.levels > 1 && (!e.dataset.lod || e.dataset.lod === (auto ? "auto" : "fixed")) ? "" : "none"; });
+  $("lodMode").value = auto ? "auto" : "fixed";
+  $("lodSweep").checked = settings.lodSweep;
+  $("lodErrorOut").textContent = `${settings.lodError.toPrecision(2)} px`;
+  $("lodLevel").max = s.levels - 1;
+  $("lodLevel").value = settings.lodLevel;
+  $("lodLevelOut").textContent = `${settings.lodLevel} of ${s.levels - 1}`;
+  $("uvGrid").disabled = !s.hasUvs;
+  $("uvGrid").parentElement.title = s.hasUvs ? "" : "This file has no texture coordinates";
+  $("uvCellsRow").style.display = s.hasUvs && settings.uvGrid ? "" : "none";
+  $("uvCellsOut").textContent = String(Math.round(settings.uvCells));
+}
+const showDrawn = s => { $("lodDrawn").textContent = `${s.cut.meshlets.toLocaleString()} meshlets, ${(s.cut.corners / 3).toLocaleString()} triangles`; };
 function showStats() {
   if (!renderer) return;
   const fps = frames.length > 1 ? (frames.length - 1) * 1000 / (frames[frames.length - 1] - frames[0]) : 0;
@@ -2599,12 +2981,13 @@ function showStats() {
   $("stats").innerHTML = rows.map(([k, v]) => `<dt title="${k}">${k}</dt><dd title="${v}">${v}</dd>`).join("");
 }
 
-// A .zsoup (a zip) or a .ply, by its first bytes.
+// A .zsoup (a zip), a .ply or a .mlod, by its first bytes.
 async function load(buffer, name) {
-  const head = new TextDecoder("latin1").decode(new Uint8Array(buffer, 0, Math.min(4, buffer.byteLength)));
+  const head = new TextDecoder("latin1").decode(new Uint8Array(buffer, 0, Math.min(5, buffer.byteLength)));
   if (head.startsWith("PK")) return { ...await loadZsoup(buffer, name), kind: "soup" };
   if (head.startsWith("ply")) return loadPly(buffer, name);
-  throw new Error(`${name} is neither a .zsoup (a zip) nor a .ply`);
+  if (head.slice(1) === "MLOD" || head.slice(1) === "DOLM") return loadMlod(buffer, name); // after a byte for the byte order
+  throw new Error(`${name} isn't a .zsoup (a zip), a .ply or a .mlod`);
 }
 
 // ---------- Loading progress ----------
@@ -2671,7 +3054,7 @@ async function open(buffer, name) {
   await painted();
   try {
     const s = await load(buffer, name);
-    s.bounds = bounds(s);
+    s.bounds = s.bounds || bounds(s);
     s.feature = featureSize(s);
     showProgress(name, "Uploading to the GPU", null);
     await painted();
@@ -2736,6 +3119,14 @@ const showMode = () => document.querySelectorAll(".color-only").forEach(e => e.c
 bind("mode", t => { settings.mode = Number(t.value); showMode(); });
 bind("outline", t => settings.outline = t.checked);
 bind("cells", t => settings.cells = t.checked);
+bind("meshletOutline", t => settings.meshletOutline = t.checked);
+bind("lodMode", t => { settings.lodAuto = t.value === "auto"; if (settings.lodAuto) settings.lodSweep = false; showLod(); });
+bind("lodError", t => { settings.lodError = Math.pow(10, Number(t.value)); showLod(); });
+bind("lodLevel", t => { settings.lodLevel = sweepPhase = Number(t.value); showLod(); });
+bind("lodSweep", t => { settings.lodSweep = t.checked; if (t.checked) { settings.lodAuto = false; sweepPhase = settings.lodLevel; } showLod(); });
+bind("lodFreeze", t => lodCamera.frozen = t.checked);
+bind("uvGrid", t => { settings.uvGrid = t.checked; showLod(); });
+bind("uvCells", t => { settings.uvCells = Math.pow(2, Number(t.value)); showLod(); });
 bind("lineWidth", t => { settings.lineWidth = Number(t.value); showLineWidth(); });
 bind("pointSize", t => { settings.pointSize = Number(t.value); showPointSize(); });
 bind("pointShape", t => settings.pointShape = ["disc", "cone", "sphere"].indexOf(t.value));
@@ -2769,7 +3160,7 @@ function capture() {
 const save = () => capture().toBlob(blob => {
   const a = document.createElement("a");
   a.href = URL.createObjectURL(blob);
-  a.download = (scene ? scene.name.replace(/\.(zsoup|ply)$/, "") : "view") + ".png";
+  a.download = (scene ? scene.name.replace(/\.(zsoup|ply|mlod)$/, "") : "view") + ".png";
   a.click();
   setTimeout(() => URL.revokeObjectURL(a.href), 1000);
 }, "image/png");
