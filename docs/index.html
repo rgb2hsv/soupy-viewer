@@ -87,9 +87,8 @@
   #tools button { padding: 2px 8px; height: 26px; display: inline-flex; align-items: center; }
   button svg { width: 15px; height: 15px; flex: none; }
   #open { display: inline-flex; align-items: center; gap: 6px; }
-  #examples { display: flex; flex-direction: column; align-items: center; gap: 6px; margin-top: 6px; }
-  #examples[hidden] { display: none; }
-  #examples span { color: var(--dim); font-size: 12px; }
+  #examples { margin-top: 10px; text-align: center; }
+  #examples h2 { text-align: left; }
   #examples select { max-width: 100%; }
   #toggle .in, body.hidden-panel #toggle .out { display: none; }
   body.hidden-panel #toggle .in { display: inline; }
@@ -118,8 +117,8 @@
       <input id="file" type="file" accept=".zsoup,.ply,.mlod" hidden>
     </div>
     <div id="examples" hidden>
-      <span>Or</span>
-      <select id="example" aria-label="Open an example"><option value="">None</option></select>
+      <h2><label for="example">Or example</label></h2>
+      <select id="example"><option value="">None</option></select>
     </div>
     <div id="error"></div>
     <dl id="info" style="margin-top: 8px"></dl>
