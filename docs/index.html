@@ -40,10 +40,10 @@
   :root { --panel: #1d1f24; --line: #30333a; --text: #d9dce1; --dim: #8b919c; --accent: #6aa7ff; }
   * { box-sizing: border-box; }
   html, body { margin: 0; height: 100%; background: #111; color: var(--text); font: 13px/1.4 system-ui, sans-serif; overflow: hidden; }
-  #view { position: absolute; inset: 0 320px 0 0; display: flex; align-items: center; justify-content: center; background: #0c0d0f; touch-action: none; }
-  body.hidden-panel #view { right: 0; }
+  #view { position: absolute; inset: 0 0 0 320px; display: flex; align-items: center; justify-content: center; background: #0c0d0f; touch-action: none; }
+  body.hidden-panel #view { left: 0; }
   canvas { display: block; }
-  #panel { position: absolute; top: 0; right: 0; bottom: 0; width: 320px; background: var(--panel); border-left: 1px solid var(--line); overflow-y: auto; overflow-x: hidden; }
+  #panel { position: absolute; top: 0; left: 0; bottom: 0; width: 320px; background: var(--panel); border-right: 1px solid var(--line); overflow-y: auto; overflow-x: hidden; }
   body.hidden-panel #panel { display: none; }
   #panel h1 { font-size: 15px; margin: 0; padding: 14px 16px; border-bottom: 1px solid var(--line); display: flex; align-items: center; gap: 10px; }
   #panel h1 span { display: block; color: var(--dim); font-weight: normal; font-size: 12px; }
@@ -82,8 +82,8 @@
   @keyframes progress-slide { from { transform: translateX(-100%); } to { transform: translateX(340%); } }
   @media (prefers-reduced-motion: reduce) { #progressFill.sliding { width: 100%; opacity: .45; animation: none; } }
   #error { color: #ff8a80; white-space: pre-wrap; }
-  #tools { position: absolute; top: 10px; right: 330px; z-index: 2; display: flex; gap: 6px; }
-  body.hidden-panel #tools { right: 10px; }
+  #tools { position: absolute; top: 10px; left: 330px; z-index: 2; display: flex; gap: 6px; }
+  body.hidden-panel #tools { left: 10px; }
   #tools button { padding: 2px 8px; height: 26px; display: inline-flex; align-items: center; }
   button svg { width: 15px; height: 15px; flex: none; }
   #open { display: inline-flex; align-items: center; gap: 6px; }
