@@ -7,12 +7,13 @@ a finished surface.
 
 - **Ignore background**, a checkbox, on at first: a springl pixel's color is divided by its coverage and drawn opaque, so the
   background shows only where there are no springls. Off, springls show over the background, as they were trained over black.
-- **Fill gaps**, a slider from 0 (off) to 64 screen pixels, 8 at first: the radius. Once the camera has been still for 150 ms,
+- **Fill gaps**, a slider from 0 (off) to 64 screen pixels, 12 at first: the radius. Once the camera has been still for 150 ms,
   empty gaps up to about twice the radius wide take the colors around them. The scene's outer edges stay where they are.
-- A camera move, a resize or Orbit takes the fill away until the view is still again. Other settings keep it. Save PNG has it.
+- A camera move, a resize or Orbit takes the fill away until the view is still again, unless **Fill while moving**, a checkbox,
+  off at first, is on: then every frame is filled. Other settings keep the fill. Save PNG has it.
 - The capture's cameras aren't filled over, and their colors don't spread.
 - No fill with Wireframe or Outline cells, which are for looking at the springls themselves.
-- Both controls are for springls only. WebGPU and WebGL2 alike; WebGL2 without float targets keeps no coverage, so they're disabled.
+- These controls are for springls only. WebGPU and WebGL2 alike; WebGL2 without float targets keeps no coverage, so they're disabled.
 
 Not covered: a gap that shows a farther surface isn't empty, so it isn't filled. Space narrower than the radius between the
 scene and the screen's edge counts as a gap.

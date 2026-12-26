@@ -35,9 +35,10 @@
   end.
   Springls' colors are then divided by how much they cover the pixel, so the background shows only where there are none.
   That isn't how they were trained, over black, where what covers little is dark: Ignore background turns it off.
-  Once the camera is still, the gaps between springls are filled on the screen, as gutters are in texture maps: colors
-  spread a pixel at a time to the left, right, up and down, as far as the radius, and what is within the radius of
-  what's still empty is emptied again, so gaps close and the scene's outer edges stay where they are.
+  Once the camera is still, or in every frame, the gaps between springls are filled on the screen, as gutters are in
+  texture maps: colors spread a pixel at a time to the left, right, up and down, as far as the radius, and what is
+  within the radius of what's still empty is emptied again, so gaps close and the scene's outer edges stay where they
+  are.
 
   WebGPU when the browser has it: the depths are sorted on the GPU, with a radix sort in compute shaders (4 bits a pass,
   8 passes, each a count, a scan and a stable scatter). Otherwise WebGL2, sorting on the CPU (a radix sort, 11 bits a
@@ -220,7 +221,8 @@
     <div class="row" data-for="soup splats"><label for="opacity">Opacity</label><input id="opacity" type="range" min="0" max="2" step="0.01" value="1"><output id="opacityOut">1.00</output></div>
     <div class="row" data-for="soup splats"><label for="blur">Blur (px²)</label><input id="blur" type="range" min="0" max="2" step="0.05" value="0.3"><output id="blurOut">0.30</output></div>
     <div class="row" data-for="soup"><label for="normalize" title="Divide the springls' color by how much of the pixel they cover, so the background shows only where there are none. Off, they show over the background: over black, as they were trained">Ignore background</label><input id="normalize" type="checkbox" checked></div>
-    <div class="row" data-for="soup"><label for="fill" title="Once the camera is still, fill the gaps between springls up to about twice this many of the screen's pixels wide with the colors around them. The scene's outer edges stay where they are. 0 is off, and so are Wireframe and Outline cells">Fill gaps</label><input id="fill" type="range" min="0" max="64" step="1" value="8"><output id="fillOut">8 px</output></div>
+    <div class="row" data-for="soup"><label for="fill" title="Once the camera is still, fill the gaps between springls up to about twice this many of the screen's pixels wide with the colors around them. The scene's outer edges stay where they are. 0 is off, and so are Wireframe and Outline cells">Fill gaps</label><input id="fill" type="range" min="0" max="64" step="1" value="12"><output id="fillOut">12 px</output></div>
+    <div class="row" data-for="soup"><label for="fillMoving" title="Fill the gaps in every frame, while the camera moves too. Each frame then takes longer to draw, more so at a larger radius. Off, they fill once the camera is still">Fill while moving</label><input id="fillMoving" type="checkbox"></div>
     <div class="row"><label for="background">Background</label><input id="background" type="color" value="#000000"></div>
   </section>
   <section data-for="meshlets" style="display: none">
@@ -3482,7 +3484,7 @@ function depthRange(s, R, T) {
 }
 
 // ---------- Drawing ----------
-const settings = { mode: 0, outline: false, lineWidth: -1, pointSize: 0, pointShape: 0, spin: false, spinSpeed: 20, normalize: true, fill: 8, frustums: true, depthFrustums: false, frustumSize: 0, orbitPath: false, cells: false, harmonics: true, degree: 3, overflow: true, opacity: 1, blur: 0.3, background: [0, 0, 0], scale: 1,
+const settings = { mode: 0, outline: false, lineWidth: -1, pointSize: 0, pointShape: 0, spin: false, spinSpeed: 20, normalize: true, fill: 12, fillMoving: false, frustums: true, depthFrustums: false, frustumSize: 0, orbitPath: false, cells: false, harmonics: true, degree: 3, overflow: true, opacity: 1, blur: 0.3, background: [0, 0, 0], scale: 1,
   meshletOutline: true, uvGrid: false, uvCells: 16, lodAuto: true, lodError: 1, lodLevel: 0, lodSweep: false };
 let renderer = null, scene = null, dirty = true, frames = [];
 
@@ -3511,7 +3513,7 @@ function projection() {
   return { ...pose(), lens: [f, f, 0.5 * W, 0.5 * H] };
 }
 
-// Gaps fill once the view has been the same for this long, in milliseconds.
+// Gaps fill once the view has been the same for this long, in milliseconds, unless they fill in every frame.
 const Settle = 150;
 let lastView = "", movedAt = null; // the last draw's camera and size, and when they last changed (null once they've settled)
 function draw() {
@@ -3527,7 +3529,7 @@ function draw() {
     showDrawn(s);
   }
   // The radius in the canvas's pixels: the slider's is in the page's.
-  const fills = soup && renderer.keepsCoverage && settings.fill > 0 && movedAt === null && !settings.outline && !settings.cells;
+  const fills = soup && renderer.keepsCoverage && settings.fill > 0 && (settings.fillMoving || movedAt === null) && !settings.outline && !settings.cells;
   renderer.draw({
     normalize: soup && settings.normalize,
     fill: fills ? Math.max(1, Math.round(settings.fill * W / (canvas.clientWidth || W))) : 0,
@@ -3879,6 +3881,7 @@ bind("opacity", t => { settings.opacity = Number(t.value); $("opacityOut").textC
 bind("blur", t => { settings.blur = Number(t.value); $("blurOut").textContent = settings.blur.toFixed(2); });
 bind("normalize", t => settings.normalize = t.checked);
 bind("fill", t => { settings.fill = Number(t.value); $("fillOut").textContent = `${settings.fill} px`; });
+bind("fillMoving", t => settings.fillMoving = t.checked);
 bind("background", t => settings.background = [1, 3, 5].map(i => parseInt(t.value.slice(i, i + 2), 16) / 255));
 bind("fov", t => { camera.fov = Number(t.value); showFov(); leaveFixed(); });
 bind("up", t => { camera.up = upOf(t.value); leaveFixed(); if (scene || capture) frame(); });
@@ -4002,7 +4005,7 @@ async function start() {
     capture: snapshot, get cameras() { return capture; }, projection, camera, settings, setMode, redraw: () => { dirty = true; },
   };
   showStats();
-  if (!renderer.keepsCoverage) for (const id of ["normalize", "fill"]) { $(id).disabled = true; $(id).title = "This needs WebGPU, or WebGL2 with float targets"; }
+  if (!renderer.keepsCoverage) for (const id of ["normalize", "fill", "fillMoving"]) { $(id).disabled = true; $(id).title = "This needs WebGPU, or WebGL2 with float targets"; }
   const file = params.get("file");
   listExamples();
   if (file) await openUrl(file);
