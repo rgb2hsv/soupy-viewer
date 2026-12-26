@@ -265,6 +265,7 @@ precision highp isampler2DArray;
 
 <script id="gl-common" type="x-shader/x-glsl">
 const float Pi = 3.141592653589793, Near = 0.01, Cutoff = 4.5;
+const float SmoothReach = 2.6; // an exponent of 0 is a smoothstep instead, down to 0 this many widths out (the trainer's fog_math.hpp)
 
 // Clip-space depth of something at camera depth z, as the meshes' projection has it (1 - near / z), and at the near plane
 // for what's nearer: what draws a whole primitive at one depth (springls, Gaussians) is tested against the overlay with it.
@@ -394,7 +395,8 @@ void main() {
   float total = pixelScale * (face + edges / (2.0 * uJ.x));
   float focalSigma = uSigma * 0.5 * (uLens.x + uLens.y);
   float wide = sqrt(focalSigma * focalSigma / (z * z) + uBlur);
-  float peak = total / (area + perimeter2 * wide * uJ.x + 2.0 * Pi * uJ.y * wide * wide);
+  vec2 k = uExponent == 0.0 ? vec2(0.5 * SmoothReach, 0.15 * SmoothReach * SmoothReach) : uJ.xy;
+  float peak = total / (area + perimeter2 * wide * k.x + 2.0 * Pi * k.y * wide * wide);
   vShape = vec2(peak * tau0, focalSigma);
 
   vec2 low = vec2(1e30), high = vec2(-1e30);
@@ -409,7 +411,7 @@ void main() {
   }
   // Past the cutoff, where (t / w)^n / 2 = 4.5, there's nothing to draw.
   float widest = sqrt(focalSigma * most * focalSigma * most + uBlur);
-  float reach = widest * pow(2.0 * Cutoff, 1.0 / uExponent) + 1.0;
+  float reach = widest * (uExponent == 0.0 ? SmoothReach : pow(2.0 * Cutoff, 1.0 / uExponent)) + 1.0;
   low -= reach;
   high += reach;
   if (high.x < -0.5 || high.y < -0.5 || low.x > uSize.x || low.y > uSize.y) { cull(); return; }
@@ -466,7 +468,7 @@ void main() {
   float l0 = length(vE0), l1 = length(vE1), s0 = dot(o, vE0) / l0, s1 = dot(o, vE1) / l1;
   float toEdge = min(min(s0, l0 - s0), min(s1, l1 - s1)), edgePixel = fwidth(toEdge);
 
-  // polygonSplat, without centered edges: peak inside, peak exp(-(t / w)^n / 2) at distance t outside.
+  // polygonSplat, without centered edges: peak inside, peak exp(-(t / w)^n / 2) at distance t outside, or a smoothstep for n = 0.
   float best = 1e30, bestT = 0.0;
   int edge = 0;
   bool inside = true;
@@ -483,9 +485,15 @@ void main() {
   if (!inside) {
     float inverse = mix(vCorner[edge].z, vCorner[(edge + 1) % 4].z, bestT);
     float w0 = vShape.y * inverse, u2 = best / (w0 * w0 + uBlur);
-    float un = uExponent == 2.0 ? u2 : pow(u2, 0.5 * uExponent);
-    if (0.5 * un > Cutoff) discard;
-    tau *= exp(-0.5 * un);
+    if (uExponent == 0.0) {
+      float x = sqrt(u2) / SmoothReach;
+      if (x >= 1.0) discard;
+      tau *= 1.0 - x * x * (3.0 - 2.0 * x);
+    } else {
+      float un = uExponent == 2.0 ? u2 : pow(u2, 0.5 * uExponent);
+      if (0.5 * un > Cutoff) discard;
+      tau *= exp(-0.5 * un);
+    }
   }
   float alpha = -expm1(-tau);
 
@@ -892,6 +900,7 @@ struct View {
 const Near = 0.01;
 const Pi = 3.141592653589793;
 const Cutoff = 4.5;
+const SmoothReach = 2.6; // an exponent of 0 is a smoothstep instead, down to 0 this many widths out (the trainer's fog_math.hpp)
 const WireColor = vec3f(0.35, 0.85, 1.0);
 
 // How much of a pixel a line covers: the line reaches `reach` (world units) from where d = 0, d is this pixel's world
@@ -1029,7 +1038,8 @@ fn vertexMain(@builtin(vertex_index) vertex: u32, @builtin(instance_index) insta
   let total = pixelScale * (face + edges / (2.0 * V.j.x));
   let focalSigma = sigma * 0.5 * (V.lens.x + V.lens.y);
   let wide = sqrt(focalSigma * focalSigma / (z * z) + V.shape.x);
-  let peak = total / (area + perimeter2 * wide * V.j.x + 2.0 * Pi * V.j.y * wide * wide);
+  let k = select(V.j.xy, vec2f(0.5 * SmoothReach, 0.15 * SmoothReach * SmoothReach), V.size.w == 0.0);
+  let peak = total / (area + perimeter2 * wide * k.x + 2.0 * Pi * k.y * wide * wide);
   o.shape = vec2f(peak * tau0, focalSigma);
 
   var low = vec2f(1e30);
@@ -1046,7 +1056,8 @@ fn vertexMain(@builtin(vertex_index) vertex: u32, @builtin(instance_index) insta
   }
   o.c0 = corner[0]; o.c1 = corner[1]; o.c2 = corner[2]; o.c3 = corner[3];
   let widest = sqrt(focalSigma * most * focalSigma * most + V.shape.x);
-  let reach = widest * pow(2.0 * Cutoff, 1.0 / V.size.w) + 1.0;
+  var reach = widest * SmoothReach + 1.0;
+  if (V.size.w != 0.0) { reach = widest * pow(2.0 * Cutoff, 1.0 / V.size.w) + 1.0; }
   low -= vec2f(reach);
   high += vec2f(reach);
   if (high.x < -0.5 || high.y < -0.5 || low.x > V.size.x || low.y > V.size.y) { return o; }
@@ -1110,10 +1121,16 @@ fn fragmentMain(i: Out) -> @location(0) vec4f {
     let inverse = mix(corners[edge].z, corners[(edge + 1) % 4].z, bestT);
     let w0 = i.shape.y * inverse;
     let u2 = best / (w0 * w0 + V.shape.x);
-    var un = u2;
-    if (V.size.w != 2.0) { un = pow(u2, 0.5 * V.size.w); }
-    if (0.5 * un > Cutoff) { discard; }
-    tau *= exp(-0.5 * un);
+    if (V.size.w == 0.0) {
+      let x = sqrt(u2) / SmoothReach;
+      if (x >= 1.0) { discard; }
+      tau *= 1.0 - x * x * (3.0 - 2.0 * x);
+    } else {
+      var un = u2;
+      if (V.size.w != 2.0) { un = pow(u2, 0.5 * V.size.w); }
+      if (0.5 * un > Cutoff) { discard; }
+      tau *= exp(-0.5 * un);
+    }
   }
   var alpha = -expm1(-tau);
 
@@ -1675,6 +1692,13 @@ function gamma(x) {
   return Math.sqrt(2 * Math.PI) * Math.pow(t, x + 0.5) * Math.exp(-t) * a;
 }
 
+// The trainer's makeFogConst(): the moments of a soup's fog density, by its exponent. 0 is a smoothstep, SmoothReach (2.6) sigmas wide.
+function fogMoments(n) {
+  const r = 2.6;
+  if (n === 0) return [r * Math.PI / 6, r * r / 6, r * r * r * Math.PI / 40];
+  return [1, 2, 3].map(k => Math.pow(2, k / n) * gamma(k / n) / n);
+}
+
 async function loadZsoup(buffer, name) {
   const t0 = performance.now();
   const zip = readZip(buffer);
@@ -1802,7 +1826,7 @@ async function loadZsoup(buffer, name) {
   const sigma = Math.exp(x.logSigma) * scale, exponent = info.exponent;
   return {
     name, bytes: buffer.byteLength, info, polygons, sides, withHarmonics, overflowCells: x.overflowCells,
-    sigma, beyond: info.gridReach * sigma, exponent, j: [1, 2, 3].map(k => Math.pow(2, k / exponent) * gamma(k / exponent) / exponent),
+    sigma, beyond: info.gridReach * sigma, exponent, j: fogMoments(exponent),
     poly, polyRows, sh, shRows, dataWidth, centers: centersWorld, bitmaps, atlasWidth, atlasHeight, over, layers,
     count: polygons, shDegree: info.shDegree, overStep: 1 / 255, decodeMs: performance.now() - t0,
     rows: [["File", name], ["Size", mb(buffer.byteLength)], ["Springls", polygons.toLocaleString()],
@@ -1810,7 +1834,7 @@ async function loadZsoup(buffer, name) {
       ["Atlas pages", `${layers.length} (${[...new Set(layers.map(l => l.cells))].join(", ")} cells)`],
       ["Harmonics", `degree ${info.shDegree}, ${withHarmonics.toLocaleString()} sides`],
       ["Colors past 0–1", `${x.overflowCells.toLocaleString()} cells`],
-      ["Sigma", sigma.toPrecision(3)], ["Exponent", String(exponent)], ["Training step", info.step.toLocaleString()]],
+      ["Sigma", sigma.toPrecision(3)], ["Falloff", exponent === 0 ? "smoothstep" : `exponent ${exponent}`], ["Training step", info.step.toLocaleString()]],
   };
 }
 
@@ -2099,14 +2123,14 @@ function loadSoupPly(buffer, header, t0) {
   const fileUnits = info.scene_units === 0 ? "COLMAP's" : "the scene's";
   return {
     kind: "soup", name, bytes: buffer.byteLength, polygons, sides, withHarmonics, overflowCells, sigma, beyond: gridReach * sigma, exponent,
-    j: [1, 2, 3].map(k => Math.pow(2, k / exponent) * gamma(k / exponent) / exponent),
+    j: fogMoments(exponent),
     poly, polyRows, sh, shRows, dataWidth, centers, atlasHalf, atlasWidth, atlasHeight, over, overStep: 1 / OverSteps,
     layers: Array.from({ length: layers }, (_, page) => ({ cells: 0, page })),
     count: polygons, shDegree: degree, decodeMs: performance.now() - t0,
     rows: [["File", name], ["Size", mb(buffer.byteLength)], ["Format", packed ? "soup PLY, packed (not compressed)" : "soup PLY (not compressed)"], ["Springls", polygons.toLocaleString()],
       ["Sides", `${(polygons * sides).toLocaleString()}${sides === 2 ? " (two-sided)" : ""}`], ["Cells", `${storedCells.toLocaleString()}, up to ${grid} × ${grid} a side`],
       ["Harmonics", degree > 0 ? `degree ${degree}, ${withHarmonics.toLocaleString()} sides` : "none"], ["Colors past 0–1", `${overflowCells.toLocaleString()} cells`],
-      ["Sigma", sigma.toPrecision(3) + (high - low > 1e-4 ? " (mean: they differ)" : "")], ["Exponent", String(exponent)],
+      ["Sigma", sigma.toPrecision(3) + (high - low > 1e-4 ? " (mean: they differ)" : "")], ["Falloff", exponent === 0 ? "smoothstep" : `exponent ${exponent}`],
       ["Units", fileUnits], ["Training step", (info.step | 0).toLocaleString()],
       ...(tables.vertex && tables.vertex.count ? [["Points", `${tables.vertex.count.toLocaleString()} (not drawn)`]] : [])],
   };
