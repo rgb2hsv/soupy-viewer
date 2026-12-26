@@ -38,7 +38,9 @@ async function checks(webgl) {
   const shots = fill => { settings.fill = 0; const off = shot(); settings.fill = fill; return [off, shot()]; };
 
   check("renderer", soupy.renderer === (webgl ? "WebGL2" : "WebGPU"), soupy.renderer);
-  check("the slider starts at 8 and shows for soups", $("fill") && $("fill").value === "8" && $("fill").parentElement.style.display !== "none");
+  check("the slider starts at 12 and shows for soups", $("fill").value === "12" && settings.fill === 12 && $("fillOut").textContent === "12 px" && $("fill").parentElement.style.display !== "none");
+  const every = $("fillMoving");
+  check("filling every frame starts off and shows for soups", every && !every.checked && settings.fillMoving === false && every.parentElement.style.display !== "none");
   const over = [];
   for (const [name, background] of [["black", [0, 0, 0]], ["magenta", [1, 0, 1]]]) {
     settings.background = background;
@@ -97,6 +99,7 @@ async function checks(webgl) {
   const log = [], plain = renderer.draw;
   renderer.draw = v => { log.push(v.fill); plain.call(renderer, v); };
   const last = () => log[log.length - 1];
+  const draws = async n => { const from = log.length; for (let t = 0; t < 5000 && log.length < from + n; t += 20) await wait(20); return log.length >= from + n; }; // a busy machine draws slowly
   settings.fill = 8;
   look(0.1);
   await wait(60);
@@ -130,6 +133,31 @@ async function checks(webgl) {
   settings.spin = false;
   await wait(600);
   check("the fill comes once the orbit stops", last() > 0, last());
+
+  // Filling every frame, set as a click does.
+  if (every) every.click();
+  look();
+  await wait(600);
+  log.length = 0;
+  look(0.1);
+  await wait(60);
+  check("every frame: it fills right after the camera moves", log.length > 0 && log.every(f => f === 8), log);
+  const moved = shot(), color = at(moved, 210, 150);
+  check("every frame: the gap is filled in the picture", Math.max(...color) > 200, color);
+  await wait(400);
+  log.length = 0;
+  await wait(300);
+  check("every frame: a still view isn't redrawn", log.length === 0, log.length);
+  settings.spin = true;
+  check("every frame: it fills while it orbits", await draws(6) && log.every(f => f === 8), [log.length, ...new Set(log)]);
+  settings.outline = true;
+  await draws(2);
+  check("every frame: no fill with outline", last() === 0, last());
+  settings.outline = false;
+  if (every) every.click();
+  await draws(2);
+  check("turned off, it waits for the camera again", last() === 0, last());
+  settings.spin = false;
   return { done: done.length, failures };
 }
 
