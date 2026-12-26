@@ -33,6 +33,11 @@
     camera's center takes its photo's pose and field of view.
   Springls and Gaussians are composited far to near by their centers' depth, in float, clamped to 0 to 1 only at the
   end.
+  Springls' colors are then divided by how much they cover the pixel, so the background shows only where there are none.
+  That isn't how they were trained, over black, where what covers little is dark: Ignore background turns it off.
+  Once the camera is still, the gaps between springls are filled on the screen, as gutters are in texture maps: colors
+  spread a pixel at a time to the left, right, up and down, as far as the radius, and what is within the radius of
+  what's still empty is emptied again, so gaps close and the scene's outer edges stay where they are.
 
   WebGPU when the browser has it: the depths are sorted on the GPU, with a radix sort in compute shaders (4 bits a pass,
   8 passes, each a count, a scan and a stable scatter). Otherwise WebGL2, sorting on the CPU (a radix sort, 11 bits a
@@ -214,6 +219,8 @@
     <div class="row color-only" data-for="soup"><label for="overflow">Colors past 0 to 1</label><input id="overflow" type="checkbox" checked></div>
     <div class="row" data-for="soup splats"><label for="opacity">Opacity</label><input id="opacity" type="range" min="0" max="2" step="0.01" value="1"><output id="opacityOut">1.00</output></div>
     <div class="row" data-for="soup splats"><label for="blur">Blur (px²)</label><input id="blur" type="range" min="0" max="2" step="0.05" value="0.3"><output id="blurOut">0.30</output></div>
+    <div class="row" data-for="soup"><label for="normalize" title="Divide the springls' color by how much of the pixel they cover, so the background shows only where there are none. Off, they show over the background: over black, as they were trained">Ignore background</label><input id="normalize" type="checkbox" checked></div>
+    <div class="row" data-for="soup"><label for="fill" title="Once the camera is still, fill the gaps between springls up to about twice this many of the screen's pixels wide with the colors around them. The scene's outer edges stay where they are. 0 is off, and so are Wireframe and Outline cells">Fill gaps</label><input id="fill" type="range" min="0" max="64" step="1" value="8"><output id="fillOut">8 px</output></div>
     <div class="row"><label for="background">Background</label><input id="background" type="color" value="#000000"></div>
   </section>
   <section data-for="meshlets" style="display: none">
@@ -265,6 +272,7 @@ precision highp isampler2DArray;
 
 <script id="gl-common" type="x-shader/x-glsl">
 const float Pi = 3.141592653589793, Near = 0.01, Cutoff = 4.5;
+const float Covered = 0.02; // a pixel springls cover less of than this counts as empty
 const float SmoothReach = 2.6; // an exponent of 0 is a smoothstep instead, down to 0 this many widths out (the trainer's fog_math.hpp)
 
 // Clip-space depth of something at camera depth z, as the meshes' projection has it (1 - near / z), and at the near plane
@@ -868,7 +876,7 @@ void main() {
     if (r2 > 1.0) discard;
     light = 0.3 + 0.7 * max(dot(vec3(vUv.x, -vUv.y, sqrt(1.0 - r2)), normalize(vec3(0.3, 0.5, 1.0))), 0.0); // as the viewer's
   }
-  outColor = vec4(vColor * light, 1.0);
+  outColor = vec4(vColor * light, 2.0); // where it shows, alpha stays above 1: the gaps' fill leaves it alone
 }
 </script>
 
@@ -877,8 +885,47 @@ void main() { vec2 p = vec2(float((gl_VertexID << 1) & 2), float(gl_VertexID & 2
 </script>
 <script id="gl-resolve-fragment" type="x-shader/x-fragment">
 uniform sampler2D uImage;
+uniform vec3 uBackground;
+uniform bool uNormalize;
+#ifdef FILL
+uniform sampler2D uFill;
+#endif
 out vec4 outColor;
-void main() { outColor = vec4(clamp(texelFetch(uImage, ivec2(gl_FragCoord.xy), 0).rgb, 0.0, 1.0), 1.0); }
+void main() {
+  // Alpha is how much of the pixel is covered, and above 1 where the capture's cameras show.
+  vec4 c = texelFetch(uImage, ivec2(gl_FragCoord.xy), 0);
+  vec3 color = c.rgb + max(1.0 - c.a, 0.0) * uBackground;
+  if (uNormalize && c.a >= Covered && c.a < 1.0) color = c.rgb / c.a;
+#ifdef FILL
+  vec4 fill = texelFetch(uFill, ivec2(gl_FragCoord.xy), 0);
+  if (c.a < Covered && fill.a > 0.0) color = fill.rgb;
+#endif
+  outColor = vec4(clamp(color, 0.0, 1.0), 1.0);
+}
+</script>
+<script id="gl-fill-fragment" type="x-shader/x-fragment">
+// The gaps' fill: SEED it with the pixels springls cover, GROW it by a pixel, SHRINK it by a pixel. Alpha is 1 where it's filled.
+uniform sampler2D uImage;
+out vec4 outColor;
+#ifdef SEED
+void main() {
+  // The springls' own color. Alpha is above 1 where the capture's cameras show.
+  vec4 c = texelFetch(uImage, ivec2(gl_FragCoord.xy), 0);
+  outColor = c.a >= Covered && c.a <= 1.01 ? vec4(clamp(c.rgb / c.a, 0.0, 1.0), 1.0) : vec4(0.0);
+}
+#else
+// Past the image's edge is the pixel itself, which neither fills nor empties it.
+vec4 at(int x, int y) { return texelFetch(uImage, clamp(ivec2(gl_FragCoord.xy) + ivec2(x, y), ivec2(0), textureSize(uImage, 0) - 1), 0); }
+void main() {
+  vec4 c = at(0, 0), left = at(-1, 0), right = at(1, 0), down = at(0, -1), up = at(0, 1);
+#ifdef GROW
+  vec4 sum = left + right + down + up; // empty pixels are 0
+  outColor = c.a > 0.0 || sum.a == 0.0 ? c : sum / sum.a;
+#else
+  outColor = min(min(left.a, right.a), min(down.a, up.a)) > 0.0 ? c : vec4(0.0);
+#endif
+}
+#endif
 </script>
 
 <!-- ======================== WebGPU: shaders (each is put after gpu-common) ======================== -->
@@ -895,11 +942,13 @@ struct View {
   counts: vec4u,                             // springls or Gaussians, workgroups across, harmonics texels a Gaussian
   line: vec4f,                               // the wireframe's width in world units, a point's radius, its shape (0 disc, 1 cone, 2 sphere), the overlay's lines' width in pixels
   meshlet: vec4f,                            // the meshlets' outlines' width, the UV grid's cells a unit (each 0: off)
+  background: vec4f,                         // and whether springls' colors are divided by how much they cover
 }
 
 const Near = 0.01;
 const Pi = 3.141592653589793;
 const Cutoff = 4.5;
+const Covered = 0.02; // a pixel springls cover less of than this counts as empty (gpu-fill has it too)
 const SmoothReach = 2.6; // an exponent of 0 is a smoothstep instead, down to 0 this many widths out (the trainer's fog_math.hpp)
 const WireColor = vec3f(0.35, 0.85, 1.0);
 
@@ -1523,12 +1572,16 @@ fn fragmentMain(i: Out) -> @location(0) vec4f {
     if (r2 > 1.0) { discard; }
     light = 0.3 + 0.7 * max(dot(vec3f(i.uv.x, -i.uv.y, sqrt(1.0 - r2)), normalize(vec3f(0.3, 0.5, 1.0))), 0.0); // as the viewer's
   }
-  return vec4f(i.color * light, 1.0);
+  return vec4f(i.color * light, 2.0); // where it shows, alpha stays above 1: the gaps' fill leaves it alone
 }
 </script>
 
 <script id="gpu-resolve" type="text/wgsl">
-@group(0) @binding(0) var image: texture_2d<f32>;
+@group(0) @binding(0) var<uniform> V: View;
+@group(0) @binding(1) var image: texture_2d<f32>;
+#ifdef FILL
+@group(0) @binding(2) var fill: texture_2d<f32>;
+#endif
 @vertex
 fn vertexMain(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f {
   let p = vec2f(f32((i << 1u) & 2u), f32(i & 2u));
@@ -1536,7 +1589,49 @@ fn vertexMain(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f {
 }
 @fragment
 fn fragmentMain(@builtin(position) position: vec4f) -> @location(0) vec4f {
-  return vec4f(clamp(textureLoad(image, vec2i(position.xy), 0).rgb, vec3f(0.0), vec3f(1.0)), 1.0);
+  // Alpha is how much of the pixel is covered, and above 1 where the capture's cameras show.
+  let c = textureLoad(image, vec2i(position.xy), 0);
+  var color = c.rgb + max(1.0 - c.a, 0.0) * V.background.rgb;
+  if (V.background.w > 0.0 && c.a >= Covered && c.a < 1.0) { color = c.rgb / c.a; }
+#ifdef FILL
+  let filled = textureLoad(fill, vec2i(position.xy), 0);
+  if (c.a < Covered && filled.a > 0.0) { color = filled.rgb; }
+#endif
+  return vec4f(clamp(color, vec3f(0.0), vec3f(1.0)), 1.0);
+}
+</script>
+
+<script id="gpu-fill" type="text/wgsl">
+// The gaps' fill, as in WebGL2: SEED it with the pixels springls cover, GROW it by a pixel, SHRINK it by a pixel. Alpha is 1 where it's filled.
+@group(0) @binding(0) var image: texture_2d<f32>;
+@group(0) @binding(1) var next: texture_storage_2d<rgba16float, write>;
+const Covered = 0.02;
+@compute @workgroup_size(8, 8)
+fn main(@builtin(global_invocation_id) id: vec3u) {
+  let size = vec2i(textureDimensions(image));
+  let p = vec2i(id.xy);
+  if (any(p >= size)) { return; }
+  let c = textureLoad(image, p, 0);
+  var o = vec4f(0.0);
+#ifdef SEED
+  // The springls' own color. Alpha is above 1 where the capture's cameras show.
+  if (c.a >= Covered && c.a <= 1.01) { o = vec4f(clamp(c.rgb / c.a, vec3f(0.0), vec3f(1.0)), 1.0); }
+#endif
+#ifndef SEED
+  // Past the image's edge is the pixel itself, which neither fills nor empties it.
+  let left = textureLoad(image, vec2i(max(p.x - 1, 0), p.y), 0);
+  let right = textureLoad(image, vec2i(min(p.x + 1, size.x - 1), p.y), 0);
+  let up = textureLoad(image, vec2i(p.x, max(p.y - 1, 0)), 0);
+  let down = textureLoad(image, vec2i(p.x, min(p.y + 1, size.y - 1)), 0);
+#endif
+#ifdef GROW
+  let sum = left + right + up + down; // empty pixels are 0
+  if (c.a > 0.0 || sum.a == 0.0) { o = c; } else { o = sum / sum.a; }
+#endif
+#ifdef SHRINK
+  if (min(min(left.a, right.a), min(up.a, down.a)) > 0.0) { o = c; }
+#endif
+  textureStore(next, p, o);
 }
 </script>
 
@@ -2372,20 +2467,20 @@ async function createGpuRenderer() {
     primitive: { topology: "triangle-strip" },
     depthStencil: { format: depthFormat, depthWriteEnabled: true, depthCompare: "less" },
   });
-  const resolveModule = module($("gpu-resolve").textContent);
-  const resolvePipeline = device.createRenderPipeline({
-    layout: "auto",
-    vertex: { module: resolveModule, entryPoint: "vertexMain" },
-    fragment: { module: resolveModule, entryPoint: "fragmentMain", targets: [{ format }] },
-  });
+  const resolver = defines => {
+    const m = module($("gpu-resolve").textContent, defines);
+    return device.createRenderPipeline({ layout: "auto", vertex: { module: m, entryPoint: "vertexMain" }, fragment: { module: m, entryPoint: "fragmentMain", targets: [{ format }] } });
+  };
+  const resolvePipeline = resolver([]), filledPipeline = resolver(["FILL"]);
   const compute = (code, defines) => device.createComputePipeline({ layout: "auto", compute: { module: module(code, defines), entryPoint: "main" } });
   const radix = $("gpu-radix").textContent;
   const keysPipeline = compute($("gpu-keys").textContent, []);
   const countPipeline = compute(radix, ["COUNT"]), scanPipeline = compute(radix, ["SCAN"]), scatterPipeline = compute(radix, ["SCATTER"]);
+  const [seedPipeline, growPipeline, shrinkPipeline] = ["SEED", "GROW", "SHRINK"].map(d => compute($("gpu-fill").textContent, [d]));
   const failure = await device.popErrorScope();
   if (failure) throw new Error(failure.message);
 
-  const viewBuffer = device.createBuffer({ size: 224, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+  const viewBuffer = device.createBuffer({ size: 240, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
   const querySet = timing ? device.createQuerySet({ type: "timestamp", count: 4 }) : null;
   const queryBuffer = timing ? device.createBuffer({ size: 32, usage: GPUBufferUsage.QUERY_RESOLVE | GPUBufferUsage.COPY_SRC }) : null;
   const readBuffer = timing ? device.createBuffer({ size: 32, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST }) : null;
@@ -2401,6 +2496,14 @@ async function createGpuRenderer() {
   const entries = list => list.map((resource, binding) => ({ binding, resource: resource instanceof GPUTextureView ? resource : { buffer: resource } }));
   const group = (pipeline, list) => device.createBindGroup({ layout: pipeline.getBindGroupLayout(0), entries: entries(list) });
   const overlayGroup = group(overlayPipeline, [viewBuffer]);
+  // The gaps' fill for a target: two textures to go back and forth between, made the first time it's needed.
+  const makeFill = t => {
+    const textures = [0, 1].map(() => device.createTexture({ size: [t.width, t.height], format: "rgba16float", usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.STORAGE_BINDING }));
+    const [a, b] = textures.map(x => x.createView());
+    // Growing and shrinking take as many steps each, so the fill ends in the texture it began in.
+    return { textures, seed: group(seedPipeline, [t.view, a]), grow: [group(growPipeline, [a, b]), group(growPipeline, [b, a])],
+      shrink: [group(shrinkPipeline, [a, b]), group(shrinkPipeline, [b, a])], resolve: group(filledPipeline, [viewBuffer, t.view, a]) };
+  };
   let overlay = null;
 
   // A radix sort of n centers' depths: its passes, and where the order ends up (values[0], after 8 passes).
@@ -2431,6 +2534,7 @@ async function createGpuRenderer() {
     name: "WebGPU",
     sorting: "GPU radix sort",
     blending: float32 ? "32-bit float" : "16-bit float",
+    keepsCoverage: true, // so it can ignore the background and fill gaps
     stats,
     // The scene to draw, in place of the one before it; null for none.
     upload(s) {
@@ -2500,13 +2604,13 @@ async function createGpuRenderer() {
     draw(v) {
       if (lost) return;
       if (!target || target.width !== v.W || target.height !== v.H) {
-        if (target) { target.texture.destroy(); target.depth.destroy(); }
+        if (target) { target.texture.destroy(); target.depth.destroy(); if (target.fill) target.fill.textures.forEach(t => t.destroy()); }
         const texture = device.createTexture({ size: [v.W, v.H], format: targetFormat, usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING });
         const depth = device.createTexture({ size: [v.W, v.H], format: depthFormat, usage: GPUTextureUsage.RENDER_ATTACHMENT });
         target = { width: v.W, height: v.H, texture, depth, view: texture.createView(), depthView: depth.createView(),
-          group: device.createBindGroup({ layout: resolvePipeline.getBindGroupLayout(0), entries: [{ binding: 0, resource: texture.createView() }] }) };
+          group: group(resolvePipeline, [viewBuffer, texture.createView()]) };
       }
-      const f = new Float32Array(56), u = new Uint32Array(f.buffer);
+      const f = new Float32Array(60), u = new Uint32Array(f.buffer);
       f.set([v.R[0], v.R[1], v.R[2], 0, v.R[3], v.R[4], v.R[5], 0, v.R[6], v.R[7], v.R[8], 0, ...v.T, 0, ...v.eye, 0, ...v.lens,
         v.W, v.H, v.sigma, v.exponent, v.blur, v.opacity, v.beyond, v.bases, ...v.j, v.mode,
         v.overflow ? 1 : 0, v.cells ? 1 : 0, v.outline ? 1 : 0, v.hasColors ? 1 : 0, v.depthRange[0], v.depthRange[1], v.near, v.overStep]);
@@ -2517,6 +2621,7 @@ async function createGpuRenderer() {
       f[51] = v.linePixels;
       f[52] = v.meshletWidth;
       f[53] = v.uvCells;
+      f.set([...v.background, v.normalize ? 1 : 0], 56);
       device.queue.writeBuffer(viewBuffer, 0, f);
       if (v.cut && scene.version !== v.cut.version) {
         device.queue.writeBuffer(scene.indexBuffer, 0, v.cut.indices, 0, v.cut.corners);
@@ -2542,9 +2647,8 @@ async function createGpuRenderer() {
         }
         p.end();
       }
-      const [r, g, b] = v.background;
       const pass = encoder.beginRenderPass({
-        colorAttachments: [{ view: target.view, clearValue: { r, g, b, a: 1 }, loadOp: "clear", storeOp: "store" }],
+        colorAttachments: [{ view: target.view, clearValue: { r: 0, g: 0, b: 0, a: 0 }, loadOp: "clear", storeOp: "store" }], // the background comes at the end
         depthStencilAttachment: { view: target.depthView, depthClearValue: 1, depthLoadOp: "clear", depthStoreOp: "discard" },
         ...(timing ? { timestampWrites: { querySet, beginningOfPassWriteIndex: 2, endOfPassWriteIndex: 3 } } : {}),
       });
@@ -2578,9 +2682,16 @@ async function createGpuRenderer() {
         }
       }
       pass.end();
+      if (v.fill) {
+        const fill = target.fill || (target.fill = makeFill(target)), p = encoder.beginComputePass();
+        const step = (pipeline, g) => { p.setPipeline(pipeline); p.setBindGroup(0, g); p.dispatchWorkgroups(Math.ceil(v.W / 8), Math.ceil(v.H / 8)); };
+        step(seedPipeline, fill.seed);
+        for (let k = 0; k < 2 * v.fill; k++) { if (k < v.fill) step(growPipeline, fill.grow[k % 2]); else step(shrinkPipeline, fill.shrink[k % 2]); }
+        p.end();
+      }
       const resolve = encoder.beginRenderPass({ colorAttachments: [{ view: context.getCurrentTexture().createView(), loadOp: "clear", storeOp: "store", clearValue: { r: 0, g: 0, b: 0, a: 1 } }] });
-      resolve.setPipeline(resolvePipeline);
-      resolve.setBindGroup(0, target.group);
+      resolve.setPipeline(v.fill ? filledPipeline : resolvePipeline);
+      resolve.setBindGroup(0, v.fill ? target.fill.resolve : target.group);
       resolve.draw(3);
       resolve.end();
       const readNow = timing && !reading && scene;
@@ -2640,7 +2751,8 @@ function createGlRenderer() {
     points: link("gl-points-vertex", "gl-points-fragment", ["aPosition", "aColor", "aNormal"]),
   };
   const overlayProgram = link("gl-overlay-vertex", "gl-overlay-fragment", ["aFrom", "aTo", "aColor"]);
-  const resolve = link("gl-resolve-vertex", "gl-resolve-fragment");
+  const resolve = link("gl-resolve-vertex", "gl-resolve-fragment"), resolveFilled = link("gl-resolve-vertex", "gl-resolve-fragment", [], ["FILL"]);
+  const [seed, grow, shrink] = ["SEED", "GROW", "SHRINK"].map(d => link("gl-resolve-vertex", "gl-fill-fragment", [], [d]));
   // The capture's cameras: a line or a ball each instance.
   const overlay = { vao: gl.createVertexArray(), buffer: gl.createBuffer(), count: 0 };
   gl.bindVertexArray(overlay.vao);
@@ -2726,12 +2838,33 @@ function createGlRenderer() {
     set("uLinePixels", "uniform1f", v.linePixels);
     set("uDataWidth", "uniform1i", scene && scene.dataWidth || 1);
     set("uShTexels", "uniform1i", v.shTexels);
+    set("uBackground", "uniform3fv", v.background);
+    set("uNormalize", "uniform1i", v.normalize ? 1 : 0);
   };
+  // A whole-screen pass of a program over textures, by the names of their uniforms.
+  const screenPass = (program, v, textures) => {
+    gl.useProgram(program.program);
+    setUniforms(program, v);
+    Object.entries(textures).forEach(([name, t], i) => {
+      gl.activeTexture(gl.TEXTURE0 + i);
+      gl.bindTexture(gl.TEXTURE_2D, t);
+      gl.uniform1i(program.uniform[name], i);
+    });
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
+  };
+  // The gaps' fill for the target: two textures to go back and forth between, made the first time it's needed.
+  const makeFill = (width, height) => [0, 1].map(() => {
+    const t = texture(null, width, height, gl.RGBA16F, gl.RGBA, gl.HALF_FLOAT), framebuffer = gl.createFramebuffer();
+    gl.bindFramebuffer(gl.FRAMEBUFFER, framebuffer);
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, t, 0);
+    return { texture: t, framebuffer };
+  });
 
   return {
     name: "WebGL2",
     sorting: "CPU radix sort",
     blending: floatTarget ? "16-bit float" : "8 bits (no float targets)",
+    keepsCoverage: floatTarget, // so it can ignore the background and fill gaps
     stats,
     // The scene to draw, in place of the one before it; null for none.
     upload(s) {
@@ -2808,7 +2941,7 @@ function createGlRenderer() {
     draw(v) {
       const [r, g, b] = v.background;
       if (floatTarget && (!target || target.width !== v.W || target.height !== v.H)) {
-        if (target) { gl.deleteTexture(target.texture); gl.deleteRenderbuffer(target.depth); gl.deleteFramebuffer(target.framebuffer); }
+        if (target) { gl.deleteTexture(target.texture); gl.deleteRenderbuffer(target.depth); gl.deleteFramebuffer(target.framebuffer); (target.fill || []).forEach(f => { gl.deleteTexture(f.texture); gl.deleteFramebuffer(f.framebuffer); }); }
         const t = texture(null, v.W, v.H, gl.RGBA16F, gl.RGBA, gl.HALF_FLOAT);
         const depth = gl.createRenderbuffer();
         gl.bindRenderbuffer(gl.RENDERBUFFER, depth);
@@ -2821,7 +2954,7 @@ function createGlRenderer() {
       }
       gl.bindFramebuffer(gl.FRAMEBUFFER, floatTarget ? target.framebuffer : null);
       gl.viewport(0, 0, v.W, v.H);
-      gl.clearColor(r, g, b, 1);
+      if (floatTarget) gl.clearColor(0, 0, 0, 0); else gl.clearColor(r, g, b, 1); // on a float target the background comes at the end
       gl.clearDepth(1);
       gl.depthMask(true);
       gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
@@ -2883,13 +3016,18 @@ function createGlRenderer() {
       }
       if (floatTarget) {
         // Clamped to 0 to 1 only now, as the trainer's image is.
-        gl.bindFramebuffer(gl.FRAMEBUFFER, null);
-        gl.useProgram(resolve.program);
         gl.bindVertexArray(empty);
-        gl.activeTexture(gl.TEXTURE0);
-        gl.bindTexture(gl.TEXTURE_2D, target.texture);
-        gl.uniform1i(resolve.uniform.uImage, 0);
-        gl.drawArrays(gl.TRIANGLES, 0, 3);
+        if (v.fill) {
+          const fill = target.fill || (target.fill = makeFill(v.W, v.H));
+          gl.bindFramebuffer(gl.FRAMEBUFFER, fill[0].framebuffer);
+          screenPass(seed, v, { uImage: target.texture });
+          for (let k = 0; k < 2 * v.fill; k++) {
+            gl.bindFramebuffer(gl.FRAMEBUFFER, fill[1 - k % 2].framebuffer);
+            screenPass(k < v.fill ? grow : shrink, v, { uImage: fill[k % 2].texture });
+          }
+        }
+        gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+        screenPass(v.fill ? resolveFilled : resolve, v, v.fill ? { uImage: target.texture, uFill: target.fill[0].texture } : { uImage: target.texture });
         gl.bindVertexArray(null);
       }
     },
@@ -3344,7 +3482,7 @@ function depthRange(s, R, T) {
 }
 
 // ---------- Drawing ----------
-const settings = { mode: 0, outline: false, lineWidth: -1, pointSize: 0, pointShape: 0, spin: false, spinSpeed: 20, frustums: true, depthFrustums: false, frustumSize: 0, orbitPath: false, cells: false, harmonics: true, degree: 3, overflow: true, opacity: 1, blur: 0.3, background: [0, 0, 0], scale: 1,
+const settings = { mode: 0, outline: false, lineWidth: -1, pointSize: 0, pointShape: 0, spin: false, spinSpeed: 20, normalize: true, fill: 8, frustums: true, depthFrustums: false, frustumSize: 0, orbitPath: false, cells: false, harmonics: true, degree: 3, overflow: true, opacity: 1, blur: 0.3, background: [0, 0, 0], scale: 1,
   meshletOutline: true, uvGrid: false, uvCells: 16, lodAuto: true, lodError: 1, lodLevel: 0, lodSweep: false };
 let renderer = null, scene = null, dirty = true, frames = [];
 
@@ -3373,17 +3511,26 @@ function projection() {
   return { ...pose(), lens: [f, f, 0.5 * W, 0.5 * H] };
 }
 
+// Gaps fill once the view has been the same for this long, in milliseconds.
+const Settle = 150;
+let lastView = "", movedAt = null; // the last draw's camera and size, and when they last changed (null once they've settled)
 function draw() {
   if (!renderer) return;
   resize();
   const W = canvas.width, H = canvas.height;
-  const { R, T, eye, lens } = projection(), s = scene, soup = s && s.kind === "soup", meshlets = s && s.kind === "meshlets";
+  const { R, T, eye, lens } = projection(), viewNow = [...R, ...T, ...lens, W, H].join();
+  if (viewNow !== lastView) { lastView = viewNow; movedAt = performance.now(); }
+  const s = scene, soup = s && s.kind === "soup", meshlets = s && s.kind === "meshlets";
   if (meshlets) {
     if (!lodCamera.frozen) Object.assign(lodCamera, { eye: [...eye], scale: lens[1] });
     chooseMeshlets(s, settings.lodAuto ? { eye: lodCamera.eye, scale: lodCamera.scale, near: s.bounds.size * 2.5e-4, threshold: settings.lodError } : { level: settings.lodLevel });
     showDrawn(s);
   }
+  // The radius in the canvas's pixels: the slider's is in the page's.
+  const fills = soup && renderer.keepsCoverage && settings.fill > 0 && movedAt === null && !settings.outline && !settings.cells;
   renderer.draw({
+    normalize: soup && settings.normalize,
+    fill: fills ? Math.max(1, Math.round(settings.fill * W / (canvas.clientWidth || W))) : 0,
     cut: meshlets ? s.cut : null, meshletWidth: meshlets && settings.meshletOutline ? OutlineRatio * lineWidthOf(s) : 0,
     uvCells: meshlets && s.hasUvs && settings.uvGrid ? settings.uvCells : 0,
     R, T, eye, lens, W, H, background: settings.background, mode: settings.mode, outline: settings.outline && !(meshlets && s.hasUvs && settings.uvGrid),
@@ -3420,6 +3567,7 @@ function loop(now) {
   }
   move(dt);
   sweep(dt);
+  if (movedAt !== null && now - movedAt >= Settle) { movedAt = null; dirty = true; }
   if (dirty) {
     dirty = false;
     try { draw(); } catch (e) { console.error(e); $("error").textContent = e.message; }
@@ -3729,6 +3877,8 @@ bind("degree", t => settings.degree = Number(t.value));
 bind("overflow", t => settings.overflow = t.checked);
 bind("opacity", t => { settings.opacity = Number(t.value); $("opacityOut").textContent = settings.opacity.toFixed(2); });
 bind("blur", t => { settings.blur = Number(t.value); $("blurOut").textContent = settings.blur.toFixed(2); });
+bind("normalize", t => settings.normalize = t.checked);
+bind("fill", t => { settings.fill = Number(t.value); $("fillOut").textContent = `${settings.fill} px`; });
 bind("background", t => settings.background = [1, 3, 5].map(i => parseInt(t.value.slice(i, i + 2), 16) / 255));
 bind("fov", t => { camera.fov = Number(t.value); showFov(); leaveFixed(); });
 bind("up", t => { camera.up = upOf(t.value); leaveFixed(); if (scene || capture) frame(); });
@@ -3852,6 +4002,7 @@ async function start() {
     capture: snapshot, get cameras() { return capture; }, projection, camera, settings, setMode, redraw: () => { dirty = true; },
   };
   showStats();
+  if (!renderer.keepsCoverage) for (const id of ["normalize", "fill"]) { $(id).disabled = true; $(id).title = "This needs WebGPU, or WebGL2 with float targets"; }
   const file = params.get("file");
   listExamples();
   if (file) await openUrl(file);

@@ -14,6 +14,15 @@ freezes the choice to look at it from elsewhere.
 
 antsy-library has this repo as a submodule, `external/soupy-viewer`.
 
+## Springls
+
+- Ignore background, on at first, divides the springls' colors by how much of each pixel they cover, so the background shows
+  only where there are none. Soups are trained over black, where what covers little is dark: turn it off to see them that way.
+- Fill gaps closes the empty gaps between springls, up to about twice its radius wide, once the camera is still. The colors
+  around a gap spread into it a pixel at a time, as gutters are filled in texture maps. 0 turns it off.
+
+`node tests/fill-gaps.mjs` checks both in Chrome, with WebGL2 and WebGPU (Node 22 or later).
+
 ## Capture cameras
 
 Open a `cameras.json` with a scene, before or after it, drop both at once, or pass `&cameras=<url>`. It's 3DGS's layout, as
