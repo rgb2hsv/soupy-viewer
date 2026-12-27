@@ -17,6 +17,7 @@
     way with nothing quantized: the colors in a half-float atlas.
   - Gaussian splats in a 3DGS .ply (x, y, z, f_dc_*, f_rest_*, opacity, scale_*, rot_*), drawn as 3DGS and OpenSplat draw
     them: each Gaussian's covariance projected to the screen, with 0.3 px² of blur, alpha at most 0.999.
+    Also as Niantic's compressed .spz, in its gzip versions, 1 to 3 (gsoup.CompressSplats writes version 3).
   - Meshes in a .ply (faces of any size, with colors on vertices or faces, and normals if it has them), opaque.
   - Point clouds in a .ply (vertices with no faces and none of a Gaussian's fields, such as COLMAP's fused.ply, with
     colors and normals if it has them): each point a round disc facing the camera, or a right cone whose tip is the
@@ -185,7 +186,7 @@
 </div>
 <div id="view">
   <canvas id="canvas"></canvas>
-  <div id="drop">Drop a .zsoup, a .mlod, a soup, splat, mesh or point cloud .ply, or a cameras.json, anywhere in the window, or open one from the panel</div>
+  <div id="drop">Drop a .zsoup, a .mlod, a soup, splat, mesh or point cloud .ply, a splat .spz, or a cameras.json, anywhere in the window, or open one from the panel</div>
   <div id="progress" role="progressbar" aria-label="Loading" hidden>
     <div class="what"><span id="progressName"></span><span id="progressText"></span></div>
     <div class="track"><div id="progressFill"></div></div>
@@ -197,8 +198,8 @@
   <section>
     <h2>File</h2>
     <div class="buttons" style="justify-content: center">
-      <button id="open" title="Open a .zsoup, .ply or .mlod, or a capture's cameras.json"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M1.5 3.5h4l1.5 1.5h7.5v8h-13z" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"/><path d="M1.5 7h13" stroke="currentColor" stroke-width="1.3"/></svg>Open .zsoup, .ply, .mlod or .json…</button>
-      <input id="file" type="file" accept=".zsoup,.ply,.mlod,.json" multiple hidden>
+      <button id="open" title="Open a .zsoup, .ply, .spz or .mlod, or a capture's cameras.json"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M1.5 3.5h4l1.5 1.5h7.5v8h-13z" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"/><path d="M1.5 7h13" stroke="currentColor" stroke-width="1.3"/></svg>Open .zsoup, .ply, .spz, .mlod or .json…</button>
+      <input id="file" type="file" accept=".zsoup,.ply,.spz,.mlod,.json" multiple hidden>
     </div>
     <div id="examples" hidden>
       <h2><label for="example">Or example</label></h2>
@@ -256,7 +257,7 @@
     <h2>Stats</h2>
     <dl id="stats"></dl>
   </section>
-  <section id="help" style="color: var(--dim); font-size: 12px" title="URL: ?file=<url> (.zsoup, .ply or .mlod), &cameras=<url> (a capture's cameras.json), &camera=qw,qx,qy,qz,tx,ty,tz,fx,fy,cx,cy,width,height (a COLMAP camera, world to camera), &renderer=webgl">
+  <section id="help" style="color: var(--dim); font-size: 12px" title="URL: ?file=<url> (.zsoup, .ply, .spz or .mlod), &cameras=<url> (a capture's cameras.json), &camera=qw,qx,qy,qz,tx,ty,tz,fx,fy,cx,cy,width,height (a COLMAP camera, world to camera), &renderer=webgl">
     Drag: orbit, shift-drag: pan, scroll: zoom<br>
     <kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> move, <kbd>Q</kbd> <kbd>E</kbd> down, up, <kbd>Shift</kbd> faster
   </section>
@@ -2277,8 +2278,17 @@ function loadSplats(buffer, header, t0) {
   const per = Math.floor(restCount / 3);
   let degree = 3;
   while (degree > 0 && (degree + 1) ** 2 - 1 > per) degree--;
-  const bases = (degree + 1) ** 2, coefficients = (bases - 1) * 3, shTexels = Math.max(1, Math.ceil(coefficients / 8));
   const rest = Array.from({ length: per * 3 }, (_, k) => v.col(`f_rest_${k}`));
+  const harmonics = `degree ${degree}${restCount && restCount !== ((degree + 1) ** 2 - 1) * 3 ? ` (of ${restCount} rest values)` : ""}`;
+  return packSplats(header.name, buffer.byteLength, n, degree, {
+    center: [x, y, z], alpha: i => 1 / (1 + Math.exp(-op(i))), dc, scale, rot, rest: (i, b, c) => rest[c * per + b - 1](i),
+  }, [["Harmonics", harmonics]], t0);
+}
+
+// n Gaussians as the renderers take them, from functions of a Gaussian's index: center[3], alpha, dc[3], scale[3] (logs),
+// rot[4] (w x y z, of any length) and rest(i, basis from 1, channel).
+function packSplats(name, size, n, degree, { center: [x, y, z], alpha: alphaOf, dc, scale, rot, rest }, about, t0) {
+  const bases = (degree + 1) ** 2, coefficients = (bases - 1) * 3, shTexels = Math.max(1, Math.ceil(coefficients / 8));
   const dataWidth = 4096, splatRows = Math.max(1, Math.ceil(n * 4 / dataWidth)), shRows = Math.max(1, Math.ceil(n * shTexels / dataWidth));
   const splat = new Float32Array(dataWidth * splatRows * 4), sh = new Uint32Array(dataWidth * shRows * 4);
   const halves = new Uint16Array(sh.buffer), centers = new Float32Array(n * 3), C0 = 0.28209479177387814;
@@ -2286,7 +2296,7 @@ function loadSplats(buffer, header, t0) {
   for (let i = 0; i < n; i++) {
     const px = x(i), py = y(i), pz = z(i), o = i * 16;
     centers[i * 3] = px; centers[i * 3 + 1] = py; centers[i * 3 + 2] = pz;
-    const alpha = 1 / (1 + Math.exp(-op(i)));
+    const alpha = alphaOf(i);
     opacitySum += alpha;
     let qw = rot[0](i), qx = rot[1](i), qy = rot[2](i), qz = rot[3](i);
     const ql = Math.hypot(qw, qx, qy, qz) || 1;
@@ -2300,13 +2310,71 @@ function loadSplats(buffer, header, t0) {
     splat.set([px, py, pz, alpha, cov(0, 0), cov(0, 1), cov(0, 2), cov(1, 1), cov(1, 2), cov(2, 2), R[thin], R[3 + thin],
       0.5 + C0 * dc[0](i), 0.5 + C0 * dc[1](i), 0.5 + C0 * dc[2](i), R[6 + thin]], o);
     const h = i * shTexels * 8;
-    for (let b = 1; b < bases; b++) for (let c = 0; c < 3; c++) halves[h + (b - 1) * 3 + c] = toHalf(rest[c * per + b - 1](i));
+    for (let b = 1; b < bases; b++) for (let c = 0; c < 3; c++) halves[h + (b - 1) * 3 + c] = toHalf(rest(i, b, c));
   }
-  const rows = [["File", header.name], ["Size", mb(buffer.byteLength)], ["Gaussians", n.toLocaleString()],
-    ["Harmonics", `degree ${degree}${restCount && restCount !== coefficients ? ` (of ${restCount} rest values)` : ""}`],
-    ["Mean opacity", (opacitySum / n).toFixed(3)]];
-  return { kind: "splats", name: header.name, count: n, centers, splat, splatRows, sh, shRows, shTexels, dataWidth, shDegree: degree, rows,
+  const rows = [["File", name], ["Size", mb(size)], ["Gaussians", n.toLocaleString()], ...about, ["Mean opacity", (opacitySum / n).toFixed(3)]];
+  return { kind: "splats", name, count: n, centers, splat, splatRows, sh, shRows, shTexels, dataWidth, shDegree: degree, rows,
     decodeMs: performance.now() - t0 };
+}
+
+// ---------- SPZ: compressed Gaussian splats ----------
+const SpzMagic = 0x5053474e; // "NGSP"
+
+function halfToFloat(h) {
+  const e = (h >> 10) & 31, m = h & 1023, s = h >> 15 ? -1 : 1;
+  return e === 0 ? s * m * 2 ** -24 : e === 31 ? (m ? NaN : s * Infinity) : s * (1 + m / 1024) * 2 ** (e - 15);
+}
+
+// Niantic's SPZ (github.com/nianticlabs/spz), versions 1 to 3: a gzip of a 16-byte header, then each kind of value for all the
+// splats in turn (antsy-library's src/splat/SplatSpz.cpp writes version 3 and has the layout). Version 4 is zstd, which browsers
+// can't be counted on to read. Its axes are x right, y up, z back: a PLY's turned half around x, so y and z change sign, and with
+// them the harmonics odd in y and z together.
+async function loadSpz(buffer, name) {
+  const t0 = performance.now(), size = buffer.byteLength;
+  const damaged = () => new Error(`${name} is damaged or cut short`);
+  let bytes = new Uint8Array(buffer);
+  if (bytes[0] === 0x1f && bytes[1] === 0x8b) {
+    const stream = new Blob([buffer]).stream().pipeThrough(new DecompressionStream("gzip"));
+    try { bytes = new Uint8Array(await new Response(stream).arrayBuffer()); }
+    catch { throw damaged(); }
+  } // else a server unzipped it on the way
+  const view = new DataView(bytes.buffer);
+  if (bytes.length < 16 || view.getUint32(0, true) !== SpzMagic) throw new Error(`${name} isn't an .spz: it's a gzip of something else`);
+  const version = view.getUint32(4, true), n = view.getUint32(8, true), fileDegree = bytes[12], bits = bytes[13];
+  if (version < 1 || version > 3) throw new Error(`${name} is SPZ version ${version}${version === 4 ? " (zstd)" : ""}; this viewer reads the gzip versions, 1 to 3`);
+  if (n === 0) throw new Error(`${name} has no splats`);
+  if (fileDegree > 4) throw new Error(`${name} has harmonics of degree ${fileDegree}; SPZ goes to 4`);
+  const per = (fileDegree + 1) ** 2 - 1, degree = Math.min(fileDegree, 3);
+  const centers = 16, alphas = centers + n * (version === 1 ? 6 : 9), colors = alphas + n, scales = colors + n * 3, rotations = scales + n * 3;
+  const harmonics = rotations + n * (version === 3 ? 4 : 3);
+  if (harmonics + n * per * 3 > bytes.length) throw damaged(); // what's after them, if anything, is extensions
+  const flip = [1, -1, -1], flipSh = [1, -1, -1, 1, -1, 1, 1, -1, 1, -1, 1, -1, -1, 1, -1, 1];
+  const center = flip.map((sign, a) => version === 1
+    ? i => sign * halfToFloat(view.getUint16(centers + i * 6 + a * 2, true))
+    : i => { const o = centers + i * 9 + a * 3; return sign * ((bytes[o] << 8 | bytes[o + 1] << 16 | bytes[o + 2] << 24) >> 8) / 2 ** bits; });
+  // As w x y z. Version 3: which of x y z w is largest in the top 2 bits, then the others in order, each a sign and 9 bits of
+  // size / sqrt(1/2). Before: x y z, with w positive.
+  const q = new Float32Array(n * 4), of = [0, 0, 0, 0];
+  for (let i = 0; i < n; i++) {
+    let squares = 0, largest = 3;
+    if (version === 3) {
+      let packed = view.getUint32(rotations + i * 4, true);
+      largest = packed >>> 30;
+      for (let k = 3; k >= 0; k--) {
+        if (k === largest) continue;
+        of[k] = (packed & 512 ? -1 : 1) * Math.SQRT1_2 * (packed & 511) / 511;
+        squares += of[k] ** 2;
+        packed >>>= 10;
+      }
+    } else for (let k = 0; k < 3; k++) { of[k] = bytes[rotations + i * 3 + k] / 127.5 - 1; squares += of[k] ** 2; }
+    of[largest] = Math.sqrt(Math.max(0, 1 - squares));
+    q[i * 4] = of[3]; q[i * 4 + 1] = of[0]; q[i * 4 + 2] = -of[1]; q[i * 4 + 3] = -of[2];
+  }
+  return packSplats(name, size, n, degree, {
+    center, alpha: i => bytes[alphas + i] / 255,
+    dc: [0, 1, 2].map(c => i => (bytes[colors + i * 3 + c] / 255 - 0.5) / 0.15), scale: [0, 1, 2].map(a => i => bytes[scales + i * 3 + a] / 16 - 10),
+    rot: [0, 1, 2, 3].map(k => i => q[i * 4 + k]), rest: (i, b, c) => flipSh[b] * (bytes[harmonics + (i * per + b - 1) * 3 + c] - 128) / 128,
+  }, [["Format", `SPZ version ${version}`], ["Harmonics", `degree ${degree}${fileDegree > degree ? ` (of the file's ${fileDegree})` : ""}`]], t0);
 }
 
 function loadMesh(buffer, header, t0) {
@@ -3652,14 +3720,16 @@ function showStats() {
   $("stats").innerHTML = rows.map(([k, v]) => `<dt title="${k}">${k}</dt><dd title="${v}">${v}</dd>`).join("");
 }
 
-// A .zsoup (a zip), a .ply or a .mlod, by its first bytes.
+// A .zsoup (a zip), a .ply, an .spz or a .mlod, by its first bytes.
 async function load(buffer, name) {
   const head = new TextDecoder("latin1").decode(new Uint8Array(buffer, 0, Math.min(5, buffer.byteLength)));
   if (head.startsWith("PK")) return { ...await loadZsoup(buffer, name), kind: "soup" };
   if (head.startsWith("ply")) return loadPly(buffer, name);
+  const [b0, b1] = new Uint8Array(buffer, 0, Math.min(2, buffer.byteLength));
+  if ((b0 === 0x1f && b1 === 0x8b) || head.startsWith("NGSP")) return loadSpz(buffer, name); // gzip, or unzipped already (or version 4)
   if (head.slice(1) === "MLOD" || head.slice(1) === "DOLM") return loadMlod(buffer, name); // after a byte for the byte order
   if (/^\s*[[{]/.test(head.replace("\u00ef\u00bb\u00bf", ""))) return loadCameras(buffer, name); // after a byte order mark, if any
-  throw new Error(`${name} isn't a .zsoup (a zip), a .ply, a .mlod or a cameras.json`);
+  throw new Error(`${name} isn't a .zsoup (a zip), a .ply, an .spz, a .mlod or a cameras.json`);
 }
 
 // ---------- Loading progress ----------
@@ -3924,7 +3994,7 @@ function snapshot() {
 const save = () => snapshot().toBlob(blob => {
   const a = document.createElement("a");
   a.href = URL.createObjectURL(blob);
-  a.download = (scene ? scene.name.replace(/\.(zsoup|ply|mlod)$/, "") : "view") + ".png";
+  a.download = (scene ? scene.name.replace(/\.(zsoup|ply|spz|mlod)$/, "") : "view") + ".png";
   a.click();
   setTimeout(() => URL.revokeObjectURL(a.href), 1000);
 }, "image/png");

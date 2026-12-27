@@ -7,6 +7,10 @@ when the browser has it, and WebGL2 otherwise (or with `?renderer=webgl`).
 Open the page and drop a file on it, or serve the folder and pass `?file=<url>`. The comment at the top of the page
 describes the formats and the other options.
 
+Gaussian splats open from a 3DGS `.ply` or from an `.spz`, [Niantic's compressed splats](https://github.com/nianticlabs/spz), in
+its gzip versions, 1 to 3. antsy-library's `gsoup.CompressSplats` writes them, about a tenth of the PLY's size. Version 4, which is
+zstd, doesn't open. `node tests/spz.mjs` checks this in Chrome, with WebGL2 and WebGPU (Node 22 or later).
+
 A `.mlod`, as [meshlet-viewer](https://github.com/rgb2hsv/meshlet-viewer) and
 [meshlet-optimizer](https://github.com/rgb2hsv/meshlet-optimizer) write them, draws the meshlets whose error on the screen
 is within a number of pixels, or those of one level. The Level of detail section sets which, steps through the levels, and
