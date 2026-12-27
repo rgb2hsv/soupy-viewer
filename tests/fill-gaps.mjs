@@ -26,9 +26,8 @@ async function checks(webgl) {
   const shots = fill => { settings.fill = 0; const off = shot(); settings.fill = fill; return [off, shot()]; };
 
   check("renderer", soupy.renderer === (webgl ? "WebGL2" : "WebGPU"), soupy.renderer);
-  check("the slider starts at 12 and shows for soups", $("fill").value === "12" && settings.fill === 12 && $("fillOut").textContent === "12 px" && $("fill").parentElement.style.display !== "none");
-  const every = $("fillMoving");
-  check("filling every frame starts off and shows for soups", every && !every.checked && settings.fillMoving === false && every.parentElement.style.display !== "none");
+  check("the slider starts at 4 and shows for soups", $("fill").value === "4" && settings.fill === 4 && $("fillOut").textContent === "4 px" && $("fill").parentElement.style.display !== "none");
+  check("there's no option to fill only once the camera is still", !$("fillMoving") && !("fillMoving" in settings));
   const over = [];
   for (const [name, background] of [["black", [0, 0, 0]], ["magenta", [1, 0, 1]]]) {
     settings.background = background;
@@ -91,9 +90,10 @@ async function checks(webgl) {
   settings.fill = 8;
   look(0.1);
   await wait(60);
-  check("no fill right after the camera moves", log.length > 0 && log.every(f => f === 0), log);
-  await wait(600);
-  check("the fill comes once it stops", last() === 8, log);
+  check("it fills right after the camera moves", log.length > 0 && log.every(f => f === 8), log);
+  const moved = shot(), color = at(moved, 210, 150);
+  check("the gap is filled in the picture while it moves", Math.max(...color) > 200, color);
+  await wait(100);
   const settled = log.length;
   await wait(300);
   check("a still view isn't redrawn", log.length === settled, log.length - settled);
@@ -111,40 +111,18 @@ async function checks(webgl) {
   check("0 is off", last() === 0, last());
   settings.fill = 8;
   Object.assign(camera.fixed, { width: 480, height: 320 }); dirty = true;
-  await wait(600);
+  await wait(100);
   const c = soupy.capture(), middle = [...c.getContext("2d").getImageData(207, 150, 1, 1).data];
   check("it fills after a resize", c.width === 480 && last() === 8 && middle[0] > 200, [c.width, last(), middle]);
   log.length = 0;
   settings.spin = true;
-  await wait(500);
-  check("no fill while it orbits", log.length > 5 && log.every(f => f === 0), log.length);
-  settings.spin = false;
-  await wait(600);
-  check("the fill comes once the orbit stops", last() > 0, last());
-
-  // Filling every frame, set as a click does.
-  if (every) every.click();
-  look();
-  await wait(600);
-  log.length = 0;
-  look(0.1);
-  await wait(60);
-  check("every frame: it fills right after the camera moves", log.length > 0 && log.every(f => f === 8), log);
-  const moved = shot(), color = at(moved, 210, 150);
-  check("every frame: the gap is filled in the picture", Math.max(...color) > 200, color);
-  await wait(400);
-  log.length = 0;
-  await wait(300);
-  check("every frame: a still view isn't redrawn", log.length === 0, log.length);
-  settings.spin = true;
-  check("every frame: it fills while it orbits", await draws(6) && log.every(f => f === 8), [log.length, ...new Set(log)]);
+  // Orbiting leaves the fixed camera, so the canvas is the window's, at its pixel ratio: the radius is in the page's pixels.
+  const orbiting = await draws(6), radius = Math.max(1, Math.round(8 * canvas.width / (canvas.clientWidth || canvas.width)));
+  check("it fills while it orbits", orbiting && log.every(f => f === radius), [log.length, radius, ...new Set(log)]);
   settings.outline = true;
   await draws(2);
-  check("every frame: no fill with outline", last() === 0, last());
+  check("no fill with outline while it orbits", last() === 0, last());
   settings.outline = false;
-  if (every) every.click();
-  await draws(2);
-  check("turned off, it waits for the camera again", last() === 0, last());
   settings.spin = false;
   return { done: done.length, failures };
 }
