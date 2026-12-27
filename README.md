@@ -22,7 +22,10 @@ antsy-library has this repo as a submodule, `external/soupy-viewer`.
   around a gap spread into it a pixel at a time, as gutters are filled in texture maps. 0 turns it off.
 - Fill while moving, off at first, fills them in every frame.
 
-`node tests/fill-gaps.mjs` checks both in Chrome, with WebGL2 and WebGPU (Node 22 or later).
+Colors blend between the centers of a springl's cells if its file says it was trained that way (`grid_blend` in a PLY's
+`soup_info`, `blendCells` in a .zsoup). Otherwise each cell is a square of one color.
+
+`node tests/fill-gaps.mjs` and `node tests/blend-texels.mjs` check these in Chrome, with WebGL2 and WebGPU (Node 22 or later).
 
 ## Capture cameras
 

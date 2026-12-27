@@ -442,6 +442,7 @@ uniform vec2 uSize, uDepthRange;
 uniform float uExponent, uBlur, uBeyond;
 uniform int uMode;              // 0 color, 1 matcap, 2 normals, 3 depth
 uniform bool uOverflow, uCells, uOutline;
+uniform bool uBlend;            // colors blend between the centers of the cells
 uniform float uLineWidth;       // the wireframe's width, in world units
 
 flat in vec3 vCorner[4];
@@ -465,6 +466,14 @@ vec2 gridUV(vec3 hit, float beyond) {
   vec3 o = hit - vP0;
   float l0 = length(vE0), l1 = length(vE1);
   return vec2((dot(o, vE0) / l0 + beyond) / (l0 + 2.0 * beyond), (dot(o, vE1) / l1 + beyond) / (l1 + 2.0 * beyond));
+}
+
+// A cell's color, at least 0, as the trainer has it before it blends them. Past the grid it's the outer cell's.
+vec3 cellColor(ivec2 cell, int n) {
+  ivec3 texel = ivec3(ivec2(vTile.zw) + 1 + clamp(cell, ivec2(0), ivec2(n - 1)), int(vTile.y));
+  vec3 color = texelFetch(uAtlas, texel, 0).rgb;
+  if (uOverflow) color += vec3(texelFetch(uOver, texel, 0).rgb) * uOverStep;
+  return max(color + vSh, 0.0);
 }
 
 void main() {
@@ -512,14 +521,13 @@ void main() {
   else if (uMode == 2) color = 0.5 + 0.5 * normalize(vNormal);
   else if (uMode == 3) color = turbo(1.0 - (hit.z - uDepthRange.x) / max(uDepthRange.y - uDepthRange.x, 1e-9));
   else {
-    color = vec3(0.5);
-    if (vTile.x > 0.0) {
-      ivec2 cell = clamp(ivec2(floor(uv)), ivec2(0), ivec2(n - 1));
-      ivec3 texel = ivec3(int(vTile.z) + 1 + cell.x, int(vTile.w) + 1 + cell.y, int(vTile.y));
-      color = texelFetch(uAtlas, texel, 0).rgb;
-      if (uOverflow) color += vec3(texelFetch(uOver, texel, 0).rgb) * uOverStep;
-    }
-    color = max(color + vSh, 0.0);
+    if (vTile.x == 0.0) color = max(0.5 + vSh, 0.0);
+    else if (uBlend) {
+      vec2 at = clamp(uv - 0.5, vec2(0.0), vec2(n - 1)), low = floor(at);
+      ivec2 cell = ivec2(low);
+      color = mix(mix(cellColor(cell, n), cellColor(cell + ivec2(1, 0), n), at.x - low.x),
+        mix(cellColor(cell + ivec2(0, 1), n), cellColor(cell + 1, n), at.x - low.x), at.y - low.y);
+    } else color = cellColor(ivec2(floor(uv)), n);
   }
   if (uCells && vTile.x > 0.0) {
     vec2 f = fract(uv), toEdge = min(f, 1.0 - f) / max(uvWidth, vec2(1e-6));
@@ -941,7 +949,7 @@ struct View {
   j: vec4f,                                  // makeFogConst's j[0..2], shading (0 color, 1 matcap, 2 normals, 3 depth)
   flags: vec4f,                              // colors past 0 to 1, outline cells, wireframe, the mesh has colors
   depth: vec4f,                              // the depth range the depth shading spans, the mesh's near plane, the step of `over`
-  counts: vec4u,                             // springls or Gaussians, workgroups across, harmonics texels a Gaussian
+  counts: vec4u,                             // springls or Gaussians, workgroups across, harmonics texels a Gaussian, whether springls' colors blend between cells
   line: vec4f,                               // the wireframe's width in world units, a point's radius, its shape (0 disc, 1 cone, 2 sphere), the overlay's lines' width in pixels
   meshlet: vec4f,                            // the meshlets' outlines' width, the UV grid's cells a unit (each 0: off)
   background: vec4f,                         // and whether springls' colors are divided by how much they cover
@@ -1133,6 +1141,15 @@ fn gridUV(i: Out, hit: vec3f, beyond: f32) -> vec2f {
   return vec2f((dot(o, i.e0) / l0 + beyond) / (l0 + 2.0 * beyond), (dot(o, i.e1) / l1 + beyond) / (l1 + 2.0 * beyond));
 }
 
+// A cell's color, at least 0, as the trainer has it before it blends them. Past the grid it's the outer cell's.
+fn cellColor(tile: vec4f, harmonic: vec3f, cell: vec2i) -> vec3f {
+  let texel = vec2i(tile.zw) + 1 + clamp(cell, vec2i(0), vec2i(i32(tile.x) - 1));
+  let layer = i32(tile.y);
+  var color = textureLoad(atlas, texel, layer, 0).rgb;
+  if (V.flags.x > 0.0) { color += vec3f(textureLoad(over, texel, layer, 0).rgb) * V.depth.w; }
+  return max(color + harmonic, vec3f(0.0));
+}
+
 @fragment
 fn fragmentMain(i: Out) -> @location(0) vec4f {
   let p = i.position.xy - 0.5; // from the top left, whole numbers at pixel centers, as the trainer numbers them
@@ -1191,15 +1208,15 @@ fn fragmentMain(i: Out) -> @location(0) vec4f {
   else if (mode == 2u) { color = 0.5 + 0.5 * normalize(i.normal); }
   else if (mode == 3u) { color = depthColor(hit.z); }
   else {
-    color = vec3f(0.5);
-    if (i.tile.x > 0.0) {
-      let cell = clamp(vec2i(floor(uv)), vec2i(0), vec2i(n - 1));
-      let texel = vec2i(i32(i.tile.z) + 1 + cell.x, i32(i.tile.w) + 1 + cell.y);
-      let layer = i32(i.tile.y);
-      color = textureLoad(atlas, texel, layer, 0).rgb;
-      if (V.flags.x > 0.0) { color += vec3f(textureLoad(over, texel, layer, 0).rgb) * V.depth.w; }
-    }
-    color = max(color + i.harmonic, vec3f(0.0));
+    if (i.tile.x == 0.0) { color = max(0.5 + i.harmonic, vec3f(0.0)); }
+    else if (V.counts.w > 0u) {
+      let at = clamp(uv - 0.5, vec2f(0.0), vec2f(f32(n - 1)));
+      let low = floor(at);
+      let cell = vec2i(low);
+      let part = at - low;
+      color = mix(mix(cellColor(i.tile, i.harmonic, cell), cellColor(i.tile, i.harmonic, cell + vec2i(1, 0)), part.x),
+        mix(cellColor(i.tile, i.harmonic, cell + vec2i(0, 1)), cellColor(i.tile, i.harmonic, cell + vec2i(1, 1)), part.x), part.y);
+    } else { color = cellColor(i.tile, i.harmonic, vec2i(floor(uv))); }
   }
   if (V.flags.y > 0.0 && i.tile.x > 0.0) {
     let f = fract(uv);
@@ -1923,7 +1940,7 @@ async function loadZsoup(buffer, name) {
   const sigma = Math.exp(x.logSigma) * scale, exponent = info.exponent;
   return {
     name, bytes: buffer.byteLength, info, polygons, sides, withHarmonics, overflowCells: x.overflowCells,
-    sigma, beyond: info.gridReach * sigma, exponent, j: fogMoments(exponent),
+    sigma, beyond: info.gridReach * sigma, blend: !!info.blendCells, exponent, j: fogMoments(exponent),
     poly, polyRows, sh, shRows, dataWidth, centers: centersWorld, bitmaps, atlasWidth, atlasHeight, over, layers,
     count: polygons, shDegree: info.shDegree, overStep: 1 / 255, decodeMs: performance.now() - t0,
     rows: [["File", name], ["Size", mb(buffer.byteLength)], ["Springls", polygons.toLocaleString()],
@@ -2219,7 +2236,7 @@ function loadSoupPly(buffer, header, t0) {
   const exponent = info.exponent, sigma = Math.exp(sigmaSum / polygons), gridReach = info.grid_reach || 0;
   const fileUnits = info.scene_units === 0 ? "COLMAP's" : "the scene's";
   return {
-    kind: "soup", name, bytes: buffer.byteLength, polygons, sides, withHarmonics, overflowCells, sigma, beyond: gridReach * sigma, exponent,
+    kind: "soup", name, bytes: buffer.byteLength, polygons, sides, withHarmonics, overflowCells, sigma, beyond: gridReach * sigma, blend: info.grid_blend === 1, exponent,
     j: fogMoments(exponent),
     poly, polyRows, sh, shRows, dataWidth, centers, atlasHalf, atlasWidth, atlasHeight, over, overStep: 1 / OverSteps,
     layers: Array.from({ length: layers }, (_, page) => ({ cells: 0, page })),
@@ -2616,7 +2633,7 @@ async function createGpuRenderer() {
       f.set([v.R[0], v.R[1], v.R[2], 0, v.R[3], v.R[4], v.R[5], 0, v.R[6], v.R[7], v.R[8], 0, ...v.T, 0, ...v.eye, 0, ...v.lens,
         v.W, v.H, v.sigma, v.exponent, v.blur, v.opacity, v.beyond, v.bases, ...v.j, v.mode,
         v.overflow ? 1 : 0, v.cells ? 1 : 0, v.outline ? 1 : 0, v.hasColors ? 1 : 0, v.depthRange[0], v.depthRange[1], v.near, v.overStep]);
-      u.set([scene && scene.sort ? scene.sort.n : 0, scene && scene.sort ? scene.sort.across : 0, v.shTexels, 0], 44);
+      u.set([scene && scene.sort ? scene.sort.n : 0, scene && scene.sort ? scene.sort.across : 0, v.shTexels, v.blend ? 1 : 0], 44);
       f[48] = v.lineWidth;
       f[49] = v.pointRadius;
       f[50] = v.pointShape;
@@ -2834,6 +2851,7 @@ function createGlRenderer() {
     set("uBases", "uniform1i", v.bases);
     set("uMode", "uniform1i", v.mode);
     set("uOverflow", "uniform1i", v.overflow ? 1 : 0);
+    set("uBlend", "uniform1i", v.blend ? 1 : 0);
     set("uCells", "uniform1i", v.cells ? 1 : 0);
     set("uOutline", "uniform1i", v.outline ? 1 : 0);
     set("uHasColor", "uniform1i", v.hasColors ? 1 : 0);
@@ -3536,7 +3554,7 @@ function draw() {
     cut: meshlets ? s.cut : null, meshletWidth: meshlets && settings.meshletOutline ? OutlineRatio * lineWidthOf(s) : 0,
     uvCells: meshlets && s.hasUvs && settings.uvGrid ? settings.uvCells : 0,
     R, T, eye, lens, W, H, background: settings.background, mode: settings.mode, outline: settings.outline && !(meshlets && s.hasUvs && settings.uvGrid),
-    cells: soup && settings.cells, overflow: settings.overflow, opacity: settings.opacity, blur: settings.blur,
+    cells: soup && settings.cells, blend: soup && s.blend, overflow: settings.overflow, opacity: settings.opacity, blur: settings.blur,
     sigma: soup ? s.sigma : 1, exponent: soup ? s.exponent : 2, beyond: soup ? s.beyond : 0, j: soup ? s.j : [1, 1, 1],
     bases: s && settings.harmonics ? (Math.min(settings.degree, s.shDegree) + 1) ** 2 : 1, shTexels: s && s.shTexels || 0,
     depthRange: s && settings.mode === 3 ? depthRange(s, R, T) : [0, 1],

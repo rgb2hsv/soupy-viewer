@@ -1,17 +1,5 @@
 // Checks Ignore background and Fill gaps in Chrome, with WebGL2 and WebGPU: node tests/fill-gaps.mjs (Node 22 or later; CHROME names the browser).
-import { spawn } from "node:child_process";
-import { createServer } from "node:http";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
-
-const page = readFileSync(new URL("../docs/index.html", import.meta.url));
-const server = createServer((q, r) => {
-  if (q.url.startsWith("/?")) r.writeHead(200, { "content-type": "text/html" }).end(page);
-  else r.writeHead(404).end();
-}).listen(0, "127.0.0.1");
-await new Promise(r => server.once("listening", r));
-const sleep = ms => new Promise(r => setTimeout(r, ms));
+import { runChecks } from "./chrome.mjs";
 
 // Runs in the page. Three upright quads 5 away, 100 pixels a unit, in a 400 x 300 view: red, a gap of 10 pixels, blue, a gap of
 // 40 pixels, green. A faint green one covers part of the narrow gap.
@@ -161,54 +149,4 @@ async function checks(webgl) {
   return { done: done.length, failures };
 }
 
-async function run(name) {
-  const profile = mkdtempSync(join(tmpdir(), "fill-gaps-"));
-  const chrome = spawn(process.env.CHROME || "google-chrome", ["--headless=new", "--remote-debugging-port=0", `--user-data-dir=${profile}`, "--window-size=1200,800", "--no-first-run",
-    "--ignore-gpu-blocklist", "--enable-unsafe-webgpu", "--use-angle=gl-egl", "--use-webgpu-adapter=default", "about:blank"], { stdio: ["ignore", "ignore", "pipe"] });
-  let socket;
-  try {
-    const port = await new Promise((resolve, reject) => {
-      let text = "";
-      chrome.stderr.on("data", d => { text += d; const m = /ws:\/\/127\.0\.0\.1:(\d+)/.exec(text); if (m) resolve(m[1]); });
-      chrome.once("error", reject);
-      chrome.once("exit", () => reject(new Error(`Chrome didn't start: ${text}`)));
-    });
-    const target = (await (await fetch(`http://127.0.0.1:${port}/json`)).json()).find(t => t.type === "page");
-    socket = new WebSocket(target.webSocketDebuggerUrl);
-    await new Promise(r => { socket.onopen = r; });
-    const waiting = new Map(), errors = [];
-    let id = 0;
-    socket.onmessage = e => {
-      const m = JSON.parse(e.data);
-      if (m.id) waiting.get(m.id)(m);
-      else if (m.method === "Runtime.consoleAPICalled" && ["error", "warning"].includes(m.params.type)) errors.push(m.params.args.map(a => a.value || a.description).join(" "));
-      else if (m.method === "Log.entryAdded" && m.params.entry.level !== "info" && !/404/.test(m.params.entry.text)) errors.push(m.params.entry.text);
-    };
-    const send = (method, params = {}) => new Promise(r => { waiting.set(++id, r); socket.send(JSON.stringify({ id, method, params })); });
-    const evaluate = async expression => {
-      const { result } = await send("Runtime.evaluate", { expression, awaitPromise: true, returnByValue: true });
-      if (result.exceptionDetails) throw new Error(result.exceptionDetails.exception?.description || result.exceptionDetails.text);
-      return result.result.value;
-    };
-    await send("Runtime.enable");
-    await send("Log.enable");
-    await send("Page.navigate", { url: `http://127.0.0.1:${server.address().port}/?renderer=${name}` });
-    for (let i = 0; i < 100 && !await evaluate("!!window.soupy").catch(() => false); i++) await sleep(100);
-    const { done, failures } = await evaluate(`(${checks})(${name === "webgl"})`);
-    return { name, done, failures: [...failures, ...errors.slice(0, 5).map(e => `the console: ${e}`)] };
-  } catch (e) {
-    return { name, done: 0, failures: [e.stack] };
-  } finally {
-    if (socket) socket.close();
-    const gone = new Promise(r => chrome.once("close", r));
-    if (chrome.exitCode === null && chrome.kill()) await gone;
-    rmSync(profile, { recursive: true, force: true, maxRetries: 5 });
-  }
-}
-
-for (const { name, done, failures } of await Promise.all(["webgl", "webgpu"].map(run))) {
-  console.log(`${name}: ${failures.length ? "FAILED" : "passed"} (${done} checks)`);
-  for (const f of failures) console.log(`  ${f}`);
-  if (failures.length) process.exitCode = 1;
-}
-server.close();
+await runChecks(checks);
