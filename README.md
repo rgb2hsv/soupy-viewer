@@ -39,7 +39,12 @@ antsy-library has this repo as a submodule, `external/soupy-viewer`.
 Colors blend between the centers of a springl's cells if its file says it was trained that way (`grid_blend` in a PLY's
 `soup_info`, `blendCells` in a .zsoup). Otherwise each cell is a square of one color.
 
-`node tests/fill-gaps.mjs` and `node tests/blend-texels.mjs` check these in Chrome, with WebGL2 and WebGPU (Node 22 or later).
+A soup that was trained with its picture blurred is drawn that way, as gsoup-viewer draws it: by a Gaussian of as many of the
+canvas's pixels as its file says (`picture_blur` in a PLY's `soup_info`, `pictureBlur` in a .zsoup), at most 4. Files that don't say
+aren't blurred, nor are the other shadings, or springls with their outlines or cells drawn. It needs WebGPU, or WebGL2 with float
+targets.
+
+`node tests/fill-gaps.mjs`, `node tests/blend-texels.mjs` and `node tests/picture-blur.mjs` check these in Chrome, with WebGL2 and WebGPU (Node 22 or later).
 
 ## Capture cameras
 

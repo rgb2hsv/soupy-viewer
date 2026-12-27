@@ -39,6 +39,9 @@
   end.
   Springls' colors are then divided by how much they cover the pixel, so the background shows only where there are none.
   That isn't how they were trained, over black, where what covers little is dark: Ignore background turns it off.
+  A soup that was trained with its picture blurred (picture_blur in a PLY's soup_info, pictureBlur in a .zsoup's info: a Gaussian's
+  sigma in pixels) is drawn that way, as gsoup-viewer does: its colors and how much they cover, before anything else is done with
+  them.
   In every frame, the gaps between springls are filled on the screen, as gutters are in
   texture maps: colors spread a pixel at a time to the left, right, up and down, as far as the radius, and what is
   within the radius of what's still empty is emptied again, so gaps close and the scene's outer edges stay where they
@@ -919,6 +922,32 @@ void main() {
   outColor = vec4(clamp(color, 0.0, 1.0), 1.0);
 }
 </script>
+<script id="gl-blur-fragment" type="x-shader/x-fragment">
+// The picture blurred along one axis by a Gaussian, over what's in it, as SoupKernels.cu's blurPicture does. The capture's cameras,
+// where alpha is above 1, stay as they are and don't spread.
+uniform sampler2D uImage;
+uniform ivec2 uAxis;
+uniform float uPictureBlur;
+out vec4 outColor;
+void main() {
+  ivec2 p = ivec2(gl_FragCoord.xy), size = textureSize(uImage, 0);
+  outColor = texelFetch(uImage, p, 0);
+  if (outColor.a > 1.01) return;
+  int reach = int(ceil(4.0 * uPictureBlur));
+  vec4 sum = vec4(0.0);
+  float weights = 0.0;
+  for (int k = -reach; k <= reach; k++) {
+    ivec2 q = p + k * uAxis;
+    if (any(lessThan(q, ivec2(0))) || any(greaterThanEqual(q, size))) continue;
+    vec4 c = texelFetch(uImage, q, 0);
+    if (c.a > 1.01) continue;
+    float w = exp(-0.5 * float(k * k) / (uPictureBlur * uPictureBlur));
+    sum += w * c;
+    weights += w;
+  }
+  outColor = sum / weights;
+}
+</script>
 <script id="gl-fill-fragment" type="x-shader/x-fragment">
 // The gaps' fill: SEED it with the pixels springls cover, GROW it by a pixel, SHRINK it by a pixel. Alpha is 1 where it's filled.
 uniform sampler2D uImage;
@@ -1626,6 +1655,37 @@ fn fragmentMain(@builtin(position) position: vec4f) -> @location(0) vec4f {
 }
 </script>
 
+<script id="gpu-blur" type="text/wgsl">
+// The picture blurred along one axis by a Gaussian, as in WebGL2.
+struct Blur { axis: vec2i, sigma: f32 }
+@group(0) @binding(0) var<uniform> B: Blur;
+@group(0) @binding(1) var image: texture_2d<f32>;
+@group(0) @binding(2) var next: texture_storage_2d<rgba16float, write>;
+@compute @workgroup_size(8, 8)
+fn main(@builtin(global_invocation_id) id: vec3u) {
+  let size = vec2i(textureDimensions(image));
+  let p = vec2i(id.xy);
+  if (any(p >= size)) { return; }
+  var o = textureLoad(image, p, 0);
+  if (o.a <= 1.01) {
+    let reach = i32(ceil(4.0 * B.sigma));
+    var sum = vec4f(0.0);
+    var weights = 0.0;
+    for (var k = -reach; k <= reach; k++) {
+      let q = p + k * B.axis;
+      if (any(q < vec2i(0)) || any(q >= size)) { continue; }
+      let c = textureLoad(image, q, 0);
+      if (c.a > 1.01) { continue; }
+      let w = exp(-0.5 * f32(k * k) / (B.sigma * B.sigma));
+      sum += w * c;
+      weights += w;
+    }
+    o = sum / weights;
+  }
+  textureStore(next, p, o);
+}
+</script>
+
 <script id="gpu-fill" type="text/wgsl">
 // The gaps' fill, as in WebGL2: SEED it with the pixels springls cover, GROW it by a pixel, SHRINK it by a pixel. Alpha is 1 where it's filled.
 @group(0) @binding(0) var image: texture_2d<f32>;
@@ -1800,6 +1860,10 @@ function readZip(buffer) {
 
 // ---------- The compressed soup ----------
 const Extension = "GSOUP_springl_atlas", Versions = [3, 4];
+// The Gaussian blur, in pixels, that a soup was trained to be drawn with, from its file's info: 0 if it doesn't say.
+const MostPictureBlur = 4;
+const pictureBlurOf = value => value > 0 ? Math.min(value, MostPictureBlur) : 0;
+const pictureBlurRow = pixels => pixels > 0 ? [["Blur", `${+pixels.toFixed(2)} px, as trained`]] : [];
 
 function gamma(x) {
   if (x < 0.5) return Math.PI / (Math.sin(Math.PI * x) * gamma(1 - x));
@@ -1936,12 +2000,12 @@ async function loadZsoup(buffer, name, show) {
   const sigma = Math.exp(x.logSigma) * scale, exponent = info.exponent;
   const base = {
     kind: "soup", name, bytes: buffer.byteLength, info, polygons, sides, withHarmonics: 0, overflowCells: x.overflowCells,
-    sigma, beyond: info.gridReach * sigma, blend: !!info.blendCells, exponent, j: fogMoments(exponent),
+    sigma, beyond: info.gridReach * sigma, blend: !!info.blendCells, pictureBlur: pictureBlurOf(info.pictureBlur), exponent, j: fogMoments(exponent),
     poly, polyRows, sh: new Float32Array(dataWidth * 4), shRows: 1, dataWidth, centers: centersWorld, layers,
     count: polygons, shDegree: 0, overStep: 1 / 255,
     rows: [["File", name], ["Size", mb(buffer.byteLength)], ["Format", `version ${x.version}`], ["Springls", polygons.toLocaleString()],
       ["Sides", `${(polygons * sides).toLocaleString()}${sides === 2 ? " (two-sided)" : ""}`],
-      ["Atlas pages", `${layers.length} (${[...new Set(layers.map(l => l.cells))].join(", ")} cells)`]],
+      ["Atlas pages", `${layers.length} (${[...new Set(layers.map(l => l.cells))].join(", ")} cells)`], ...pictureBlurRow(pictureBlurOf(info.pictureBlur))],
   };
   const none = (width, height) => new Int16Array(width * height * layers.length * 4); // no colors past 0 to 1
   if (show) await show({ ...base, matcap: true, bitmaps: [], atlasWidth: 1, atlasHeight: 1, over: none(1, 1), decodeMs: performance.now() - t0 }, "Coloring the springls", 0.4);
@@ -2304,7 +2368,7 @@ function loadSoupPly(buffer, header, t0) {
   const exponent = info.exponent, sigma = Math.exp(sigmaSum / polygons), gridReach = info.grid_reach || 0;
   const fileUnits = info.scene_units === 0 ? "COLMAP's" : "the scene's";
   return {
-    kind: "soup", name, bytes: buffer.byteLength, polygons, sides, withHarmonics, overflowCells, sigma, beyond: gridReach * sigma, blend: info.grid_blend === 1, exponent,
+    kind: "soup", name, bytes: buffer.byteLength, polygons, sides, withHarmonics, overflowCells, sigma, beyond: gridReach * sigma, blend: info.grid_blend === 1, pictureBlur: pictureBlurOf(info.picture_blur), exponent,
     j: fogMoments(exponent),
     poly, polyRows, sh, shRows, dataWidth, centers, atlasHalf, atlasWidth, atlasHeight, over, overStep: 1 / OverSteps,
     layers: Array.from({ length: layers }, (_, page) => ({ cells: 0, page })),
@@ -2313,7 +2377,7 @@ function loadSoupPly(buffer, header, t0) {
       ["Sides", `${(polygons * sides).toLocaleString()}${sides === 2 ? " (two-sided)" : ""}`], ["Cells", `${storedCells.toLocaleString()}, up to ${grid} × ${grid} a side`],
       ["Harmonics", degree > 0 ? `degree ${degree}, ${withHarmonics.toLocaleString()} sides` : "none"], ["Colors past 0–1", `${overflowCells.toLocaleString()} cells`],
       ["Sigma", sigma.toPrecision(3) + (high - low > 1e-4 ? " (mean: they differ)" : "")], ["Falloff", exponent === 0 ? "smoothstep" : `exponent ${exponent}`],
-      ["Units", fileUnits], ["Training step", (info.step | 0).toLocaleString()],
+      ...pictureBlurRow(pictureBlurOf(info.picture_blur)), ["Units", fileUnits], ["Training step", (info.step | 0).toLocaleString()],
       ...(tables.vertex && tables.vertex.count ? [["Points", `${tables.vertex.count.toLocaleString()} (not drawn)`]] : [])],
   };
 }
@@ -2653,6 +2717,7 @@ async function createGpuRenderer() {
   const keysPipeline = compute($("gpu-keys").textContent, []);
   const countPipeline = compute(radix, ["COUNT"]), scanPipeline = compute(radix, ["SCAN"]), scatterPipeline = compute(radix, ["SCATTER"]);
   const [seedPipeline, growPipeline, shrinkPipeline] = ["SEED", "GROW", "SHRINK"].map(d => compute($("gpu-fill").textContent, [d]));
+  const blurPipeline = compute($("gpu-blur").textContent, []);
   const failure = await device.popErrorScope();
   if (failure) throw new Error(failure.message);
 
@@ -2673,12 +2738,19 @@ async function createGpuRenderer() {
   const group = (pipeline, list) => device.createBindGroup({ layout: pipeline.getBindGroupLayout(0), entries: entries(list) });
   const overlayGroup = group(overlayPipeline, [viewBuffer]);
   // The gaps' fill for a target: two textures to go back and forth between, made the first time it's needed.
+  const makePair = (width, height) => [0, 1].map(() => device.createTexture({ size: [width, height], format: "rgba16float", usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.STORAGE_BINDING }));
   const makeFill = t => {
-    const textures = [0, 1].map(() => device.createTexture({ size: [t.width, t.height], format: "rgba16float", usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.STORAGE_BINDING }));
-    const [a, b] = textures.map(x => x.createView());
+    const textures = makePair(t.width, t.height), [a, b] = textures.map(x => x.createView());
     // Growing and shrinking take as many steps each, so the fill ends in the texture it began in.
     return { textures, seed: group(seedPipeline, [t.view, a]), grow: [group(growPipeline, [a, b]), group(growPipeline, [b, a])],
       shrink: [group(shrinkPipeline, [a, b]), group(shrinkPipeline, [b, a])], resolve: group(filledPipeline, [viewBuffer, t.view, a]) };
+  };
+  // A target's blurred picture, across and then down, to be used in its place: made the first time it's needed.
+  const blurAxes = [[1, 0], [0, 1]].map(axis => buffer(new Int32Array([...axis, 0, 0]), GPUBufferUsage.UNIFORM));
+  const makeBlurred = t => {
+    const textures = makePair(t.width, t.height), [a, b] = textures.map(x => x.createView());
+    return { width: t.width, height: t.height, textures, view: b, across: group(blurPipeline, [blurAxes[0], t.view, a]), down: group(blurPipeline, [blurAxes[1], a, b]),
+      group: group(resolvePipeline, [viewBuffer, b]) };
   };
   let overlay = null;
 
@@ -2780,7 +2852,11 @@ async function createGpuRenderer() {
     draw(v) {
       if (lost) return;
       if (!target || target.width !== v.W || target.height !== v.H) {
-        if (target) { target.texture.destroy(); target.depth.destroy(); if (target.fill) target.fill.textures.forEach(t => t.destroy()); }
+        if (target) {
+          target.texture.destroy();
+          target.depth.destroy();
+          for (const made of [target.fill, target.blurred, target.blurred && target.blurred.fill]) if (made) made.textures.forEach(t => t.destroy());
+        }
         const texture = device.createTexture({ size: [v.W, v.H], format: targetFormat, usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING });
         const depth = device.createTexture({ size: [v.W, v.H], format: depthFormat, usage: GPUTextureUsage.RENDER_ATTACHMENT });
         target = { width: v.W, height: v.H, texture, depth, view: texture.createView(), depthView: depth.createView(),
@@ -2858,8 +2934,17 @@ async function createGpuRenderer() {
         }
       }
       pass.end();
+      let picture = target;
+      if (v.pictureBlur) {
+        picture = target.blurred || (target.blurred = makeBlurred(target));
+        for (const b of blurAxes) device.queue.writeBuffer(b, 8, new Float32Array([v.pictureBlur]));
+        const p = encoder.beginComputePass();
+        p.setPipeline(blurPipeline);
+        for (const g of [picture.across, picture.down]) { p.setBindGroup(0, g); p.dispatchWorkgroups(Math.ceil(v.W / 8), Math.ceil(v.H / 8)); }
+        p.end();
+      }
       if (v.fill) {
-        const fill = target.fill || (target.fill = makeFill(target)), p = encoder.beginComputePass();
+        const fill = picture.fill || (picture.fill = makeFill(picture)), p = encoder.beginComputePass();
         const step = (pipeline, g) => { p.setPipeline(pipeline); p.setBindGroup(0, g); p.dispatchWorkgroups(Math.ceil(v.W / 8), Math.ceil(v.H / 8)); };
         step(seedPipeline, fill.seed);
         for (let k = 0; k < 2 * v.fill; k++) { if (k < v.fill) step(growPipeline, fill.grow[k % 2]); else step(shrinkPipeline, fill.shrink[k % 2]); }
@@ -2867,7 +2952,7 @@ async function createGpuRenderer() {
       }
       const resolve = encoder.beginRenderPass({ colorAttachments: [{ view: context.getCurrentTexture().createView(), loadOp: "clear", storeOp: "store", clearValue: { r: 0, g: 0, b: 0, a: 1 } }] });
       resolve.setPipeline(v.fill ? filledPipeline : resolvePipeline);
-      resolve.setBindGroup(0, v.fill ? target.fill.resolve : target.group);
+      resolve.setBindGroup(0, v.fill ? picture.fill.resolve : picture.group);
       resolve.draw(3);
       resolve.end();
       const readNow = timing && !reading && scene;
@@ -2929,6 +3014,7 @@ function createGlRenderer() {
   const overlayProgram = link("gl-overlay-vertex", "gl-overlay-fragment", ["aFrom", "aTo", "aColor"]);
   const resolve = link("gl-resolve-vertex", "gl-resolve-fragment"), resolveFilled = link("gl-resolve-vertex", "gl-resolve-fragment", [], ["FILL"]);
   const [seed, grow, shrink] = ["SEED", "GROW", "SHRINK"].map(d => link("gl-resolve-vertex", "gl-fill-fragment", [], [d]));
+  const blur = link("gl-resolve-vertex", "gl-blur-fragment");
   // The capture's cameras: a line or a ball each instance.
   const overlay = { vao: gl.createVertexArray(), buffer: gl.createBuffer(), count: 0 };
   gl.bindVertexArray(overlay.vao);
@@ -2995,6 +3081,7 @@ function createGlRenderer() {
     set("uSigma", "uniform1f", v.sigma);
     set("uExponent", "uniform1f", v.exponent);
     set("uBlur", "uniform1f", v.blur);
+    set("uPictureBlur", "uniform1f", v.pictureBlur);
     set("uOpacity", "uniform1f", v.opacity);
     set("uBeyond", "uniform1f", v.beyond);
     set("uNear", "uniform1f", v.near);
@@ -3029,8 +3116,8 @@ function createGlRenderer() {
     });
     gl.drawArrays(gl.TRIANGLES, 0, 3);
   };
-  // The gaps' fill for the target: two textures to go back and forth between, made the first time it's needed.
-  const makeFill = (width, height) => [0, 1].map(() => {
+  // Two textures to go back and forth between, for the gaps' fill or the blur of the target, made the first time they're needed.
+  const makePair = (width, height) => [0, 1].map(() => {
     const t = texture(null, width, height, gl.RGBA16F, gl.RGBA, gl.HALF_FLOAT), framebuffer = gl.createFramebuffer();
     gl.bindFramebuffer(gl.FRAMEBUFFER, framebuffer);
     gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, t, 0);
@@ -3118,7 +3205,7 @@ function createGlRenderer() {
     draw(v) {
       const [r, g, b] = v.background;
       if (floatTarget && (!target || target.width !== v.W || target.height !== v.H)) {
-        if (target) { gl.deleteTexture(target.texture); gl.deleteRenderbuffer(target.depth); gl.deleteFramebuffer(target.framebuffer); (target.fill || []).forEach(f => { gl.deleteTexture(f.texture); gl.deleteFramebuffer(f.framebuffer); }); }
+        if (target) { gl.deleteTexture(target.texture); gl.deleteRenderbuffer(target.depth); gl.deleteFramebuffer(target.framebuffer); [...(target.fill || []), ...(target.blurred || [])].forEach(f => { gl.deleteTexture(f.texture); gl.deleteFramebuffer(f.framebuffer); }); }
         const t = texture(null, v.W, v.H, gl.RGBA16F, gl.RGBA, gl.HALF_FLOAT);
         const depth = gl.createRenderbuffer();
         gl.bindRenderbuffer(gl.RENDERBUFFER, depth);
@@ -3194,17 +3281,29 @@ function createGlRenderer() {
       if (floatTarget) {
         // Clamped to 0 to 1 only now, as the trainer's image is.
         gl.bindVertexArray(empty);
+        let picture = target.texture;
+        if (v.pictureBlur) {
+          // Across, then down.
+          const blurred = target.blurred || (target.blurred = makePair(v.W, v.H));
+          gl.useProgram(blur.program);
+          for (const [k, axis] of [[1, 0], [0, 1]].entries()) {
+            gl.uniform2i(blur.uniform.uAxis, ...axis);
+            gl.bindFramebuffer(gl.FRAMEBUFFER, blurred[k].framebuffer);
+            screenPass(blur, v, { uImage: picture });
+            picture = blurred[k].texture;
+          }
+        }
         if (v.fill) {
-          const fill = target.fill || (target.fill = makeFill(v.W, v.H));
+          const fill = target.fill || (target.fill = makePair(v.W, v.H));
           gl.bindFramebuffer(gl.FRAMEBUFFER, fill[0].framebuffer);
-          screenPass(seed, v, { uImage: target.texture });
+          screenPass(seed, v, { uImage: picture });
           for (let k = 0; k < 2 * v.fill; k++) {
             gl.bindFramebuffer(gl.FRAMEBUFFER, fill[1 - k % 2].framebuffer);
             screenPass(k < v.fill ? grow : shrink, v, { uImage: fill[k % 2].texture });
           }
         }
         gl.bindFramebuffer(gl.FRAMEBUFFER, null);
-        screenPass(v.fill ? resolveFilled : resolve, v, v.fill ? { uImage: target.texture, uFill: target.fill[0].texture } : { uImage: target.texture });
+        screenPass(v.fill ? resolveFilled : resolve, v, v.fill ? { uImage: picture, uFill: target.fill[0].texture } : { uImage: picture });
         gl.bindVertexArray(null);
       }
     },
@@ -3780,12 +3879,17 @@ function draw() {
   }
   // The radius in the canvas's pixels: the slider's is in the page's.
   const fills = soup && renderer.keepsCoverage && settings.fill > 0 && !settings.outline && !settings.cells;
+  // Only a soup's own colors: its shading isn't what it was trained to look like, and lines would blur with it. In the canvas's
+  // pixels, as it was in the photos'.
+  const mode = s && s.matcap && settings.mode === 0 ? 1 : settings.mode;
+  const blurs = soup && renderer.keepsCoverage && mode === 0 && !settings.outline && !settings.cells;
   renderer.draw({
     normalize: soup && settings.normalize,
+    pictureBlur: blurs ? s.pictureBlur : 0,
     fill: fills ? Math.max(1, Math.round(settings.fill * W / (canvas.clientWidth || W))) : 0,
     cut: meshlets ? s.cut : null, meshletWidth: meshlets && settings.meshletOutline ? OutlineRatio * lineWidthOf(s) : 0,
     uvCells: meshlets && s.hasUvs && settings.uvGrid ? settings.uvCells : 0,
-    R, T, eye, lens, W, H, background: settings.background, mode: s && s.matcap && settings.mode === 0 ? 1 : settings.mode, outline: settings.outline && !(meshlets && s.hasUvs && settings.uvGrid),
+    R, T, eye, lens, W, H, background: settings.background, mode, outline: settings.outline && !(meshlets && s.hasUvs && settings.uvGrid),
     cells: soup && settings.cells, blend: soup && s.blend, overflow: settings.overflow, opacity: settings.opacity, blur: settings.blur,
     sigma: soup ? s.sigma : 1, exponent: soup ? s.exponent : 2, beyond: soup ? s.beyond : 0, j: soup ? s.j : [1, 1, 1],
     bases: s && settings.harmonics ? (Math.min(settings.degree, s.shDegree) + 1) ** 2 : 1, shTexels: s && s.shTexels || 0,
