@@ -7,6 +7,9 @@ when the browser has it, and WebGL2 otherwise (or with `?renderer=webgl`).
 Open the page and drop a file on it, or serve the folder and pass `?file=<url>`. The comment at the top of the page
 describes the formats and the other options.
 
+A `.zsoup` is antsy-library's compressed springl soup, `gsoup.CompressSpringlSoup`'s output. Versions 3 and 4 of the format
+open; version 4 takes a little over half of what version 3 does, both without the mesh for other programs. `node tests/zsoup.mjs` checks both in Chrome, with WebGL2 and WebGPU (Node 22 or later).
+
 Gaussian splats open from a 3DGS `.ply` or from an `.spz`, [Niantic's compressed splats](https://github.com/nianticlabs/spz), in
 its gzip versions, 1 to 3. antsy-library's `gsoup.CompressSplats` writes them, about a tenth of the PLY's size. Version 4, which is
 zstd, doesn't open. `node tests/spz.mjs` checks this in Chrome, with WebGL2 and WebGPU (Node 22 or later).
