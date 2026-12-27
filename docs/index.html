@@ -32,14 +32,20 @@
     near, far), over the scene or alone: their frustums, as gsoup's viewer draws them, the point they look at and the
     plane they look along, as gsoup.FrustumGrid finds them, and an orbit at their typical distance and pitch. Clicking a
     camera's center takes its photo's pose and field of view.
+  - Or the views of a camera calibration in OpenCV's .yml (its calibration sample's output: camera_matrix, image_width,
+    image_height and extrinsic_parameters, a rotation vector and translation for each view), each view a camera, in the
+    board's units and axes.
   Springls and Gaussians are composited far to near by their centers' depth, in float, clamped to 0 to 1 only at the
   end.
   Springls' colors are then divided by how much they cover the pixel, so the background shows only where there are none.
   That isn't how they were trained, over black, where what covers little is dark: Ignore background turns it off.
-  Once the camera is still, or in every frame, the gaps between springls are filled on the screen, as gutters are in
+  In every frame, the gaps between springls are filled on the screen, as gutters are in
   texture maps: colors spread a pixel at a time to the left, right, up and down, as far as the radius, and what is
   within the radius of what's still empty is emptied again, so gaps close and the scene's outer edges stay where they
   are.
+  A .zsoup or an .spz is drawn before it's all decoded, from the first stage on, and the camera is framed on that first one: a
+  .zsoup's springls in matcap with only their shapes, then in their atlas pages' colors, then with their harmonics and colors past
+  0 to 1; an .spz's Gaussians in their base colors, then with their harmonics. Opening another file stops it at its next stage.
 
   WebGPU when the browser has it: the depths are sorted on the GPU, with a radix sort in compute shaders (4 bits a pass,
   8 passes, each a count, a scan and a stable scatter). Otherwise WebGL2, sorting on the CPU (a radix sort, 11 bits a
@@ -150,8 +156,8 @@
   body.dragging #drop { color: var(--text); }
   /* Loading: the file's name, the stage, and a bar that fills as bytes arrive (or slides while a stage can't say how far it is) */
   #progress { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); width: min(420px, calc(100% - 48px));
-    padding: 14px 16px 16px; border: 1px solid var(--line-strong); border-radius: var(--radius); background: rgba(23,26,32,.92);
-    box-shadow: 0 24px 80px rgba(0,0,0,.55); pointer-events: none; }
+    padding: 14px 16px 16px; border: 1px solid var(--line-strong); border-radius: var(--radius); background: rgba(23,26,32,.55);
+    -webkit-backdrop-filter: blur(6px); backdrop-filter: blur(6px); box-shadow: 0 8px 32px rgba(0,0,0,.3); pointer-events: none; }
   #progress[hidden] { display: none; }
   #progress .what { display: flex; gap: 12px; align-items: baseline; margin-bottom: 10px; font-size: 12px; }
   #progressName { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text); font-weight: 600; }
@@ -186,7 +192,7 @@
 </div>
 <div id="view">
   <canvas id="canvas"></canvas>
-  <div id="drop">Drop a .zsoup, a .mlod, a soup, splat, mesh or point cloud .ply, a splat .spz, or a cameras.json, anywhere in the window, or open one from the panel</div>
+  <div id="drop">Drop a .zsoup, a .mlod, a soup, splat, mesh or point cloud .ply, a splat .spz, or a cameras.json or OpenCV calibration .yml, anywhere in the window, or open one from the panel</div>
   <div id="progress" role="progressbar" aria-label="Loading" hidden>
     <div class="what"><span id="progressName"></span><span id="progressText"></span></div>
     <div class="track"><div id="progressFill"></div></div>
@@ -198,8 +204,8 @@
   <section>
     <h2>File</h2>
     <div class="buttons" style="justify-content: center">
-      <button id="open" title="Open a .zsoup, .ply, .spz or .mlod, or a capture's cameras.json"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M1.5 3.5h4l1.5 1.5h7.5v8h-13z" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"/><path d="M1.5 7h13" stroke="currentColor" stroke-width="1.3"/></svg>Open .zsoup, .ply, .spz, .mlod or .json…</button>
-      <input id="file" type="file" accept=".zsoup,.ply,.spz,.mlod,.json" multiple hidden>
+      <button id="open" title="Open a .zsoup, .ply, .spz or .mlod, or a capture's cameras.json or OpenCV calibration .yml"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M1.5 3.5h4l1.5 1.5h7.5v8h-13z" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"/><path d="M1.5 7h13" stroke="currentColor" stroke-width="1.3"/></svg>Open .zsoup, .ply, .spz, .mlod, .json or .yml…</button>
+      <input id="file" type="file" accept=".zsoup,.ply,.spz,.mlod,.json,.yml,.yaml" multiple hidden>
     </div>
     <div id="examples" hidden>
       <h2><label for="example">Or example</label></h2>
@@ -222,8 +228,7 @@
     <div class="row" data-for="soup splats"><label for="opacity">Opacity</label><input id="opacity" type="range" min="0" max="2" step="0.01" value="1"><output id="opacityOut">1.00</output></div>
     <div class="row" data-for="soup splats"><label for="blur">Blur (px²)</label><input id="blur" type="range" min="0" max="2" step="0.05" value="0.3"><output id="blurOut">0.30</output></div>
     <div class="row" data-for="soup"><label for="normalize" title="Divide the springls' color by how much of the pixel they cover, so the background shows only where there are none. Off, they show over the background: over black, as they were trained">Ignore background</label><input id="normalize" type="checkbox" checked></div>
-    <div class="row" data-for="soup"><label for="fill" title="Once the camera is still, fill the gaps between springls up to about twice this many of the screen's pixels wide with the colors around them. The scene's outer edges stay where they are. 0 is off, and so are Wireframe and Outline cells">Fill gaps</label><input id="fill" type="range" min="0" max="64" step="1" value="12"><output id="fillOut">12 px</output></div>
-    <div class="row" data-for="soup"><label for="fillMoving" title="Fill the gaps in every frame, while the camera moves too. Each frame then takes longer to draw, more so at a larger radius. Off, they fill once the camera is still">Fill while moving</label><input id="fillMoving" type="checkbox"></div>
+    <div class="row" data-for="soup"><label for="fill" title="Fill the gaps between springls up to about twice this many of the screen's pixels wide with the colors around them. The scene's outer edges stay where they are. 0 is off, and so are Wireframe and Outline cells">Fill gaps</label><input id="fill" type="range" min="0" max="64" step="1" value="4"><output id="fillOut">4 px</output></div>
     <div class="row"><label for="background">Background</label><input id="background" type="color" value="#000000"></div>
   </section>
   <section data-for="meshlets" style="display: none">
@@ -257,7 +262,7 @@
     <h2>Stats</h2>
     <dl id="stats"></dl>
   </section>
-  <section id="help" style="color: var(--dim); font-size: 12px" title="URL: ?file=<url> (.zsoup, .ply, .spz or .mlod), &cameras=<url> (a capture's cameras.json), &camera=qw,qx,qy,qz,tx,ty,tz,fx,fy,cx,cy,width,height (a COLMAP camera, world to camera), &renderer=webgl">
+  <section id="help" style="color: var(--dim); font-size: 12px" title="URL: ?file=<url> (.zsoup, .ply, .spz or .mlod), &cameras=<url> (a capture's cameras.json, or an OpenCV calibration .yml), &camera=qw,qx,qy,qz,tx,ty,tz,fx,fy,cx,cy,width,height (a COLMAP camera, world to camera), &renderer=webgl">
     Drag: orbit, shift-drag: pan, scroll: zoom<br>
     <kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> move, <kbd>Q</kbd> <kbd>E</kbd> down, up, <kbd>Shift</kbd> faster
   </section>
@@ -1858,7 +1863,9 @@ function springls4(x, view, polygons, sides) {
   return { centers, offsets, sideSizes, sideHarmonics: planes("sideHarmonics", Uint8Array, sides), sideTiles: Uint32Array.from(sideSizes, n => n > 0 ? counts[n]++ : 0), border: x.border };
 }
 
-async function loadZsoup(buffer, name) {
+// show(scene, what's next, fraction) draws the springls before they're all decoded: in matcap, with only their shapes, then in
+// their atlas pages' colors, and they get their harmonics and their colors past 0 to 1 last.
+async function loadZsoup(buffer, name, show) {
   const t0 = performance.now();
   const zip = readZip(buffer);
   const gltfName = zip.names.find(n => n.endsWith(".gltf"));
@@ -1867,6 +1874,19 @@ async function loadZsoup(buffer, name) {
   const x = doc.extensions && doc.extensions[Extension];
   if (!x) throw new Error(`${name} has no compressed soup (it was written with no-extension): only its mesh, for other glTF viewers`);
   if (!Versions.includes(x.version)) throw new Error(`${name} is a compressed soup of version ${x.version}; this viewer reads versions ${Versions.join(" and ")}`);
+
+  // Atlas pages: one layer each of a texture array as large as the largest. They decode on their own while the springls do.
+  const layers = [], layerOf = new Map();
+  for (const a of x.atlases) {
+    a.images.forEach((image, page) => {
+      layerOf.set(`${a.cells}/${page}`, layers.length);
+      layers.push({ cells: a.cells, page, uri: doc.images[image].uri, type: doc.images[image].mimeType });
+    });
+  }
+  const bitmapsReady = Promise.all(layers.map(async l => createImageBitmap(new Blob([await zip.read(l.uri)], { type: l.type }),
+    { premultiplyAlpha: "none", colorSpaceConversion: "none" })));
+  bitmapsReady.catch(() => {}); // awaited below, unless the springls fail first
+
   const bin = await zip.read(doc.buffers[0].uri);
   if (bin.length !== doc.buffers[0].byteLength) throw new Error("The glTF's buffer isn't the size it says");
   const view = (key, Type, count) => {
@@ -1878,24 +1898,6 @@ async function loadZsoup(buffer, name) {
   const rest = ((info.shDegree + 1) ** 2 - 1) * 3;
   const opacity = view("opacity", Uint8Array, polygons);
   const { centers, offsets, sideSizes, sideHarmonics, sideTiles, border } = x.version === 3 ? springls3(x, view, polygons, allSides) : springls4(x, view, polygons, sides);
-  let withHarmonics = 0;
-  for (let k = 0; k < allSides; k++) withHarmonics += sideHarmonics[k] !== 0;
-  const scales = view("harmonicsScales", Uint8Array, withHarmonics);
-  const harmonicBytes = view("harmonics", Uint8Array, Math.ceil(withHarmonics * rest * x.harmonicsBits / 8));
-  const overflowView = doc.bufferViews[x.bufferViews.overflow];
-  const overflow = new Uint8Array(bin.buffer, overflowView.byteOffset || 0, overflowView.byteLength);
-
-  // Atlas pages: one layer each of a texture array as large as the largest.
-  const layers = [], layerOf = new Map();
-  for (const a of x.atlases) {
-    a.images.forEach((image, page) => {
-      layerOf.set(`${a.cells}/${page}`, layers.length);
-      layers.push({ cells: a.cells, page, uri: doc.images[image].uri, type: doc.images[image].mimeType });
-    });
-  }
-  const bitmaps = await Promise.all(layers.map(async l => createImageBitmap(new Blob([await zip.read(l.uri)], { type: l.type }),
-    { premultiplyAlpha: "none", colorSpaceConversion: "none" })));
-  const atlasWidth = Math.max(...bitmaps.map(b => b.width)), atlasHeight = Math.max(...bitmaps.map(b => b.height));
   const atlases = new Map(x.atlases.map(a => [a.cells, a]));
   // A tile's layer, and the texel up and left of its first cell: its border's, if it has one.
   const place = (n, tile) => {
@@ -1907,22 +1909,9 @@ async function loadZsoup(buffer, name) {
   const world = info.sceneUnits === 0, scale = world ? 1 / info.sceneScale : 1, shift = world ? info.sceneTranslation : [0, 0, 0];
   const dataWidth = 4096;
   const polyRows = Math.max(1, Math.ceil(polygons * 6 / dataWidth)), poly = new Float32Array(dataWidth * polyRows * 4);
-  const shRows = Math.max(1, Math.ceil(withHarmonics * 15 / dataWidth)), sh = new Float32Array(dataWidth * shRows * 4);
   const centersWorld = new Float32Array(polygons * 3);
-  const most = (1 << (x.harmonicsBits - 1)) - 1;
-  let bit = 0;
-  const bits = count => {
-    let v = 0;
-    for (let b = 0; b < count; b++, bit++) v |= ((harmonicBytes[bit >> 3] >> (bit & 7)) & 1) << b;
-    return v;
-  };
-  const sideRows = new Int32Array(allSides).fill(-1);
-  for (let k = 0, row = 0; k < allSides; k++) {
-    if (!sideHarmonics[k]) continue;
-    const s = x.harmonicsTop * Math.pow(2, -scales[row] / 16) / most;
-    for (let j = 0; j < rest; j++) sh[(row * 15 + Math.floor(j / 3)) * 4 + j % 3] = (bits(x.harmonicsBits) - most) * s; // rest[(b - 1) * 3 + c]
-    sideRows[k] = row++;
-  }
+  // The side whose cells each springl's sides show.
+  const shown = new Int32Array(polygons * 2);
   for (let p = 0; p < polygons; p++) {
     const o = p * 24;
     for (let a = 0; a < 3; a++) {
@@ -1940,9 +1929,52 @@ async function loadZsoup(buffer, name) {
       if (sideSizes[k] === 0 && sides === 2) k = p * sides + (1 - s);
       const n = sideSizes[k], at = o + 12 + s * 4;
       if (n > 0) poly.set([n, ...place(n, sideTiles[k])], at);
-      poly[o + 20 + s] = sideRows[k];
+      poly[o + 20 + s] = -1; // no harmonics, until they're in
+      shown[p * 2 + s] = k;
     }
   }
+  const sigma = Math.exp(x.logSigma) * scale, exponent = info.exponent;
+  const base = {
+    kind: "soup", name, bytes: buffer.byteLength, info, polygons, sides, withHarmonics: 0, overflowCells: x.overflowCells,
+    sigma, beyond: info.gridReach * sigma, blend: !!info.blendCells, exponent, j: fogMoments(exponent),
+    poly, polyRows, sh: new Float32Array(dataWidth * 4), shRows: 1, dataWidth, centers: centersWorld, layers,
+    count: polygons, shDegree: 0, overStep: 1 / 255,
+    rows: [["File", name], ["Size", mb(buffer.byteLength)], ["Format", `version ${x.version}`], ["Springls", polygons.toLocaleString()],
+      ["Sides", `${(polygons * sides).toLocaleString()}${sides === 2 ? " (two-sided)" : ""}`],
+      ["Atlas pages", `${layers.length} (${[...new Set(layers.map(l => l.cells))].join(", ")} cells)`]],
+  };
+  const none = (width, height) => new Int16Array(width * height * layers.length * 4); // no colors past 0 to 1
+  if (show) await show({ ...base, matcap: true, bitmaps: [], atlasWidth: 1, atlasHeight: 1, over: none(1, 1), decodeMs: performance.now() - t0 }, "Coloring the springls", 0.4);
+
+  const bitmaps = await bitmapsReady;
+  const atlasWidth = Math.max(...bitmaps.map(b => b.width)), atlasHeight = Math.max(...bitmaps.map(b => b.height));
+  const colored = { ...base, bitmaps, atlasWidth, atlasHeight };
+  if (show) await show({ ...colored, over: none(atlasWidth, atlasHeight), decodeMs: performance.now() - t0 }, "Adding the colors that change with the view", 0.7);
+
+  // Harmonics, for the sides that have them.
+  let withHarmonics = 0;
+  for (let k = 0; k < allSides; k++) withHarmonics += sideHarmonics[k] !== 0;
+  const scales = view("harmonicsScales", Uint8Array, withHarmonics);
+  const harmonicBytes = view("harmonics", Uint8Array, Math.ceil(withHarmonics * rest * x.harmonicsBits / 8));
+  const shRows = Math.max(1, Math.ceil(withHarmonics * 15 / dataWidth)), sh = new Float32Array(dataWidth * shRows * 4);
+  const most = (1 << (x.harmonicsBits - 1)) - 1;
+  let bit = 0;
+  const bits = count => {
+    let v = 0;
+    for (let b = 0; b < count; b++, bit++) v |= ((harmonicBytes[bit >> 3] >> (bit & 7)) & 1) << b;
+    return v;
+  };
+  const sideRows = new Int32Array(allSides).fill(-1);
+  for (let k = 0, row = 0; k < allSides; k++) {
+    if (!sideHarmonics[k]) continue;
+    const s = x.harmonicsTop * Math.pow(2, -scales[row] / 16) / most;
+    for (let j = 0; j < rest; j++) sh[(row * 15 + Math.floor(j / 3)) * 4 + j % 3] = (bits(x.harmonicsBits) - most) * s; // rest[(b - 1) * 3 + c]
+    sideRows[k] = row++;
+  }
+  // The renderers copied the springls when they were shown, so they can take their rows now.
+  for (let p = 0; p < polygons; p++) for (let s = 0; s < 2; s++) poly[p * 24 + 20 + s] = sideRows[shown[p * 2 + s]];
+  const overflowView = doc.bufferViews[x.bufferViews.overflow];
+  const overflow = new Uint8Array(bin.buffer, overflowView.byteOffset || 0, overflowView.byteLength);
 
   // The colors past 0 to 1, in the order the cells come: polygon, side, row, column, over sides with tiles.
   const over = new Int16Array(atlasWidth * atlasHeight * layers.length * 4);
@@ -1979,15 +2011,9 @@ async function loadZsoup(buffer, name) {
   }
   if (left > 0) throw new Error("The soup's colors past 0 to 1 don't match its cells");
 
-  const sigma = Math.exp(x.logSigma) * scale, exponent = info.exponent;
   return {
-    name, bytes: buffer.byteLength, info, polygons, sides, withHarmonics, overflowCells: x.overflowCells,
-    sigma, beyond: info.gridReach * sigma, blend: !!info.blendCells, exponent, j: fogMoments(exponent),
-    poly, polyRows, sh, shRows, dataWidth, centers: centersWorld, bitmaps, atlasWidth, atlasHeight, over, layers,
-    count: polygons, shDegree: info.shDegree, overStep: 1 / 255, decodeMs: performance.now() - t0,
-    rows: [["File", name], ["Size", mb(buffer.byteLength)], ["Format", `version ${x.version}`], ["Springls", polygons.toLocaleString()],
-      ["Sides", `${(polygons * sides).toLocaleString()}${sides === 2 ? " (two-sided)" : ""}`],
-      ["Atlas pages", `${layers.length} (${[...new Set(layers.map(l => l.cells))].join(", ")} cells)`],
+    ...colored, withHarmonics, sh, shRows, over, shDegree: info.shDegree, decodeMs: performance.now() - t0,
+    rows: [...base.rows,
       ["Harmonics", `degree ${info.shDegree}, ${withHarmonics.toLocaleString()} sides`],
       ["Colors past 0–1", `${x.overflowCells.toLocaleString()} cells`],
       ["Sigma", sigma.toPrecision(3)], ["Falloff", exponent === 0 ? "smoothstep" : `exponent ${exponent}`], ["Training step", info.step.toLocaleString()]],
@@ -2328,11 +2354,21 @@ function loadSplats(buffer, header, t0) {
 
 // n Gaussians as the renderers take them, from functions of a Gaussian's index: center[3], alpha, dc[3], scale[3] (logs),
 // rot[4] (w x y z, of any length) and rest(i, basis from 1, channel).
-function packSplats(name, size, n, degree, { center: [x, y, z], alpha: alphaOf, dc, scale, rot, rest }, about, t0) {
-  const bases = (degree + 1) ** 2, coefficients = (bases - 1) * 3, shTexels = Math.max(1, Math.ceil(coefficients / 8));
-  const dataWidth = 4096, splatRows = Math.max(1, Math.ceil(n * 4 / dataWidth)), shRows = Math.max(1, Math.ceil(n * shTexels / dataWidth));
-  const splat = new Float32Array(dataWidth * splatRows * 4), sh = new Uint32Array(dataWidth * shRows * 4);
-  const halves = new Uint16Array(sh.buffer), centers = new Float32Array(n * 3), C0 = 0.28209479177387814;
+function packSplats(name, size, n, degree, fns, about, t0) {
+  const s = packGaussians(name, size, n, fns, about, t0);
+  return degree > 0 ? withHarmonics(s, degree, fns.rest, t0) : s;
+}
+
+// The harmonics' room for n Gaussians of a degree: 8 halves a texel.
+function shRoom(n, degree, dataWidth) {
+  const shTexels = Math.max(1, Math.ceil(((degree + 1) ** 2 - 1) * 3 / 8)), shRows = Math.max(1, Math.ceil(n * shTexels / dataWidth));
+  return { shTexels, shRows, sh: new Uint32Array(dataWidth * shRows * 4) };
+}
+
+// The Gaussians without their harmonics (degree 0): each in its own base color from every side.
+function packGaussians(name, size, n, { center: [x, y, z], alpha: alphaOf, dc, scale, rot }, about, t0) {
+  const dataWidth = 4096, splatRows = Math.max(1, Math.ceil(n * 4 / dataWidth));
+  const splat = new Float32Array(dataWidth * splatRows * 4), centers = new Float32Array(n * 3), C0 = 0.28209479177387814;
   let opacitySum = 0;
   for (let i = 0; i < n; i++) {
     const px = x(i), py = y(i), pz = z(i), o = i * 16;
@@ -2350,12 +2386,20 @@ function packSplats(name, size, n, degree, { center: [x, y, z], alpha: alphaOf, 
     const thin = s[0] <= s[1] && s[0] <= s[2] ? 0 : s[1] <= s[2] ? 1 : 2; // its normal: the shortest axis
     splat.set([px, py, pz, alpha, cov(0, 0), cov(0, 1), cov(0, 2), cov(1, 1), cov(1, 2), cov(2, 2), R[thin], R[3 + thin],
       0.5 + C0 * dc[0](i), 0.5 + C0 * dc[1](i), 0.5 + C0 * dc[2](i), R[6 + thin]], o);
-    const h = i * shTexels * 8;
-    for (let b = 1; b < bases; b++) for (let c = 0; c < 3; c++) halves[h + (b - 1) * 3 + c] = toHalf(rest(i, b, c));
   }
   const rows = [["File", name], ["Size", mb(size)], ["Gaussians", n.toLocaleString()], ...about, ["Mean opacity", (opacitySum / n).toFixed(3)]];
-  return { kind: "splats", name, count: n, centers, splat, splatRows, sh, shRows, shTexels, dataWidth, shDegree: degree, rows,
+  return { kind: "splats", name, count: n, centers, splat, splatRows, ...shRoom(n, 0, dataWidth), dataWidth, shDegree: 0, rows,
     decodeMs: performance.now() - t0 };
+}
+
+// The same Gaussians with their harmonics to a degree, from rest(i, basis from 1, channel).
+function withHarmonics(s, degree, rest, t0) {
+  const n = s.count, bases = (degree + 1) ** 2, room = shRoom(n, degree, s.dataWidth), halves = new Uint16Array(room.sh.buffer);
+  for (let i = 0; i < n; i++) {
+    const h = i * room.shTexels * 8;
+    for (let b = 1; b < bases; b++) for (let c = 0; c < 3; c++) halves[h + (b - 1) * 3 + c] = toHalf(rest(i, b, c));
+  }
+  return { ...s, ...room, shDegree: degree, decodeMs: performance.now() - t0 };
 }
 
 // ---------- SPZ: compressed Gaussian splats ----------
@@ -2369,8 +2413,9 @@ function halfToFloat(h) {
 // Niantic's SPZ (github.com/nianticlabs/spz), versions 1 to 3: a gzip of a 16-byte header, then each kind of value for all the
 // splats in turn (antsy-library's src/splat/SplatSpz.cpp writes version 3 and has the layout). Version 4 is zstd, which browsers
 // can't be counted on to read. Its axes are x right, y up, z back: a PLY's turned half around x, so y and z change sign, and with
-// them the harmonics odd in y and z together.
-async function loadSpz(buffer, name) {
+// them the harmonics odd in y and z together. show(scene, what's next, fraction) draws the splats in their base colors while
+// their harmonics are decoded.
+async function loadSpz(buffer, name, show) {
   const t0 = performance.now(), size = buffer.byteLength;
   const damaged = () => new Error(`${name} is damaged or cut short`);
   let bytes = new Uint8Array(buffer);
@@ -2411,11 +2456,14 @@ async function loadSpz(buffer, name) {
     of[largest] = Math.sqrt(Math.max(0, 1 - squares));
     q[i * 4] = of[3]; q[i * 4 + 1] = of[0]; q[i * 4 + 2] = -of[1]; q[i * 4 + 3] = -of[2];
   }
-  return packSplats(name, size, n, degree, {
+  const flat = packGaussians(name, size, n, {
     center, alpha: i => bytes[alphas + i] / 255,
     dc: [0, 1, 2].map(c => i => (bytes[colors + i * 3 + c] / 255 - 0.5) / 0.15), scale: [0, 1, 2].map(a => i => bytes[scales + i * 3 + a] / 16 - 10),
-    rot: [0, 1, 2, 3].map(k => i => q[i * 4 + k]), rest: (i, b, c) => flipSh[b] * (bytes[harmonics + (i * per + b - 1) * 3 + c] - 128) / 128,
+    rot: [0, 1, 2, 3].map(k => i => q[i * 4 + k]),
   }, [["Format", `SPZ version ${version}`], ["Harmonics", `degree ${degree}${fileDegree > degree ? ` (of the file's ${fileDegree})` : ""}`]], t0);
+  if (degree === 0) return flat;
+  if (show) await show(flat, "Adding the colors that change with the view", 0.5);
+  return withHarmonics(flat, degree, (i, b, c) => flipSh[b] * (bytes[harmonics + (i * per + b - 1) * 3 + c] - 128) / 128, t0);
 }
 
 function loadMesh(buffer, header, t0) {
@@ -3334,10 +3382,88 @@ function loadCameras(buffer, name) {
     return { name: String(c.img_name || i), center: c.position, right: [r0[0], r1[0], r2[0]], down: [r0[1], r1[1], r2[1]], forward: [r0[2], r1[2], r2[2]],
       width: c.width, height: c.height, fx: c.fx, fy: c.fy, cx: or(c.cx, c.width / 2), cy: or(c.cy, c.height / 2), near: or(c.near, null), far: or(c.far, null) };
   });
+  return captureOf(list, name);
+}
+
+// A capture of cameras: each a name, center, right, down and forward (in the world), width, height, fx, fy, cx, cy, near, far.
+function captureOf(list, name) {
   const at = cameraFrame(list), ends = [...list.map(c => c.center), at.center];
   const size = Math.hypot(...[0, 1, 2].map(a => { let low = Infinity, high = -Infinity; for (const p of ends) { low = Math.min(low, p[a]); high = Math.max(high, p[a]); } return high - low; }));
   return { kind: "cameras", name, list, ...at, size: at.distance ? size : 1, spacing: medianSpacing(list), ranges: list.filter(c => c.near != null && c.far != null).length };
 }
+
+// ---------- A camera calibration (OpenCV's .yml) ----------
+// The top level of an OpenCV FileStorage YAML: each key's number, string or matrix (!!opencv-matrix: rows, cols, dt and its
+// data, row by row with the channels together). Nested maps and sequences other than a matrix's data are skipped.
+function readOpenCvYaml(text, name) {
+  const lines = text.replace(/^\uFEFF/, "").split(/\r?\n/), out = new Map();
+  const scalar = v => {
+    v = v.replace(/\s+#.*$/, "").trim();
+    if (/^".*"$|^'.*'$/.test(v)) return v.slice(1, -1);
+    return v !== "" && Number.isFinite(Number(v)) ? Number(v) : v;
+  };
+  for (let i = 0; i < lines.length; i++) {
+    const m = /^([A-Za-z_][\w.-]*)\s*:\s*(.*)$/.exec(lines[i]); // a key at the top level, not indented
+    if (!m) continue;
+    const key = m[1], rest = m[2].trim();
+    if (!rest.startsWith("!!opencv-matrix")) { if (rest && !rest.startsWith("!!") && !/^[[{]/.test(rest)) out.set(key.toLowerCase(), scalar(rest)); continue; }
+    // A matrix: its fields on the indented lines after it, its data in brackets, over as many lines as it takes.
+    const fields = {};
+    let data = null;
+    for (i++; i < lines.length && /^\s+\S|^\s*$/.test(lines[i]); i++) {
+      const f = /^\s+(\w+)\s*:\s*(.*)$/.exec(lines[i]);
+      if (!f) continue;
+      if (f[1] !== "data") { fields[f[1]] = scalar(f[2]); continue; }
+      let list = f[2];
+      while (!list.includes("]") && i + 1 < lines.length) list += " " + lines[++i];
+      data = list.replace(/^\s*\[|\].*$/g, "").split(",").map(v => v.trim()).filter(v => v !== "").map(Number);
+    }
+    i--;
+    const channels = parseInt(String(fields.dt), 10) || 1;
+    if (!(fields.rows >= 0 && fields.cols >= 0) || !data || data.length !== fields.rows * fields.cols * channels || !data.every(Number.isFinite))
+      throw new Error(`${name}: ${key} isn't a whole matrix (rows, cols, dt and as many numbers as they say)`);
+    out.set(key.toLowerCase(), { rows: fields.rows, cols: fields.cols, channels, data });
+  }
+  return out;
+}
+
+// A rotation vector's matrix (Rodrigues'), by rows.
+function rodrigues([x, y, z]) {
+  const t = Math.hypot(x, y, z);
+  if (t < 1e-12) return [1, 0, 0, 0, 1, 0, 0, 0, 1];
+  const a = x / t, b = y / t, c = z / t, cos = Math.cos(t), sin = Math.sin(t), k = 1 - cos;
+  return [cos + k * a * a, k * a * b - sin * c, k * a * c + sin * b,
+    k * a * b + sin * c, cos + k * b * b, k * b * c - sin * a,
+    k * a * c - sin * b, k * b * c + sin * a, cos + k * c * c];
+}
+
+// OpenCV's camera calibration sample (samples/cpp/calibration.cpp, tutorial_code/calib3d/camera_calibration), in its
+// output's names, old (Camera_Matrix, image_Width, Extrinsic_Parameters) or new (camera_matrix, image_width,
+// extrinsic_parameters): one camera, and each view's pose as a rotation vector and a translation, from the board to the
+// camera. Each view is a camera of the capture, in the board's units and axes (the board in its z = 0 plane), with OpenCV's
+// axes for the camera (x right, y down, z forward). Distortion is ignored.
+function loadCalibration(buffer, name) {
+  const yaml = readOpenCvYaml(new TextDecoder().decode(buffer), name);
+  const K = yaml.get("camera_matrix"), width = yaml.get("image_width"), height = yaml.get("image_height"), poses = yaml.get("extrinsic_parameters");
+  const known = "OpenCV's camera calibration output (camera_matrix, image_width, image_height and extrinsic_parameters)";
+  if (!K || !K.data || K.rows !== 3 || K.cols !== 3 || K.channels !== 1) throw new Error(`${name} has no camera_matrix of 3 by 3: soupy reads ${known}`);
+  if (!(width > 0 && height > 0)) throw new Error(`${name} has no image_width and image_height: soupy reads ${known}`);
+  if (!poses || !poses.data) throw new Error(`${name} has the camera but no extrinsic_parameters, the views' poses: calibrate with them written (-oe in OpenCV's calibration sample)`);
+  if (poses.cols * poses.channels !== 6) throw new Error(`${name}: extrinsic_parameters has ${poses.cols * poses.channels} numbers a view, not 6 (a rotation vector and a translation)`);
+  if (!poses.rows) throw new Error(`${name} has no views`);
+  const [fx, , cx, , fy, cy] = K.data;
+  if (!(fx > 0 && fy > 0)) throw new Error(`${name}: camera_matrix's focal lengths aren't above 0`);
+  const list = [];
+  for (let v = 0; v < poses.rows; v++) {
+    const e = poses.data.slice(v * 6, v * 6 + 6), R = rodrigues(e.slice(0, 3)), t = e.slice(3);
+    // World to camera: x_camera = R x + t. The center is -Rᵀt, and the camera's axes in the world are R's rows.
+    const center = [0, 1, 2].map(a => -(R[a] * t[0] + R[3 + a] * t[1] + R[6 + a] * t[2]));
+    list.push({ name: `view ${v}`, center, right: R.slice(0, 3), down: R.slice(3, 6), forward: R.slice(6, 9),
+      width, height, fx, fy, cx, cy, near: null, far: null });
+  }
+  return captureOf(list, name);
+}
+
 const middleOf = v => { v.sort((a, b) => a - b); return v[Math.floor(v.length / 2)]; };
 function medianSpacing(list) {
   const some = list.length > 2000 ? list.filter((c, i) => i % Math.ceil(list.length / 2000) === 0) : list;
@@ -3611,7 +3737,7 @@ function depthRange(s, R, T) {
 }
 
 // ---------- Drawing ----------
-const settings = { mode: 0, outline: false, lineWidth: -1, pointSize: 0, pointShape: 0, spin: false, spinSpeed: 20, normalize: true, fill: 12, fillMoving: false, frustums: true, depthFrustums: false, frustumSize: 0, orbitPath: false, cells: false, harmonics: true, degree: 3, overflow: true, opacity: 1, blur: 0.3, background: [0, 0, 0], scale: 1,
+const settings = { mode: 0, outline: false, lineWidth: -1, pointSize: 0, pointShape: 0, spin: false, spinSpeed: 20, normalize: true, fill: 4, frustums: true, depthFrustums: false, frustumSize: 0, orbitPath: false, cells: false, harmonics: true, degree: 3, overflow: true, opacity: 1, blur: 0.3, background: [0, 0, 0], scale: 1,
   meshletOutline: true, uvGrid: false, uvCells: 16, lodAuto: true, lodError: 1, lodLevel: 0, lodSweep: false };
 let renderer = null, scene = null, dirty = true, frames = [];
 
@@ -3641,14 +3767,11 @@ function projection() {
 }
 
 // Gaps fill once the view has been the same for this long, in milliseconds, unless they fill in every frame.
-const Settle = 150;
-let lastView = "", movedAt = null; // the last draw's camera and size, and when they last changed (null once they've settled)
 function draw() {
   if (!renderer) return;
   resize();
   const W = canvas.width, H = canvas.height;
-  const { R, T, eye, lens } = projection(), viewNow = [...R, ...T, ...lens, W, H].join();
-  if (viewNow !== lastView) { lastView = viewNow; movedAt = performance.now(); }
+  const { R, T, eye, lens } = projection();
   const s = scene, soup = s && s.kind === "soup", meshlets = s && s.kind === "meshlets";
   if (meshlets) {
     if (!lodCamera.frozen) Object.assign(lodCamera, { eye: [...eye], scale: lens[1] });
@@ -3656,13 +3779,13 @@ function draw() {
     showDrawn(s);
   }
   // The radius in the canvas's pixels: the slider's is in the page's.
-  const fills = soup && renderer.keepsCoverage && settings.fill > 0 && (settings.fillMoving || movedAt === null) && !settings.outline && !settings.cells;
+  const fills = soup && renderer.keepsCoverage && settings.fill > 0 && !settings.outline && !settings.cells;
   renderer.draw({
     normalize: soup && settings.normalize,
     fill: fills ? Math.max(1, Math.round(settings.fill * W / (canvas.clientWidth || W))) : 0,
     cut: meshlets ? s.cut : null, meshletWidth: meshlets && settings.meshletOutline ? OutlineRatio * lineWidthOf(s) : 0,
     uvCells: meshlets && s.hasUvs && settings.uvGrid ? settings.uvCells : 0,
-    R, T, eye, lens, W, H, background: settings.background, mode: settings.mode, outline: settings.outline && !(meshlets && s.hasUvs && settings.uvGrid),
+    R, T, eye, lens, W, H, background: settings.background, mode: s && s.matcap && settings.mode === 0 ? 1 : settings.mode, outline: settings.outline && !(meshlets && s.hasUvs && settings.uvGrid),
     cells: soup && settings.cells, blend: soup && s.blend, overflow: settings.overflow, opacity: settings.opacity, blur: settings.blur,
     sigma: soup ? s.sigma : 1, exponent: soup ? s.exponent : 2, beyond: soup ? s.beyond : 0, j: soup ? s.j : [1, 1, 1],
     bases: s && settings.harmonics ? (Math.min(settings.degree, s.shDegree) + 1) ** 2 : 1, shTexels: s && s.shTexels || 0,
@@ -3696,7 +3819,6 @@ function loop(now) {
   }
   move(dt);
   sweep(dt);
-  if (movedAt !== null && now - movedAt >= Settle) { movedAt = null; dirty = true; }
   if (dirty) {
     dirty = false;
     try { draw(); } catch (e) { console.error(e); $("error").textContent = e.message; }
@@ -3761,16 +3883,18 @@ function showStats() {
   $("stats").innerHTML = rows.map(([k, v]) => `<dt title="${k}">${k}</dt><dd title="${v}">${v}</dd>`).join("");
 }
 
-// A .zsoup (a zip), a .ply, an .spz or a .mlod, by its first bytes.
-async function load(buffer, name) {
+// A .zsoup (a zip), a .ply, an .spz or a .mlod, by its first bytes. A .zsoup or an .spz calls show(scene, what's next, fraction)
+// with what it has so far, before it's done.
+async function load(buffer, name, show) {
   const head = new TextDecoder("latin1").decode(new Uint8Array(buffer, 0, Math.min(5, buffer.byteLength)));
-  if (head.startsWith("PK")) return { ...await loadZsoup(buffer, name), kind: "soup" };
+  if (head.startsWith("PK")) return loadZsoup(buffer, name, show);
   if (head.startsWith("ply")) return loadPly(buffer, name);
   const [b0, b1] = new Uint8Array(buffer, 0, Math.min(2, buffer.byteLength));
-  if ((b0 === 0x1f && b1 === 0x8b) || head.startsWith("NGSP")) return loadSpz(buffer, name); // gzip, or unzipped already (or version 4)
+  if ((b0 === 0x1f && b1 === 0x8b) || head.startsWith("NGSP")) return loadSpz(buffer, name, show); // gzip, or unzipped already (or version 4)
   if (head.slice(1) === "MLOD" || head.slice(1) === "DOLM") return loadMlod(buffer, name); // after a byte for the byte order
   if (/^\s*[[{]/.test(head.replace("\u00ef\u00bb\u00bf", ""))) return loadCameras(buffer, name); // after a byte order mark, if any
-  throw new Error(`${name} isn't a .zsoup (a zip), a .ply, an .spz, a .mlod or a cameras.json`);
+  if (head.replace("\u00ef\u00bb\u00bf", "").startsWith("%YAM") || /\.ya?ml$/i.test(name)) return loadCalibration(buffer, name);
+  throw new Error(`${name} isn't a .zsoup (a zip), a .ply, an .spz, a .mlod, a cameras.json or an OpenCV calibration .yml`);
 }
 
 // ---------- Loading progress ----------
@@ -3828,7 +3952,7 @@ async function readAll(stream, total, name, verb) {
 
 // Several files at once: a scene and its capture's cameras.
 async function openFiles(files) {
-  const cameras = files.filter(f => /\.json$/i.test(f.name)), scenes = files.filter(f => !cameras.includes(f));
+  const cameras = files.filter(f => /\.(json|ya?ml)$/i.test(f.name)), scenes = files.filter(f => !cameras.includes(f));
   if (scenes.length) await openFile(scenes[0]);
   if (cameras.length && !(scenes.length && $("error").textContent)) await openFile(cameras[0]);
 }
@@ -3872,43 +3996,67 @@ function showExample() {
   $("example").value = [...$("example").options].some(o => o.value === name) ? name : "";
 }
 
+// The open in progress: opening another file, or closing this one, makes it stop at its next stage.
+let opening = 0;
+const Superseded = new Error("another file was opened");
+
 async function open(buffer, name, example = false) {
+  const ticket = ++opening, current = () => { if (ticket !== opening) throw Superseded; };
   $("error").textContent = "";
   showProgress(name, `Decoding ${mb(buffer.byteLength)}`, null);
   await painted();
+  let first = null; // the first of this file's scenes that was drawn: the camera is framed on it, and only once
+  // A scene in place of the one before it. The first takes the camera; the rest keep it as it is, moved or not.
+  const place = s => {
+    if (first) Object.assign(s, { bounds: first.bounds, feature: first.feature });
+    else { s.bounds = s.bounds || bounds(s); s.feature = featureSize(s); }
+    renderer.upload(s);
+    s.example = example;
+    scene = s;
+    if (!first) {
+      first = s;
+      showExample();
+      camera.fixed = null;
+      // A capture's cameras stay for the next scene, which may be another of the same capture; not for an example.
+      if (example && capture) setCapture(null);
+      camera.up = upOf($("up").value);
+      frame();
+      if (capture) showCapture();
+      const params = new URLSearchParams(location.search);
+      if (params.has("camera")) {
+        const values = params.get("camera").split(",").map(Number);
+        if (values.length !== 13 || values.some(v => !Number.isFinite(v))) throw new Error("camera= takes 13 numbers: qw,qx,qy,qz,tx,ty,tz,fx,fy,cx,cy,width,height");
+        useColmap(values);
+      }
+      showLineWidth();
+      showPointSize();
+    }
+    showInfo(s);
+    dirty = true;
+  };
+  // What a loader has so far, drawn while it goes on with the rest.
+  const show = async (s, next, fraction) => {
+    current();
+    place(s);
+    showProgress(name, next, fraction);
+    await painted();
+    current();
+  };
   try {
-    const s = await load(buffer, name);
+    const s = await load(buffer, name, show);
+    current();
     if (s.kind === "cameras") {
       setCapture(s);
       hideProgress();
       return;
     }
-    s.bounds = s.bounds || bounds(s);
-    s.feature = featureSize(s);
-    showProgress(name, "Uploading to the GPU", null);
+    showProgress(name, "Uploading to the GPU", first ? 0.95 : null);
     await painted();
-    renderer.upload(s);
-    s.example = example;
-    scene = s;
-    showExample();
-    camera.fixed = null;
-    // A capture's cameras stay for the next scene, which may be another of the same capture; not for an example.
-    if (example && capture) setCapture(null);
-    camera.up = upOf($("up").value);
-    frame();
-    if (capture) showCapture();
-    const params = new URLSearchParams(location.search);
-    if (params.has("camera")) {
-      const values = params.get("camera").split(",").map(Number);
-      if (values.length !== 13 || values.some(v => !Number.isFinite(v))) throw new Error("camera= takes 13 numbers: qw,qx,qy,qz,tx,ty,tz,fx,fy,cx,cy,width,height");
-      useColmap(values);
-    }
-    showInfo(s);
-    showLineWidth();
-    showPointSize();
+    current();
+    place(s);
     hideProgress();
-    dirty = true;
   } catch (e) {
+    if (e === Superseded) return; // the newer one shows its own progress
     console.error(e);
     $("error").textContent = e.message;
     hideProgress();
@@ -3917,6 +4065,7 @@ async function open(buffer, name, example = false) {
 
 // Back to the empty page: no scene, and no cameras, as opening an example takes them away too.
 function clearScene() {
+  opening++; // a file still opening stops
   renderer.upload(null);
   scene = null;
   if (capture) setCapture(null);
@@ -4010,7 +4159,6 @@ bind("opacity", t => { settings.opacity = Number(t.value); $("opacityOut").textC
 bind("blur", t => { settings.blur = Number(t.value); $("blurOut").textContent = settings.blur.toFixed(2); });
 bind("normalize", t => settings.normalize = t.checked);
 bind("fill", t => { settings.fill = Number(t.value); $("fillOut").textContent = `${settings.fill} px`; });
-bind("fillMoving", t => settings.fillMoving = t.checked);
 bind("background", t => settings.background = [1, 3, 5].map(i => parseInt(t.value.slice(i, i + 2), 16) / 255));
 bind("fov", t => { camera.fov = Number(t.value); showFov(); leaveFixed(); });
 bind("up", t => { camera.up = upOf(t.value); leaveFixed(); if (scene || capture) frame(); });
@@ -4134,7 +4282,7 @@ async function start() {
     capture: snapshot, get cameras() { return capture; }, projection, camera, settings, setMode, redraw: () => { dirty = true; },
   };
   showStats();
-  if (!renderer.keepsCoverage) for (const id of ["normalize", "fill", "fillMoving"]) { $(id).disabled = true; $(id).title = "This needs WebGPU, or WebGL2 with float targets"; }
+  if (!renderer.keepsCoverage) for (const id of ["normalize", "fill"]) { $(id).disabled = true; $(id).title = "This needs WebGPU, or WebGL2 with float targets"; }
   const file = params.get("file");
   listExamples();
   if (file) await openUrl(file);

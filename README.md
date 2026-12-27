@@ -10,6 +10,14 @@ describes the formats and the other options.
 A `.zsoup` is antsy-library's compressed springl soup, `gsoup.CompressSpringlSoup`'s output. Versions 3 and 4 of the format
 open; version 4 takes a little over half of what version 3 does, both without the mesh for other programs. `node tests/zsoup.mjs` checks both in Chrome, with WebGL2 and WebGPU (Node 22 or later).
 
+A `.zsoup` or an `.spz` shows before it's all decoded, and sharpens in stages, under a see-through progress box:
+
+- A `.zsoup`'s springls first take their shapes, in matcap, then their atlas pages' colors, then their view-dependent color and
+  their colors past 0 to 1.
+- An `.spz`'s Gaussians first show in their base colors, then with their view-dependent color.
+
+The camera is framed on the first stage and stays where you put it after that, so you can look around while it loads.
+
 Gaussian splats open from a 3DGS `.ply` or from an `.spz`, [Niantic's compressed splats](https://github.com/nianticlabs/spz), in
 its gzip versions, 1 to 3. antsy-library's `gsoup.CompressSplats` writes them, about a tenth of the PLY's size. Version 4, which is
 zstd, doesn't open. `node tests/spz.mjs` checks this in Chrome, with WebGL2 and WebGPU (Node 22 or later).
@@ -25,9 +33,8 @@ antsy-library has this repo as a submodule, `external/soupy-viewer`.
 
 - Ignore background, on at first, divides the springls' colors by how much of each pixel they cover, so the background shows
   only where there are none. Soups are trained over black, where what covers little is dark: turn it off to see them that way.
-- Fill gaps closes the empty gaps between springls, up to about twice its radius wide, once the camera is still. The colors
-  around a gap spread into it a pixel at a time, as gutters are filled in texture maps. 0 turns it off.
-- Fill while moving, off at first, fills them in every frame.
+- Fill gaps, 4 px at first, closes the empty gaps between springls, up to about twice its radius wide, in every frame. The
+  colors around a gap spread into it a pixel at a time, as gutters are filled in texture maps. 0 turns it off.
 
 Colors blend between the centers of a springl's cells if its file says it was trained that way (`grid_blend` in a PLY's
 `soup_info`, `blendCells` in a .zsoup). Otherwise each cell is a square of one color.
@@ -39,6 +46,12 @@ Colors blend between the centers of a springl's cells if its file says it was tr
 Open a `cameras.json` with a scene, before or after it, drop both at once, or pass `&cameras=<url>`. It's 3DGS's layout, as
 gsoup's COLMAP nodes write it: an array of cameras, each with `position`, `rotation` (camera to world, by rows), `width`,
 `height`, `fx` and `fy`, and optionally `img_name`, `cx`, `cy`, `near` and `far`.
+
+A camera calibration in OpenCV's `.yml` opens the same way, as its calibration sample writes it
+(`samples/cpp/calibration.cpp`, or `tutorial_code/calib3d/camera_calibration`): `camera_matrix`, `image_width`,
+`image_height`, and `extrinsic_parameters`, each view's rotation vector and translation from the board to the camera. Each
+view is drawn as a camera, in the board's units and axes, with the board in its z = 0 plane. Distortion is ignored. The views'
+poses are only written if the calibration is asked to (`-oe`). `node tests/opencv-yml.mjs` checks it in Chrome.
 
 - Each camera is drawn as a frustum, as in gsoup's viewer, or from its near to its far plane.
 - Click a camera's center, the blue ball, to see the scene as its photo does, from the same pose and with the same field of
