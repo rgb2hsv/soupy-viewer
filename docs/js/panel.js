@@ -1,9 +1,13 @@
-// Panel.
+// The panel: what the file says, and the settings that go with it.
 "use strict";
 
-function showInfo(s) {
-  const rows = [...s.rows, ["Decoded in", `${s.decodeMs.toFixed(0)} ms`]];
+// What the file says, and how long it took: to decode, or for one that's drawn as it comes, all of it once it's there.
+function showRows(s) {
+  const rows = [...s.rows, ...(s.decodeMs != null ? [["Decoded in", `${s.decodeMs.toFixed(0)} ms`]] : []), ...(s.loadMs != null ? [["Loaded in", `${(s.loadMs / 1000).toFixed(1)} s`]] : [])];
   $("info").innerHTML = rows.map(([k, v]) => { const t = String(v).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/"/g, "&quot;"); return `<dt title="${k}">${k}</dt><dd title="${t}">${t}</dd>`; }).join("");
+}
+function showInfo(s) {
+  showRows(s);
   const degree = $("degree");
   degree.innerHTML = "";
   for (let d = 0; d <= s.shDegree; d++) degree.add(new Option(d === 0 ? "0 (none)" : String(d), d));

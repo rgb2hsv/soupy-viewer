@@ -1,22 +1,38 @@
 # soupy-viewer
 
-Soupy Viewer is a single page with no dependencies, [`docs/index.html`](docs/index.html), that draws gsoup's scenes in a
+Soupy Viewer is a page with no dependencies, [`docs/index.html`](docs/index.html), that draws gsoup's scenes in a
 browser: `.zsoup` files, soup PLYs, Gaussian splats, meshes, point clouds and meshlet hierarchies (`.mlod`). It uses WebGPU
 when the browser has it, and WebGL2 otherwise (or with `?renderer=webgl`).
 
 Open the page and drop a file on it, or serve the folder and pass `?file=<url>`. The comment at the top of the page
 describes the formats and the other options.
 
-A `.zsoup` is antsy-library's compressed springl soup, `gsoup.CompressSpringlSoup`'s output. Versions 3 and 4 of the format
-open; version 4 takes a little over half of what version 3 does, both without the mesh for other programs. `node tests/zsoup.mjs` checks both in Chrome, with WebGL2 and WebGPU (Node 22 or later).
+The page's styles are in `docs/css` and its scripts in `docs/js`, one for each part: opening files, the camera, drawing, the
+panel. Each file format has a script in `docs/js/formats`, each renderer one in `docs/js/renderers`, and their shaders are in
+`docs/js/shaders`. They're plain scripts rather than modules, so the page still opens from a disk. To put it all in one file, as
+antsy-agent does:
 
-A `.zsoup` or an `.spz` shows before it's all decoded, and sharpens in stages, under a see-through progress box:
+```bash
+node scripts/single-file.mjs soupy.html
+```
 
-- A `.zsoup`'s springls first take their shapes, in matcap, then their atlas pages' colors, then their view-dependent color and
-  their colors past 0 to 1.
-- An `.spz`'s Gaussians first show in their base colors, then with their view-dependent color.
+A `.zsoup` is antsy-library's compressed springl soup, `gsoup.CompressSpringlSoup`'s output. Versions 3 to 5 of the format
+open. `node tests/zsoup.mjs` checks them in Chrome, with WebGL2 and WebGPU (Node 22 or later).
 
-The camera is framed on the first stage and stays where you put it after that, so you can look around while it loads.
+A `.zsoup` is drawn as it downloads, under a see-through progress box:
+
+- Its springls appear 32,768 at a time, region by region, in matcap.
+- Each takes its colors once its atlas page is in. The pages with the fewest cells a springl come first, as they're the smallest
+  and cover the most.
+- Their view-dependent color and their colors past 0 to 1 come last.
+
+That's version 5, whose parts are in this order. Versions 3 and 4 open the same way, but all their springls and harmonics come
+before the first page, so they show later. If the download breaks off, the page says so and keeps what came. Opening another file
+stops it. `node tests/stream.mjs` checks all this.
+
+An `.spz` is drawn once it's downloaded, in its Gaussians' base colors, then with their view-dependent color.
+
+The camera is framed at the start and stays where you put it after that, so you can look around while a file loads.
 
 Gaussian splats open from a 3DGS `.ply` or from an `.spz`, [Niantic's compressed splats](https://github.com/nianticlabs/spz), in
 its gzip versions, 1 to 3. antsy-library's `gsoup.CompressSplats` writes them, about a tenth of the PLY's size. Version 4, which is

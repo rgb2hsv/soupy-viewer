@@ -1,9 +1,10 @@
-// Drawing.
+// Drawing: what each frame is drawn with, and when there is something new to draw.
 "use strict";
 
 const settings = { mode: 0, outline: false, lineWidth: -1, pointSize: 0, pointShape: 0, spin: false, spinSpeed: 20, normalize: true, fill: 4, frustums: true, depthFrustums: false, frustumSize: 0, orbitPath: false, cells: false, harmonics: true, degree: 3, overflow: true, opacity: 1, blur: 0.3, background: [0, 0, 0], scale: 1,
   meshletOutline: true, uvGrid: false, uvCells: 16, lodAuto: true, lodError: 1, lodLevel: 0, lodSweep: false };
-let renderer = null, scene = null, dirty = true, frames = [];
+// `dirty` when the view has to be drawn again now, `grown` when it's only that more of its file has come.
+let renderer = null, scene = null, dirty = true, grown = false, frames = [];
 
 function resize() {
   const box = $("view").getBoundingClientRect();
@@ -46,7 +47,7 @@ function draw() {
   const fills = soup && renderer.keepsCoverage && settings.fill > 0 && !settings.outline && !settings.cells;
   // Only a soup's own colors: its shading isn't what it was trained to look like, and lines would blur with it. In the canvas's
   // pixels, as it was in the photos'.
-  const mode = s && s.matcap && settings.mode === 0 ? 1 : settings.mode;
+  const mode = settings.mode;
   const blurs = soup && renderer.keepsCoverage && mode === 0 && !settings.outline && !settings.cells;
   renderer.draw({
     normalize: soup && settings.normalize,
@@ -55,7 +56,7 @@ function draw() {
     cut: meshlets ? s.cut : null, meshletWidth: meshlets && settings.meshletOutline ? OutlineRatio * lineWidthOf(s) : 0,
     uvCells: meshlets && s.hasUvs && settings.uvGrid ? settings.uvCells : 0,
     R, T, eye, lens, W, H, background: settings.background, mode, outline: settings.outline && !(meshlets && s.hasUvs && settings.uvGrid),
-    cells: soup && settings.cells, blend: soup && s.blend, overflow: settings.overflow, opacity: settings.opacity, blur: settings.blur,
+    partial: soup && s.partial, cells: soup && settings.cells, blend: soup && s.blend, overflow: settings.overflow, opacity: settings.opacity, blur: settings.blur,
     sigma: soup ? s.sigma : 1, exponent: soup ? s.exponent : 2, beyond: soup ? s.beyond : 0, j: soup ? s.j : [1, 1, 1],
     bases: s && settings.harmonics ? (Math.min(settings.degree, s.shDegree) + 1) ** 2 : 1, shTexels: s && s.shTexels || 0,
     depthRange: s && settings.mode === 3 ? depthRange(s, R, T) : [0, 1],
@@ -76,7 +77,7 @@ function sweep(dt) {
   if (level !== settings.lodLevel) { settings.lodLevel = level; showLod(); dirty = true; }
 }
 
-let lastFrame = null;
+let lastFrame = null, drewAt = 0, busyAt = 0; // the last draw's start, and when the GPU was last seen at it
 function loop(now) {
   const dt = lastFrame == null ? 0 : Math.min(0.1, (now - lastFrame) / 1000);
   lastFrame = now;
@@ -88,8 +89,13 @@ function loop(now) {
   }
   move(dt);
   sweep(dt);
+  // More of a file that's still coming shows every 100 ms, or once the GPU has been free twice as long as the last draw took, so that
+  // a slow one doesn't hold up the file.
+  if (renderer.busy) busyAt = now;
+  if (grown && now - drewAt > 100 && now - busyAt > 2 * (busyAt - drewAt)) dirty = true;
   if (dirty) {
-    dirty = false;
+    dirty = grown = false;
+    drewAt = busyAt = now;
     try { draw(); } catch (e) { console.error(e); $("error").textContent = e.message; }
     frames.push(now);
     while (frames.length && frames[0] < now - 1000) frames.shift();

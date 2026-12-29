@@ -1,4 +1,4 @@
-// Input.
+// Input: the mouse, keys, dropped files, and the controls of the panel and toolbar.
 "use strict";
 
 const view = $("view");
@@ -125,13 +125,10 @@ $("file").addEventListener("change", e => {
   openFiles(files);
 });
 $("badge").src = $("icon").href;
-$("example").addEventListener("change", async e => {
-  const menu = e.target, name = menu.value;
-  if (!name) { clearScene(); return; } // None, with an example open
-  menu.disabled = true; // one download at a time
-  await openUrl(`examples/${encodeURIComponent(name)}`);
-  menu.disabled = false;
-  showExample(); // if it didn't open, the scene before it is still there
+$("example").addEventListener("change", e => {
+  const name = e.target.value;
+  if (name) openUrl(`examples/${encodeURIComponent(name)}`); // in place of one that's still coming, if any
+  else clearScene(); // None, with an example open
 });
 const setMode = m => { settings.mode = m; $("mode").value = String(m); showMode(); dirty = true; };
 // WASD moves the camera (and the point it orbits) while held: W and S along the view, A and D across it, Q and E down

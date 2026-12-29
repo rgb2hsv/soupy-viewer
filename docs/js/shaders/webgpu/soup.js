@@ -203,6 +203,8 @@ fn fragmentMain(i: Out) -> @location(0) vec4f {
   else if (mode == 3u) { color = depthColor(hit.z); }
   else {
     if (i.tile.x == 0.0) { color = max(0.5 + i.harmonic, vec3f(0.0)); }
+    // A page that isn't in yet is empty.
+    else if (V.flags.w > 0.0 && textureLoad(atlas, vec2i(i.tile.zw) + 1, i32(i.tile.y), 0).a == 0.0) { color = matcap(normalize(i.normalCamera)); }
     else if (V.counts.w > 0u) {
       let at = clamp(uv - 0.5, vec2f(0.0), vec2f(f32(n - 1)));
       let low = floor(at);

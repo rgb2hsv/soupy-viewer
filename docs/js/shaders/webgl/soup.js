@@ -124,6 +124,7 @@ uniform vec2 uSize, uDepthRange;
 uniform float uExponent, uBlur, uBeyond;
 uniform int uMode;              // 0 color, 1 matcap, 2 normals, 3 depth
 uniform bool uOverflow, uCells, uOutline;
+uniform bool uPartial;          // some pages aren't in yet
 uniform bool uBlend;            // colors blend between the centers of the cells
 uniform float uLineWidth;       // the wireframe's width, in world units
 
@@ -204,6 +205,8 @@ void main() {
   else if (uMode == 3) color = turbo(1.0 - (hit.z - uDepthRange.x) / max(uDepthRange.y - uDepthRange.x, 1e-9));
   else {
     if (vTile.x == 0.0) color = max(0.5 + vSh, 0.0);
+    // A page that isn't in yet is empty.
+    else if (uPartial && texelFetch(uAtlas, ivec3(ivec2(vTile.zw) + 1, int(vTile.y)), 0).a == 0.0) color = matcap(normalize(vNormalCamera));
     else if (uBlend) {
       vec2 at = clamp(uv - 0.5, vec2(0.0), vec2(n - 1)), low = floor(at);
       ivec2 cell = ivec2(low);

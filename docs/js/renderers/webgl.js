@@ -56,6 +56,7 @@ function createGlRenderer() {
   gl.bindVertexArray(null);
   let owned = { textures: [], buffers: [], arrays: [] }, scene = null, target = null;
   const stats = { sortMs: null, drawMs: null };
+  let drawn = null; // passed once the last draw is
 
   const texture = (data, width, height, internal, format, type, kind = gl.TEXTURE_2D, depth = 1) => {
     const t = gl.createTexture();
@@ -67,6 +68,22 @@ function createGlRenderer() {
     gl.texParameteri(kind, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
     gl.texParameteri(kind, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
     return t;
+  };
+
+  const unpackPlainly = () => {
+    gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
+    gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
+    gl.pixelStorei(gl.UNPACK_COLORSPACE_CONVERSION_WEBGL, gl.NONE);
+    gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
+  };
+  // Texels of 4 floats, in a row that wraps around the texture's width, from the `from`th on: the end of a line, whole lines, and the start of one.
+  const writeTexels = (t, width, from, data) => {
+    gl.bindTexture(gl.TEXTURE_2D, t);
+    for (let at = from, end = from + data.length / 4; at < end;) {
+      const x = at % width, across = Math.min(width - x, end - at), down = x === 0 && across === width ? Math.floor((end - at) / width) : 1;
+      gl.texSubImage2D(gl.TEXTURE_2D, 0, x, Math.floor(at / width), across, down, gl.RGBA, gl.FLOAT, data, (at - from) * 4);
+      at += across * down;
+    }
   };
 
   // Far to near: a radix sort of the camera depths (the trainer sorts by its corners' mean depth: the center's).
@@ -121,6 +138,7 @@ function createGlRenderer() {
     set("uBlend", "uniform1i", v.blend ? 1 : 0);
     set("uCells", "uniform1i", v.cells ? 1 : 0);
     set("uOutline", "uniform1i", v.outline ? 1 : 0);
+    set("uPartial", "uniform1i", v.partial ? 1 : 0);
     set("uHasColor", "uniform1i", v.hasColors ? 1 : 0);
     set("uLinePixels", "uniform1f", v.linePixels);
     set("uDataWidth", "uniform1i", scene && scene.dataWidth || 1);
@@ -153,6 +171,10 @@ function createGlRenderer() {
     blending: floatTarget ? "16-bit float" : "8 bits (no float targets)",
     keepsCoverage: floatTarget, // so it can ignore the background and fill gaps
     stats,
+    get busy() { // with draws before
+      if (drawn && gl.clientWaitSync(drawn, 0, 0) !== gl.TIMEOUT_EXPIRED) { gl.deleteSync(drawn); drawn = null; }
+      return !!drawn;
+    },
     // The scene to draw, in place of the one before it; null for none.
     upload(s) {
       owned.textures.forEach(t => gl.deleteTexture(t));
@@ -162,10 +184,7 @@ function createGlRenderer() {
       scene = null;
       stats.sortMs = stats.drawMs = null;
       if (!s) return;
-      gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
-      gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
-      gl.pixelStorei(gl.UNPACK_COLORSPACE_CONVERSION_WEBGL, gl.NONE);
-      gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
+      unpackPlainly();
       const next = { kind: s.kind, n: s.count, dataWidth: s.dataWidth, units: [] };
       if (s.kind === "mesh" || s.kind === "points" || s.kind === "meshlets") {
         // A mesh's or meshlets' corners, or a point each instance.
@@ -195,16 +214,16 @@ function createGlRenderer() {
         next.corners = s.corners;
       } else {
         if (s.kind === "soup") {
-          const poly = texture(s.poly, s.dataWidth, s.polyRows, gl.RGBA32F, gl.RGBA, gl.FLOAT);
-          const sh = texture(s.sh, s.dataWidth, s.shRows, gl.RGBA32F, gl.RGBA, gl.FLOAT);
-          // A .zsoup's pages, or a soup PLY's colors in half floats.
-          const atlas = s.atlasHalf
-            ? texture(s.atlasHalf, s.atlasWidth, s.atlasHeight, gl.RGBA16F, gl.RGBA, gl.HALF_FLOAT, gl.TEXTURE_2D_ARRAY, s.layers.length)
-            : texture(null, s.atlasWidth, s.atlasHeight, gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE, gl.TEXTURE_2D_ARRAY, s.layers.length);
-          if (!s.atlasHalf) s.bitmaps.forEach((b, layer) => gl.texSubImage3D(gl.TEXTURE_2D_ARRAY, 0, 0, 0, layer, b.width, b.height, 1, gl.RGBA, gl.UNSIGNED_BYTE, b));
-          s.atlasHalf = null;
-          const over = texture(s.over, s.atlasWidth, s.atlasHeight, gl.RGBA16I, gl.RGBA_INTEGER, gl.SHORT, gl.TEXTURE_2D_ARRAY, s.layers.length);
-          s.over = null;
+          const width = s.dataWidth, rowsFor = texels => Math.max(1, Math.ceil(texels / width));
+          const poly = texture(null, width, rowsFor((s.capacity || s.count) * 6), gl.RGBA32F, gl.RGBA, gl.FLOAT), sh = texture(null, width, rowsFor(s.withHarmonics * 15), gl.RGBA32F, gl.RGBA, gl.FLOAT);
+          writeTexels(poly, width, 0, s.poly.subarray(0, s.count * 24));
+          if (s.sh) writeTexels(sh, width, 0, s.sh.subarray(0, s.withHarmonics * 60));
+          // A .zsoup's pages, which come one by one, or a soup PLY's colors in half floats.
+          const size = [s.atlasWidth, s.atlasHeight], layers = [gl.TEXTURE_2D_ARRAY, s.layers.length];
+          const atlas = s.atlasHalf ? texture(s.atlasHalf, ...size, gl.RGBA16F, gl.RGBA, gl.HALF_FLOAT, ...layers) : texture(null, ...size, gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE, ...layers);
+          const over = texture(s.over || null, ...size, gl.RGBA16I, gl.RGBA_INTEGER, gl.SHORT, ...layers);
+          s.atlasHalf = s.over = null;
+          Object.assign(next, { poly, sh, atlas, over });
           owned.textures.push(poly, sh, atlas, over);
           next.units = [[gl.TEXTURE_2D, "uPoly", poly], [gl.TEXTURE_2D, "uSh", sh], [gl.TEXTURE_2D_ARRAY, "uAtlas", atlas], [gl.TEXTURE_2D_ARRAY, "uOver", over]];
         } else {
@@ -213,11 +232,29 @@ function createGlRenderer() {
           owned.textures.push(splat, sh);
           next.units = [[gl.TEXTURE_2D, "uSplat", splat], [gl.TEXTURE_2D, "uShHalf", sh]];
         }
-        Object.assign(next, { centers: s.centers, order: new Uint32Array(s.count), keys: new Uint32Array(s.count), scratch: new Uint32Array(s.count) });
+        const room = s.capacity || s.count;
+        Object.assign(next, { centers: s.centers, order: new Uint32Array(room), keys: new Uint32Array(room), scratch: new Uint32Array(room) });
         gl.bindBuffer(gl.ARRAY_BUFFER, idBuffer);
         gl.bufferData(gl.ARRAY_BUFFER, next.order.byteLength, gl.DYNAMIC_DRAW);
       }
       scene = next;
+    },
+    // The rest of a soup that's still coming, into the room it has: springls (of the scene that was uploaded), an atlas page, harmonics
+    // from a side's row on, and a page's colors past 0 to 1.
+    addSpringls(s, from, to) {
+      writeTexels(scene.poly, scene.dataWidth, from * 6, s.poly.subarray(from * 24, to * 24));
+      scene.n = to;
+    },
+    addPage(layer, bitmap) {
+      unpackPlainly();
+      gl.bindTexture(gl.TEXTURE_2D_ARRAY, scene.atlas);
+      gl.texSubImage3D(gl.TEXTURE_2D_ARRAY, 0, 0, 0, layer, bitmap.width, bitmap.height, 1, gl.RGBA, gl.UNSIGNED_BYTE, bitmap);
+    },
+    addHarmonics(row, data) { writeTexels(scene.sh, scene.dataWidth, row * 15, data); },
+    addOver(layer, texels, width, height) {
+      unpackPlainly();
+      gl.bindTexture(gl.TEXTURE_2D_ARRAY, scene.over);
+      gl.texSubImage3D(gl.TEXTURE_2D_ARRAY, 0, 0, 0, layer, width, height, 1, gl.RGBA_INTEGER, gl.SHORT, texels);
     },
     // Lines and balls, OverlayFloats numbers each, or null for none.
     setOverlay(data) {
@@ -329,6 +366,9 @@ function createGlRenderer() {
         screenPass(v.fill ? resolveFilled : resolve, v, v.fill ? { uImage: picture, uFill: target.fill[0].texture } : { uImage: picture });
         gl.bindVertexArray(null);
       }
+      if (drawn) gl.deleteSync(drawn);
+      drawn = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
+      gl.flush();
     },
   };
 }

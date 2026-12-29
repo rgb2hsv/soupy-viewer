@@ -105,7 +105,7 @@ async function createGpuRenderer() {
   const querySet = timing ? device.createQuerySet({ type: "timestamp", count: 4 }) : null;
   const queryBuffer = timing ? device.createBuffer({ size: 32, usage: GPUBufferUsage.QUERY_RESOLVE | GPUBufferUsage.COPY_SRC }) : null;
   const readBuffer = timing ? device.createBuffer({ size: 32, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST }) : null;
-  let reading = false;
+  let reading = false, drawing = 0;
   let scene = null, target = null;
   const stats = { sortMs: null, drawMs: null };
   const buffer = (data, usage) => {
@@ -134,28 +134,37 @@ async function createGpuRenderer() {
   };
   let overlay = null;
 
-  // A radix sort of n centers' depths: its passes, and where the order ends up (values[0], after 8 passes).
-  const makeSort = (centers, n, owned) => {
-    const blocks = Math.ceil(n / 256), across = Math.max(1, Math.min(blocks, 65535)), down = Math.ceil(blocks / across);
-    const four = new Float32Array(n * 4);
-    for (let i = 0; i < n; i++) four.set(centers.subarray(i * 3, i * 3 + 3), i * 4);
-    const centerBuffer = storage(four);
-    const keys = [0, 1].map(() => device.createBuffer({ size: Math.max(16, n * 4), usage: GPUBufferUsage.STORAGE }));
-    const values = [0, 1].map(() => device.createBuffer({ size: Math.max(16, n * 4), usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC }));
-    const counts = device.createBuffer({ size: Math.max(16, blocks * 16 * 4), usage: GPUBufferUsage.STORAGE });
-    owned.push(centerBuffer, ...keys, ...values, counts);
-    const passes = [];
+  // A radix sort of the depths of up to `room` centers: its passes, and where the order ends up (values[0], after 8 passes). add() gives
+  // it centers[from] to centers[to], and from then on it sorts all those before `to`.
+  const makeSort = (room, owned) => {
+    const made = (size, usage) => { const b = device.createBuffer({ size: Math.max(16, size), usage }); owned.push(b); return b; };
+    const centerBuffer = made(room * 16, GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST);
+    const keys = [0, 1].map(() => made(room * 4, GPUBufferUsage.STORAGE));
+    const values = [0, 1].map(() => made(room * 4, GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC));
+    const counts = made(Math.ceil(room / 256) * 16 * 4, GPUBufferUsage.STORAGE);
+    const params = [], passes = [];
     for (let pass = 0; pass < 8; pass++) {
-      const params = buffer(new Uint32Array([n, pass * 4, blocks, across]), GPUBufferUsage.UNIFORM);
-      owned.push(params);
+      params.push(made(16, GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST));
       const from = pass % 2, to = 1 - from;
       passes.push({
-        count: group(countPipeline, [params, counts, keys[from]]),
-        scan: group(scanPipeline, [params, counts]),
-        scatter: group(scatterPipeline, [params, counts, keys[from], values[from], keys[to], values[to]]),
+        count: group(countPipeline, [params[pass], counts, keys[from]]),
+        scan: group(scanPipeline, [params[pass], counts]),
+        scatter: group(scatterPipeline, [params[pass], counts, keys[from], values[from], keys[to], values[to]]),
       });
     }
-    return { n, across, down, passes, sorted: values[0], keysGroup: group(keysPipeline, [viewBuffer, centerBuffer, keys[0], values[0]]) };
+    return {
+      n: 0, across: 1, down: 0, passes, sorted: values[0], keysGroup: group(keysPipeline, [viewBuffer, centerBuffer, keys[0], values[0]]),
+      add(centers, from, to) {
+        const four = new Float32Array((to - from) * 4);
+        for (let i = from; i < to; i++) for (let a = 0; a < 3; a++) four[(i - from) * 4 + a] = centers[i * 3 + a];
+        device.queue.writeBuffer(centerBuffer, from * 16, four);
+        const blocks = Math.ceil(to / 256);
+        this.n = to;
+        this.across = Math.max(1, Math.min(blocks, 65535));
+        this.down = Math.ceil(blocks / this.across);
+        params.forEach((b, pass) => device.queue.writeBuffer(b, 0, new Uint32Array([to, pass * 4, blocks, this.across])));
+      },
+    };
   };
 
   return {
@@ -164,6 +173,7 @@ async function createGpuRenderer() {
     blending: float32 ? "32-bit float" : "16-bit float",
     keepsCoverage: true, // so it can ignore the background and fill gaps
     stats,
+    get busy() { return drawing > 0; }, // with draws before
     // The scene to draw, in place of the one before it; null for none.
     upload(s) {
       if (scene) for (const b of scene.owned) b.destroy();
@@ -188,20 +198,25 @@ async function createGpuRenderer() {
         owned.push(...next.vertexBuffers);
         next.drawGroup = group(pointPipeline, [viewBuffer]);
       } else {
-        next.sort = makeSort(s.centers, s.count, owned);
+        // A soup that's still coming has room for all of itself.
+        next.sort = makeSort(s.capacity || s.count, owned);
+        next.sort.add(s.centers, 0, s.count);
         if (s.kind === "soup") {
-          const poly = storage(s.poly.subarray(0, s.count * 24)), sh = storage(s.sh.subarray(0, Math.max(1, s.withHarmonics) * 60));
-          // A .zsoup's pages, or a soup PLY's colors in half floats.
-          const atlas = device.createTexture({ size: [s.atlasWidth, s.atlasHeight, s.layers.length], format: s.atlasHalf ? "rgba16float" : "rgba8unorm",
-            usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST | GPUTextureUsage.RENDER_ATTACHMENT });
-          if (s.atlasHalf) device.queue.writeTexture({ texture: atlas }, s.atlasHalf, { bytesPerRow: s.atlasWidth * 8, rowsPerImage: s.atlasHeight }, [s.atlasWidth, s.atlasHeight, s.layers.length]);
-          else s.bitmaps.forEach((b, layer) => device.queue.copyExternalImageToTexture({ source: b }, { texture: atlas, origin: [0, 0, layer], premultipliedAlpha: false }, [b.width, b.height]));
-          s.atlasHalf = null;
-          const over = device.createTexture({ size: [s.atlasWidth, s.atlasHeight, s.layers.length], format: "rgba16sint",
-            usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST });
-          device.queue.writeTexture({ texture: over }, s.over, { bytesPerRow: s.atlasWidth * 8, rowsPerImage: s.atlasHeight }, [s.atlasWidth, s.atlasHeight, s.layers.length]);
-          s.over = null;
+          const room = (size, data) => {
+            const b = device.createBuffer({ size: Math.max(16, size), usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
+            if (data) device.queue.writeBuffer(b, 0, data);
+            return b;
+          };
+          const poly = room((s.capacity || s.count) * 96, s.poly.subarray(0, s.count * 24)), sh = room(Math.max(1, s.withHarmonics) * 240, s.sh && s.sh.subarray(0, s.withHarmonics * 60));
+          // A .zsoup's pages, which come one by one, or a soup PLY's colors in half floats.
+          const size = [s.atlasWidth, s.atlasHeight, s.layers.length], layout = { bytesPerRow: s.atlasWidth * 8, rowsPerImage: s.atlasHeight };
+          const atlas = device.createTexture({ size, format: s.atlasHalf ? "rgba16float" : "rgba8unorm", usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST | GPUTextureUsage.RENDER_ATTACHMENT });
+          const over = device.createTexture({ size, format: "rgba16sint", usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST });
+          if (s.atlasHalf) device.queue.writeTexture({ texture: atlas }, s.atlasHalf, layout, size);
+          if (s.over) device.queue.writeTexture({ texture: over }, s.over, layout, size);
+          s.atlasHalf = s.over = null;
           owned.push(poly, sh, atlas, over);
+          Object.assign(next, { poly, sh, atlas, over });
           next.drawGroup = group(soupPipeline, [viewBuffer, poly, sh, next.sort.sorted,
             atlas.createView({ dimension: "2d-array" }), over.createView({ dimension: "2d-array" })]);
         } else {
@@ -211,6 +226,19 @@ async function createGpuRenderer() {
         }
       }
       scene = next;
+    },
+    // The rest of a soup that's still coming, into the room it has: springls (of the scene that was uploaded), an atlas page, harmonics
+    // from a side's row on, and a page's colors past 0 to 1.
+    addSpringls(s, from, to) {
+      device.queue.writeBuffer(scene.poly, from * 96, s.poly, from * 24, (to - from) * 24);
+      scene.sort.add(s.centers, from, to);
+    },
+    addPage(layer, bitmap) {
+      device.queue.copyExternalImageToTexture({ source: bitmap }, { texture: scene.atlas, origin: [0, 0, layer], premultipliedAlpha: false }, [bitmap.width, bitmap.height]);
+    },
+    addHarmonics(row, data) { device.queue.writeBuffer(scene.sh, row * 240, data); },
+    addOver(layer, texels, width, height) {
+      device.queue.writeTexture({ texture: scene.over, origin: [0, 0, layer] }, texels, { bytesPerRow: width * 8, rowsPerImage: height }, [width, height, 1]);
     },
     // Lines and balls, OverlayFloats numbers each, or null for none.
     setOverlay(data) {
@@ -245,7 +273,7 @@ async function createGpuRenderer() {
       const f = new Float32Array(60), u = new Uint32Array(f.buffer);
       f.set([v.R[0], v.R[1], v.R[2], 0, v.R[3], v.R[4], v.R[5], 0, v.R[6], v.R[7], v.R[8], 0, ...v.T, 0, ...v.eye, 0, ...v.lens,
         v.W, v.H, v.sigma, v.exponent, v.blur, v.opacity, v.beyond, v.bases, ...v.j, v.mode,
-        v.overflow ? 1 : 0, v.cells ? 1 : 0, v.outline ? 1 : 0, v.hasColors ? 1 : 0, v.depthRange[0], v.depthRange[1], v.near, v.overStep]);
+        v.overflow ? 1 : 0, v.cells ? 1 : 0, v.outline ? 1 : 0, v.hasColors || v.partial ? 1 : 0, v.depthRange[0], v.depthRange[1], v.near, v.overStep]);
       u.set([scene && scene.sort ? scene.sort.n : 0, scene && scene.sort ? scene.sort.across : 0, v.shTexels, v.blend ? 1 : 0], 44);
       f[48] = v.lineWidth;
       f[49] = v.pointRadius;
@@ -341,6 +369,8 @@ async function createGpuRenderer() {
         encoder.copyBufferToBuffer(queryBuffer, 0, readBuffer, 0, 32);
       }
       device.queue.submit([encoder.finish()]);
+      drawing++;
+      device.queue.onSubmittedWorkDone().catch(() => {}).then(() => { drawing--; });
       if (readNow) {
         reading = true;
         const sorted = !!sort;

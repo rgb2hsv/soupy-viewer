@@ -1,4 +1,4 @@
-// Camera.
+// The camera: its pose, orbiting, and framing a scene.
 "use strict";
 
 const camera = { target: [0, 0, 0], distance: 1, yaw: 0, pitch: 0, fov: 60, up: [0, -1, 0], fixed: null };

@@ -2,9 +2,9 @@
 import { readFileSync } from "node:fs";
 import { runChecks } from "./chrome.mjs";
 
-// The same 24 springls as gsoup.CompressSpringlSoup saves them: version 3; version 4, whose pages are WebPs of the cells alone; and version 4
-// with the mesh for other programs, whose pages are PNGs with borders and alpha.
-const files = Object.fromEntries(["v3", "v4", "v4-mesh"].map(n => [n, readFileSync(new URL(`zsoup/${n}.zsoup`, import.meta.url)).toString("base64")]));
+// The same 24 springls as gsoup.CompressSpringlSoup saves them: version 3; version 4, whose pages are WebPs of the cells alone; version 4
+// with the mesh for other programs, whose pages are PNGs with borders and alpha; and version 5, in chunks of 10.
+const files = Object.fromEntries(["v3", "v4", "v4-mesh", "v5"].map(n => [n, readFileSync(new URL(`zsoup/${n}.zsoup`, import.meta.url)).toString("base64")]));
 
 // Runs in the page.
 async function checks(webgl, files) {
@@ -17,8 +17,8 @@ async function checks(webgl, files) {
   const shownBy = (s, texels, p) => [0, 1].map(side => {
     const [n, layer, x, y] = s.poly.subarray(p * 24 + 12 + side * 4), row = s.poly[p * 24 + 20 + side], out = [n];
     for (let j = 1; j <= n; j++) for (let i = 1; i <= n; i++) {
-      const at = ((y + j) * s.bitmaps[layer].width + x + i) * 4, over = ((layer * s.atlasHeight + y + j) * s.atlasWidth + x + i) * 4;
-      out.push(...texels[layer].subarray(at, at + 3), ...s.over.subarray(over, over + 3));
+      const at = ((y + j) * s.bitmaps[layer].width + x + i) * 4, past = s.over[layer];
+      out.push(...texels[layer].subarray(at, at + 3), ...(past ? past.subarray(at, at + 3) : [0, 0, 0]));
     }
     return out.concat(row < 0 ? "none" : Array.from(s.sh.subarray(row * 60, row * 60 + 60)));
   });
@@ -35,8 +35,13 @@ async function checks(webgl, files) {
   };
   for (const [name, text] of Object.entries(files)) {
     const buffer = Uint8Array.from(atob(text), c => c.charCodeAt(0)).buffer;
-    // Read apart from the one that's drawn, whose pages are dropped once they're on the GPU.
-    const s = await loadZsoup(buffer.slice(0), name + ".zsoup"), texels = s.bitmaps.map(texelsOf);
+    // Read apart from the one that's drawn, whose parts go to the GPU.
+    const parts = { bitmaps: [], over: [], sh: null };
+    const s = await loadZsoup(new ByteSource(new Blob([buffer]).stream(), { name: name + ".zsoup" }), {
+      begin(scene) { parts.sh = new Float32Array(scene.withHarmonics * 60); }, springls() {}, page(layer, bitmap) { parts.bitmaps[layer] = bitmap; },
+      harmonics(row, data) { parts.sh.set(data, row * 60); }, over(layer, texels) { parts.over[layer] = texels; } });
+    Object.assign(s, parts);
+    const texels = s.bitmaps.map(texelsOf);
     await open(buffer, name + ".zsoup");
     if ($("error").textContent) { check(`${name} opens`, false, $("error").textContent); continue; }
     settings.fill = 0;
@@ -53,10 +58,10 @@ async function checks(webgl, files) {
   check("version 3 draws something", drawn > 2000, drawn);
   check("version 3 says so", old.format === "version 3", old.format);
   const width = old.scene.info.springlWidth;
-  for (const name of ["v4", "v4-mesh"]) {
+  for (const name of ["v4", "v4-mesh", "v5"]) {
     const s = got[name];
     if (!s) continue;
-    check(`${name} says so`, s.format === "version 4", s.format);
+    check(`${name} says so`, s.format === `version ${name[1]}`, s.format);
     check(`${name} has as many springls, sides and colors past 0 to 1`, ["polygons", "sides", "withHarmonics", "overflowCells"].every(k => s.scene[k] === old.scene[k]));
     // In another order: each is near one of version 3's, with its corners. Centers are within half a step, a 256th of the width, along each axis.
     let center = 0, corner = 0, cells = 0, colors = 0, harmonics = 0;

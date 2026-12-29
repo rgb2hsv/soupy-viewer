@@ -1,227 +1,269 @@
-// The compressed soup.
+// The compressed soup (.zsoup): a zip of a glTF, its buffers and its atlas pages.
 "use strict";
 
-const Extension = "GSOUP_springl_atlas", Versions = [3, 4];
-// The Gaussian blur, in pixels, that a soup was trained to be drawn with, from its file's info: 0 if it doesn't say.
-const MostPictureBlur = 4;
-const pictureBlurOf = value => value > 0 ? Math.min(value, MostPictureBlur) : 0;
-const pictureBlurRow = pixels => pixels > 0 ? [["Blur", `${+pixels.toFixed(2)} px, as trained`]] : [];
+// Drawn as it comes. A version 5 file has everything in the order it's needed: the springls in chunks, the pages of their colors, then their
+// harmonics and colors past 0 to 1. Versions 3 and 4 have one buffer before the pages, with all the springls first, then the rest.
+const Extension = "GSOUP_springl_atlas", Versions = [3, 4, 5];
 
-function gamma(x) {
-  if (x < 0.5) return Math.PI / (Math.sin(Math.PI * x) * gamma(1 - x));
-  const c = [0.99999999999980993, 676.5203681218851, -1259.1392167224028, 771.32342877765313, -176.61502916214059,
-    12.507343278686905, -0.13857109526572012, 9.9843695780195716e-6, 1.5056327351493116e-7];
-  x -= 1;
-  let a = c[0];
-  const t = x + 7.5;
-  for (let i = 1; i < 9; i++) a += c[i] / (x + i);
-  return Math.sqrt(2 * Math.PI) * Math.pow(t, x + 0.5) * Math.exp(-t) * a;
-}
-
-// The trainer's makeFogConst(): the moments of a soup's fog density, by its exponent. 0 is a smoothstep, SmoothReach (2.6) sigmas wide.
-function fogMoments(n) {
-  const r = 2.6;
-  if (n === 0) return [r * Math.PI / 6, r * r / 6, r * r * r * Math.PI / 40];
-  return [1, 2, 3].map(k => Math.pow(2, k / n) * gamma(k / n) / n);
-}
-
-// A version 3 soup's springls: each center, corners 0 and 1 from it (3 numbers each), and the sides' cells, harmonics and tiles.
-function springls3(x, view, polygons, allSides) {
-  const codes = view("offsets", x.offsetBits <= 8 ? Int8Array : Int16Array, polygons * 6);
-  return { centers: view("centers", Float32Array, polygons * 3), offsets: Float64Array.from(codes, c => c * x.offsetStep), sideSizes: view("sideSizes", Uint8Array, allSides),
-    sideHarmonics: view("sideHarmonics", Uint8Array, allSides), sideTiles: view("sideTiles", Uint32Array, allSides), border: 1 };
-}
-
-// Version 4's: sorted by place, in arrays whose bytes are in planes (every row's lowest byte of the first column, then the next bytes, then
-// the next column). Centers are differences of whole steps from the one before; a rectangle is a rotation and half its two sides' lengths.
-function springls4(x, view, polygons, sides) {
-  const planes = (key, Type, columns) => {
-    const bytes = view(key, Uint8Array, polygons * columns * Type.BYTES_PER_ELEMENT), out = new Type(polygons * columns);
-    let at = 0;
-    for (let c = 0; c < columns; c++) for (let b = 0; b < Type.BYTES_PER_ELEMENT; b++) for (let i = c; i < out.length; i += columns) out[i] |= bytes[at++] << (8 * b);
-    return out;
-  };
-  const steps = planes("centers", Uint32Array, 3), centers = new Float64Array(polygons * 3);
-  for (let i = 0; i < steps.length; i++) {
-    steps[i] = (steps[i] >>> 1 ^ -(steps[i] & 1)) + (i < 3 ? 0 : steps[i - 3]);
-    centers[i] = x.centerOrigin[i % 3] + x.centerStep * steps[i];
+// Reads a soup from a ByteSource, giving its parts to `out` as they're ready:
+//   begin(scene)          the scene with its first springls: scene.count of scene.capacity. What isn't there yet is empty: springls
+//                         whose page isn't in are drawn in matcap while scene.partial is true
+//   springls(from, to)    more of them, in scene.poly and scene.centers; scene.count is `to`
+//   page(layer, bitmap)   an atlas page, for `out` to close
+//   harmonics(row, data)  15 texels of 4 floats a side, from a side's row on
+//   over(layer, data)     a page's colors past 0 to 1: 4 int16s a texel of the page
+// Anything it throws stops the file. Resolves to the scene once it's complete.
+async function loadZsoup(source, out) {
+  let soup = null;
+  const early = []; // files before the glTF, which says what they are
+  for await (const { name, chunks } of zipFiles(source)) {
+    if (soup) { await soup.read(name, chunks); continue; }
+    const bytes = await gather(chunks);
+    if (!name.endsWith(".gltf")) { early.push([name, bytes]); continue; }
+    soup = zsoupReader(JSON.parse(new TextDecoder().decode(bytes)), source, out);
+    for (const [file, whole] of early) await soup.read(file, [whole]);
   }
-  const rotations = planes("rotations", Uint16Array, 4), sizes = planes("sizes", Uint16Array, 2), offsets = new Float64Array(polygons * 6);
-  const most = (1 << (x.cornerBits - 1)) - 1, q = [0, 0, 0, 0]; // x, y, z, w: the largest is left out, and positive
-  for (let p = 0; p < polygons; p++) {
-    const largest = rotations[p * 4 + 3] & 3;
-    let left = 1;
-    for (let k = 0; k < 3; k++) {
-      const v = (rotations[p * 4 + k] - most) / (Math.SQRT2 * most);
-      q[(largest + k + 1) & 3] = v;
-      left -= v * v;
-    }
-    q[largest] = Math.sqrt(Math.max(0, left));
-    const [a, b, c, w] = q, u = 2 ** (x.sizeLow + x.sizeStep * sizes[p * 2]), v = 2 ** (x.sizeLow + x.sizeStep * sizes[p * 2 + 1]);
-    const across = [1 - 2 * (b * b + c * c), 2 * (a * b + c * w), 2 * (a * c - b * w)], up = [2 * (a * b - c * w), 1 - 2 * (a * a + c * c), 2 * (b * c + a * w)];
-    for (let i = 0; i < 3; i++) {
-      offsets[p * 6 + i] = -u * across[i] - v * up[i];
-      offsets[p * 6 + 3 + i] = u * across[i] - v * up[i];
-    }
-  }
-  // Tiles count up for each cell size.
-  const sideSizes = planes("sideSizes", Uint8Array, sides), counts = new Uint32Array(256);
-  return { centers, offsets, sideSizes, sideHarmonics: planes("sideHarmonics", Uint8Array, sides), sideTiles: Uint32Array.from(sideSizes, n => n > 0 ? counts[n]++ : 0), border: x.border };
+  if (!soup) throw new Error("The .zsoup holds no glTF");
+  return soup.finish();
 }
 
-// show(scene, what's next, fraction) draws the springls before they're all decoded: in matcap, with only their shapes, then in
-// their atlas pages' colors, and they get their harmonics and their colors past 0 to 1 last.
-async function loadZsoup(buffer, name, show) {
-  const t0 = performance.now();
-  const zip = readZip(buffer);
-  const gltfName = zip.names.find(n => n.endsWith(".gltf"));
-  if (!gltfName) throw new Error("The .zsoup holds no glTF");
-  const doc = JSON.parse(new TextDecoder().decode(await zip.read(gltfName)));
-  const x = doc.extensions && doc.extensions[Extension];
+function zsoupReader(doc, source, out) {
+  const t0 = performance.now(), name = source.name, x = doc.extensions && doc.extensions[Extension];
   if (!x) throw new Error(`${name} has no compressed soup (it was written with no-extension): only its mesh, for other glTF viewers`);
-  if (!Versions.includes(x.version)) throw new Error(`${name} is a compressed soup of version ${x.version}; this viewer reads versions ${Versions.join(" and ")}`);
+  if (!Versions.includes(x.version)) throw new Error(`${name} is a compressed soup of version ${x.version}; this viewer reads versions ${Versions.slice(0, -1).join(", ")} and ${Versions.at(-1)}`);
+  const info = x.info, polygons = x.polygons, sides = info.twoSided ? 2 : 1, allSides = polygons * sides, rest = ((info.shDegree + 1) ** 2 - 1) * 3;
+  const border = x.version === 3 ? 1 : x.border;
 
-  // Atlas pages: one layer each of a texture array as large as the largest. They decode on their own while the springls do.
-  const layers = [], layerOf = new Map();
+  // Atlas pages: one layer each of a texture array as large as the largest.
+  const layers = [], atlases = new Map();
   for (const a of x.atlases) {
+    const t = a.cells + 2 * border;
+    atlases.set(a.cells, { ...a, first: layers.length });
     a.images.forEach((image, page) => {
-      layerOf.set(`${a.cells}/${page}`, layers.length);
-      layers.push({ cells: a.cells, page, uri: doc.images[image].uri, type: doc.images[image].mimeType });
+      const tiles = Math.min(a.tilesPerPage, a.tiles - page * a.tilesPerPage);
+      layers.push({ cells: a.cells, page, uri: doc.images[image].uri, type: doc.images[image].mimeType, width: a.columns * t, height: Math.ceil(tiles / a.columns) * t });
     });
   }
-  const bitmapsReady = Promise.all(layers.map(async l => createImageBitmap(new Blob([await zip.read(l.uri)], { type: l.type }),
-    { premultiplyAlpha: "none", colorSpaceConversion: "none" })));
-  bitmapsReady.catch(() => {}); // awaited below, unless the springls fail first
-
-  const bin = await zip.read(doc.buffers[0].uri);
-  if (bin.length !== doc.buffers[0].byteLength) throw new Error("The glTF's buffer isn't the size it says");
-  const view = (key, Type, count) => {
-    const v = doc.bufferViews[x.bufferViews[key]];
-    if (v.byteLength !== count * Type.BYTES_PER_ELEMENT) throw new Error(`The soup's ${key} has the wrong size`);
-    return new Type(bin.buffer, v.byteOffset || 0, count);
-  };
-  const info = x.info, polygons = x.polygons, sides = info.twoSided ? 2 : 1, allSides = polygons * sides;
-  const rest = ((info.shDegree + 1) ** 2 - 1) * 3;
-  const opacity = view("opacity", Uint8Array, polygons);
-  const { centers, offsets, sideSizes, sideHarmonics, sideTiles, border } = x.version === 3 ? springls3(x, view, polygons, allSides) : springls4(x, view, polygons, sides);
-  const atlases = new Map(x.atlases.map(a => [a.cells, a]));
   // A tile's layer, and the texel up and left of its first cell: its border's, if it has one.
   const place = (n, tile) => {
-    const a = atlases.get(n), t = n + 2 * border, page = Math.floor(tile / a.tilesPerPage), j = tile % a.tilesPerPage;
-    return [layerOf.get(`${n}/${page}`), (j % a.columns) * t + border - 1, Math.floor(j / a.columns) * t + border - 1];
+    const a = atlases.get(n), t = n + 2 * border, page = a ? Math.floor(tile / a.tilesPerPage) : Infinity;
+    if (!a || page >= a.images.length) throw new Error(`${name} has a side whose tile isn't in its atlas`);
+    const j = tile % a.tilesPerPage;
+    return [a.first + page, (j % a.columns) * t + border - 1, Math.floor(j / a.columns) * t + border - 1];
   };
 
-  // Springls, in the file's units: COLMAP's (world = scene / sceneScale + sceneTranslation) unless saved in scene units.
+  // Each buffer's arrays, filled as it comes.
+  const arrays = {}, buffers = new Map(doc.buffers.map(b => [b.uri, { length: b.byteLength, arrays: [], read: false }]));
+  for (const [key, index] of Object.entries(x.bufferViews)) {
+    const v = doc.bufferViews[index], a = { start: v.byteOffset || 0, bytes: new Uint8Array(v.byteLength), got: 0 };
+    arrays[key] = a;
+    buffers.get(doc.buffers[v.buffer || 0].uri).arrays.push(a);
+  }
+  const withHarmonics = arrays.harmonicsScales.bytes.length;
+  const has = key => arrays[key].got === arrays[key].bytes.length;
+  const expect = (key, length) => { if (arrays[key].bytes.length !== length) throw new Error(`The soup's ${key} has the wrong size`); };
+  const perSpringl = x.version === 3 ? [["centers", 12], ["offsets", x.offsetBits <= 8 ? 6 : 12], ["opacity", 1], ["sideSizes", sides], ["sideHarmonics", sides], ["sideTiles", 4 * sides]]
+    : springlArrays(info, sides), springlBytes = perSpringl.reduce((sum, [, n]) => sum + n, 0);
+  if (x.version === 5) expect("springls", polygons * springlBytes); else for (const [key, n] of perSpringl) expect(key, polygons * n);
+  expect("harmonics", Math.ceil(withHarmonics * rest * x.harmonicsBits / 8));
+
+  // The scene, in the file's units: COLMAP's (world = scene / sceneScale + sceneTranslation) unless saved in scene units.
   const world = info.sceneUnits === 0, scale = world ? 1 / info.sceneScale : 1, shift = world ? info.sceneTranslation : [0, 0, 0];
-  const dataWidth = 4096;
-  const polyRows = Math.max(1, Math.ceil(polygons * 6 / dataWidth)), poly = new Float32Array(dataWidth * polyRows * 4);
-  const centersWorld = new Float32Array(polygons * 3);
-  // The side whose cells each springl's sides show.
-  const shown = new Int32Array(polygons * 2);
-  for (let p = 0; p < polygons; p++) {
-    const o = p * 24;
-    for (let a = 0; a < 3; a++) {
-      const c = centers[p * 3 + a] * scale + shift[a];
-      centersWorld[p * 3 + a] = c;
-      poly[o + a] = c;
-      poly[o + 4 + a] = offsets[p * 6 + a] * scale;
-      poly[o + 8 + a] = offsets[p * 6 + 3 + a] * scale;
-    }
-    const a0 = Math.min(Math.max(opacity[p] / 255, 0.5 / 255), 1 - 0.5 / 255);
-    poly[o + 3] = -Math.log(1 - a0);
-    for (let s = 0; s < 2; s++) {
-      // A side with no cells of its own (packed soups) shows the other's; one-sided soups show theirs on both.
-      let k = p * sides + Math.min(s, sides - 1);
-      if (sideSizes[k] === 0 && sides === 2) k = p * sides + (1 - s);
-      const n = sideSizes[k], at = o + 12 + s * 4;
-      if (n > 0) poly.set([n, ...place(n, sideTiles[k])], at);
-      poly[o + 20 + s] = -1; // no harmonics, until they're in
-      shown[p * 2 + s] = k;
-    }
-  }
-  const sigma = Math.exp(x.logSigma) * scale, exponent = info.exponent;
-  const base = {
-    kind: "soup", name, bytes: buffer.byteLength, info, polygons, sides, withHarmonics: 0, overflowCells: x.overflowCells,
-    sigma, beyond: info.gridReach * sigma, blend: !!info.blendCells, pictureBlur: pictureBlurOf(info.pictureBlur), exponent, j: fogMoments(exponent),
-    poly, polyRows, sh: new Float32Array(dataWidth * 4), shRows: 1, dataWidth, centers: centersWorld, layers,
-    count: polygons, shDegree: 0, overStep: 1 / 255,
-    rows: [["File", name], ["Size", mb(buffer.byteLength)], ["Format", `version ${x.version}`], ["Springls", polygons.toLocaleString()],
-      ["Sides", `${(polygons * sides).toLocaleString()}${sides === 2 ? " (two-sided)" : ""}`],
-      ["Atlas pages", `${layers.length} (${[...new Set(layers.map(l => l.cells))].join(", ")} cells)`], ...pictureBlurRow(pictureBlurOf(info.pictureBlur))],
+  const toWorld = v => v.map((c, a) => c * scale + shift[a]);
+  const dataWidth = 4096, sigma = Math.exp(x.logSigma) * scale, exponent = info.exponent, blur = pictureBlurOf(info.pictureBlur);
+  const scene = {
+    kind: "soup", name, bytes: source.total, info, polygons, sides, withHarmonics, overflowCells: x.overflowCells,
+    sigma, beyond: info.gridReach * sigma, blend: !!info.blendCells, pictureBlur: blur, exponent, j: fogMoments(exponent),
+    // 6 texels a springl: center and optical depth, corners 0 and 1 from it, each side's cells, layer and texel, and each side's row of harmonics.
+    poly: new Float32Array(polygons * 24), centers: new Float32Array(polygons * 3), dataWidth, layers,
+    atlasWidth: Math.max(1, ...layers.map(l => l.width)), atlasHeight: Math.max(1, ...layers.map(l => l.height)),
+    count: 0, capacity: polygons, partial: true, shDegree: info.shDegree, overStep: 1 / 255,
+    rows: [["File", name], ...(source.total ? [["Size", mb(source.total)]] : []), ["Format", `version ${x.version}`], ["Springls", polygons.toLocaleString()],
+      ["Sides", `${allSides.toLocaleString()}${sides === 2 ? " (two-sided)" : ""}`],
+      ["Atlas pages", `${layers.length} (${[...new Set(layers.map(l => l.cells))].join(", ")} cells)`], ...pictureBlurRow(blur)],
   };
-  const none = (width, height) => new Int16Array(width * height * layers.length * 4); // no colors past 0 to 1
-  if (show) await show({ ...base, matcap: true, bitmaps: [], atlasWidth: 1, atlasHeight: 1, over: none(1, 1), decodeMs: performance.now() - t0 }, "Coloring the springls", 0.4);
-
-  const bitmaps = await bitmapsReady;
-  const atlasWidth = Math.max(...bitmaps.map(b => b.width)), atlasHeight = Math.max(...bitmaps.map(b => b.height));
-  const colored = { ...base, bitmaps, atlasWidth, atlasHeight };
-  if (show) await show({ ...colored, over: none(atlasWidth, atlasHeight), decodeMs: performance.now() - t0 }, "Adding the colors that change with the view", 0.7);
-
-  // Harmonics, for the sides that have them.
-  let withHarmonics = 0;
-  for (let k = 0; k < allSides; k++) withHarmonics += sideHarmonics[k] !== 0;
-  const scales = view("harmonicsScales", Uint8Array, withHarmonics);
-  const harmonicBytes = view("harmonics", Uint8Array, Math.ceil(withHarmonics * rest * x.harmonicsBits / 8));
-  const shRows = Math.max(1, Math.ceil(withHarmonics * 15 / dataWidth)), sh = new Float32Array(dataWidth * shRows * 4);
-  const most = (1 << (x.harmonicsBits - 1)) - 1;
-  let bit = 0;
-  const bits = count => {
-    let v = 0;
-    for (let b = 0; b < count; b++, bit++) v |= ((harmonicBytes[bit >> 3] >> (bit & 7)) & 1) << b;
-    return v;
-  };
-  const sideRows = new Int32Array(allSides).fill(-1);
-  for (let k = 0, row = 0; k < allSides; k++) {
-    if (!sideHarmonics[k]) continue;
-    const s = x.harmonicsTop * Math.pow(2, -scales[row] / 16) / most;
-    for (let j = 0; j < rest; j++) sh[(row * 15 + Math.floor(j / 3)) * 4 + j % 3] = (bits(x.harmonicsBits) - most) * s; // rest[(b - 1) * 3 + c]
-    sideRows[k] = row++;
+  if (x.centerSpread) {
+    const [low, mid, high] = x.centerSpread.map(toWorld);
+    scene.bounds = { low, mid, high, size: Math.hypot(...sub(high, low)) || 1 };
   }
-  // The renderers copied the springls when they were shown, so they can take their rows now.
-  for (let p = 0; p < polygons; p++) for (let s = 0; s < 2; s++) poly[p * 24 + 20 + s] = sideRows[shown[p * 2 + s]];
-  const overflowView = doc.bufferViews[x.bufferViews.overflow];
-  const overflow = new Uint8Array(bin.buffer, overflowView.byteOffset || 0, overflowView.byteLength);
+  let begun = null;
+  const beginning = new Promise(r => { begun = r; });
+  let started = false;
+
+  // Springls after those there are. Harmonics' rows count up over the sides that have them.
+  const sideSizes = new Uint8Array(allSides), sideTiles = new Uint32Array(allSides);
+  let rows = 0;
+  const addSpringls = ({ count, centers, offsets, opacity, ...side }) => {
+    const { poly, centers: at, count: from } = scene;
+    sideSizes.set(side.sideSizes, from * sides);
+    sideTiles.set(side.sideTiles, from * sides);
+    for (let i = 0; i < count; i++) {
+      const p = from + i, o = p * 24;
+      for (let a = 0; a < 3; a++) {
+        at[p * 3 + a] = poly[o + a] = centers[i * 3 + a] * scale + shift[a];
+        poly[o + 4 + a] = offsets[i * 6 + a] * scale;
+        poly[o + 8 + a] = offsets[i * 6 + 3 + a] * scale;
+      }
+      const a0 = Math.min(Math.max(opacity[i] / 255, 0.5 / 255), 1 - 0.5 / 255);
+      poly[o + 3] = -Math.log(1 - a0);
+      const row = [-1, -1];
+      for (let s = 0; s < sides; s++) if (side.sideHarmonics[i * sides + s]) row[s] = rows++;
+      for (let s = 0; s < 2; s++) {
+        // A side with no cells of its own (packed soups) shows the other's; one-sided soups show theirs on both.
+        let from = Math.min(s, sides - 1);
+        if (side.sideSizes[i * sides + from] === 0 && sides === 2) from = 1 - s;
+        const n = side.sideSizes[i * sides + from];
+        if (n > 0) poly.set([n, ...place(n, side.sideTiles[i * sides + from])], o + 12 + s * 4);
+        poly[o + 20 + s] = row[from];
+      }
+    }
+    scene.count = from + count;
+    if (rows > withHarmonics || scene.count === polygons && rows !== withHarmonics) throw new Error("The soup's harmonics don't match its sides");
+    if (started) out.springls(from, scene.count);
+    else { started = true; out.begin(scene); begun(); }
+  };
+
+  // Harmonics: each side's scale, then its coefficients, in one stream of bits.
+  let harmonicsRow = 0;
+  const addHarmonics = to => {
+    const data = new Float32Array((to - harmonicsRow) * 60), { bytes } = arrays.harmonics, scales = arrays.harmonicsScales.bytes, bits = x.harmonicsBits, mask = (1 << bits) - 1, most = (1 << (bits - 1)) - 1;
+    for (let row = harmonicsRow, at = 0, bit = row * rest * bits; row < to; row++, at += 60) {
+      const s = x.harmonicsTop * Math.pow(2, -scales[row] / 16) / most;
+      // rest[(b - 1) * 3 + c], and the shader wants a basis function's channels together.
+      for (let j = 0; j < rest; j++, bit += bits) data[at + Math.floor(j / 3) * 4 + j % 3] = (((bytes[bit >>> 3] | bytes[(bit >>> 3) + 1] << 8) >>> (bit & 7) & mask) - most) * s;
+    }
+    out.harmonics(harmonicsRow, data);
+    harmonicsRow = to;
+  };
+
+  // Everything that can be decoded from what's come.
+  const before = beforeSpringls(), RowsAtOnce = 8192;
+  let pageError = null;
+  const advance = async () => {
+    if (pageError) throw pageError;
+    if (x.version === 5) {
+      const { bytes, got } = arrays.springls;
+      while (scene.count < polygons) {
+        const from = scene.count, count = Math.min(x.chunkSpringls, polygons - from), start = from * springlBytes;
+        if (!(count > 0)) throw new Error("The soup has chunks of no springls");
+        if (got < start + count * springlBytes) break;
+        const parts = {};
+        let at = start;
+        for (const [key, n] of perSpringl) { parts[key] = bytes.subarray(at, at + n * count); at += n * count; }
+        addSpringls(springls4(x, key => parts[key], count, sides, before));
+        await breathe();
+      }
+    } else if (scene.count === 0 && perSpringl.every(([key]) => has(key))) {
+      const bytes = key => arrays[key].bytes;
+      addSpringls(x.version === 3 ? springls3(x, bytes, polygons, sides) : springls4(x, bytes, polygons, sides, before));
+      await breathe();
+    }
+    // As many sides at once as make the copies worth it, or the last ones.
+    while (started && rest > 0 && harmonicsRow < withHarmonics && has("harmonicsScales")) {
+      const here = has("harmonics") ? withHarmonics : Math.floor(arrays.harmonics.got * 8 / (rest * x.harmonicsBits)), to = Math.min(here, harmonicsRow + RowsAtOnce);
+      if (to < harmonicsRow + RowsAtOnce && to < withHarmonics) break;
+      addHarmonics(to);
+      await breathe();
+    }
+  };
+
+  const readBuffer = async (file, chunks, buffer) => {
+    let at = 0;
+    for await (const chunk of chunks) {
+      for (const a of buffer.arrays) {
+        const from = Math.max(at, a.start), to = Math.min(at + chunk.length, a.start + a.bytes.length);
+        if (from >= to) continue;
+        a.bytes.set(chunk.subarray(from - at, to - at), from - a.start);
+        a.got = to - a.start;
+      }
+      at += chunk.length;
+      await advance();
+    }
+    if (at !== buffer.length) throw new Error(`${name}'s ${file} isn't the size the glTF says`);
+    buffer.read = true;
+  };
+
+  // Pages decode on their own while the rest comes.
+  const pages = new Map();
+  const readPage = async (layer, bytes) => {
+    const l = layers[layer];
+    let bitmap;
+    try { bitmap = await createImageBitmap(new Blob([bytes], { type: l.type }), { premultiplyAlpha: "none", colorSpaceConversion: "none" }); }
+    catch (e) { throw new Error(`${name}'s ${l.uri} can't be read as an image (${e.message})`); }
+    if (bitmap.width !== l.width || bitmap.height !== l.height) throw new Error(`${name}'s ${l.uri} is ${bitmap.width} × ${bitmap.height} texels, not ${l.width} × ${l.height}`);
+    await beginning;
+    out.page(layer, bitmap);
+  };
 
   // The colors past 0 to 1, in the order the cells come: polygon, side, row, column, over sides with tiles.
-  const over = new Int16Array(atlasWidth * atlasHeight * layers.length * 4);
-  let read = 0;
-  const varint = () => {
-    let v = 0, weight = 1;
-    for (;;) {
-      if (read >= overflow.length) throw new Error("The soup's colors past 0 to 1 are cut short");
-      const b = overflow[read++];
-      v += (b & 0x7f) * weight;
-      if (!(b & 0x80)) return v;
-      weight *= 128;
+  const addOverflow = async () => {
+    const overflow = arrays.overflow.bytes, over = layers.map(() => null);
+    let read = 0;
+    const varint = () => {
+      let v = 0, weight = 1;
+      for (;;) {
+        if (read >= overflow.length) throw new Error("The soup's colors past 0 to 1 are cut short");
+        const b = overflow[read++];
+        v += (b & 0x7f) * weight;
+        if (!(b & 0x80)) return v;
+        weight *= 128;
+      }
+    };
+    let left = x.overflowCells, cellIndex = 0, mask = 0;
+    const nextAfter = last => { if (left === 0) return Infinity; const v = varint(); mask = v % 8; return last + 1 + Math.floor(v / 8); };
+    let next = nextAfter(-1);
+    for (let k = 0; k < allSides && left > 0; k++) {
+      const n = sideSizes[k], cells = n * n;
+      if (next < cellIndex + cells) {
+        const [layer, tx, ty] = place(n, sideTiles[k]), { width, height } = layers[layer], texels = over[layer] || (over[layer] = new Int16Array(width * height * 4));
+        while (next < cellIndex + cells) {
+          const cell = next - cellIndex, at = ((ty + 1 + Math.floor(cell / n)) * width + tx + 1 + cell % n) * 4;
+          for (let ch = 0; ch < 3; ch++) {
+            if (!((mask >> ch) & 1)) continue;
+            const v = varint();
+            texels[at + ch] = (Math.floor(v / 2) + 1) * (v & 1 ? -1 : 1);
+          }
+          left--;
+          next = nextAfter(next);
+        }
+      }
+      cellIndex += cells;
+      if (k % 4096 === 0) await breathe();
+    }
+    if (left > 0) throw new Error("The soup's colors past 0 to 1 don't match its cells");
+    for (const [layer, texels] of over.entries()) {
+      if (!texels) continue;
+      out.over(layer, texels);
+      over[layer] = null;
+      await breathe();
     }
   };
-  let left = x.overflowCells, cellIndex = 0, mask = 0;
-  const nextAfter = last => { if (left === 0) return -1; const v = varint(); mask = v % 8; return last + 1 + Math.floor(v / 8); };
-  let next = nextAfter(-1);
-  for (let k = 0; k < allSides && left > 0; k++) {
-    const n = sideSizes[k];
-    if (n === 0) continue;
-    if (next >= cellIndex + n * n) { cellIndex += n * n; continue; }
-    const [layer, tx, ty] = place(n, sideTiles[k]);
-    for (let cell = 0; cell < n * n; cell++, cellIndex++) {
-      if (cellIndex !== next) continue;
-      const at = ((layer * atlasHeight + ty + 1 + Math.floor(cell / n)) * atlasWidth + tx + 1 + cell % n) * 4;
-      for (let ch = 0; ch < 3; ch++) {
-        if (!((mask >> ch) & 1)) continue;
-        const v = varint();
-        over[at + ch] = (Math.floor(v / 2) + 1) * (v & 1 ? -1 : 1);
-      }
-      left--;
-      next = nextAfter(cellIndex);
-    }
-  }
-  if (left > 0) throw new Error("The soup's colors past 0 to 1 don't match its cells");
 
   return {
-    ...colored, withHarmonics, sh, shRows, over, shDegree: info.shDegree, decodeMs: performance.now() - t0,
-    rows: [...base.rows,
-      ["Harmonics", `degree ${info.shDegree}, ${withHarmonics.toLocaleString()} sides`],
-      ["Colors past 0–1", `${x.overflowCells.toLocaleString()} cells`],
-      ["Sigma", sigma.toPrecision(3)], ["Falloff", exponent === 0 ? "smoothstep" : `exponent ${exponent}`], ["Training step", info.step.toLocaleString()]],
+    async read(file, chunks) {
+      const layer = layers.findIndex(l => l.uri === file);
+      if (buffers.has(file)) await readBuffer(file, chunks, buffers.get(file));
+      else {
+        const bytes = await gather(chunks); // all of a file has to be read, even one that isn't the soup's
+        if (layer < 0) return;
+        const page = readPage(layer, bytes);
+        page.catch(e => { pageError = pageError || e; }); // before anything waits for it
+        pages.set(layer, page);
+      }
+      await advance();
+    },
+    async finish() {
+      const missing = [...buffers].find(([, b]) => !b.read) || layers.map((l, layer) => [l.uri, layer]).find(([, layer]) => !pages.has(layer));
+      if (missing) throw new Error(`The .zsoup has no ${missing[0]}`);
+      await advance();
+      await Promise.all(pages.values());
+      await addOverflow();
+      return Object.assign(scene, {
+        partial: false, bytes: source.got, loadMs: performance.now() - t0,
+        rows: [...scene.rows.filter(([k]) => k !== "Size"), ["Harmonics", `degree ${info.shDegree}, ${withHarmonics.toLocaleString()} sides`],
+          ["Colors past 0–1", `${x.overflowCells.toLocaleString()} cells`],
+          ["Sigma", sigma.toPrecision(3)], ["Falloff", exponent === 0 ? "smoothstep" : `exponent ${exponent}`], ["Training step", info.step.toLocaleString()]].toSpliced(1, 0, ["Size", mb(source.got)]),
+      });
+    },
   };
 }
