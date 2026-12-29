@@ -142,7 +142,11 @@ The cameras' frustums start hidden; the Cameras button shows them. `node tests/m
 between the encodings of the scene: qsoup, gsplats or mesh. It loads the example's metadata and opens the file it
 gives for that encoding. The camera, and Orbit, stay as they are from one encoding to another, to compare them. Click the open one again to close the example. You can also open a file, or its metadata, by its URL.
 
-To add an example, put its files and metadata in the folder, name the files under `encodings` in the metadata, and add a row to
+The scenes are in Git LFS, which GitHub Pages doesn't read: it serves the pointers to them. So on `github.io` the page downloads them from
+GitHub's host for LFS files, `media.githubusercontent.com`, at the `main` branch (`exampleSource` in `docs/js/open.js`). Those downloads count
+toward the repository's LFS bandwidth.
+
+To add an example, put its files and metadata in the folder, with a line for each scene in its `.gitattributes`, name the files under `encodings` in the metadata, and add a row to
 `docs/examples/index.json`:
 
 ```json

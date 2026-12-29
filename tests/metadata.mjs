@@ -241,6 +241,25 @@ async function checks(webgl) {
   await click(ball);
   await click(soup);
   check("metadata can keep it still", !settings.spin && fromPhoto(), eyeOf());
+
+  // On GitHub Pages, whose files in Git LFS are only pointers, an example's scene comes from GitHub's host for those.
+  const pages = { hostname: "someone.github.io", pathname: "/viewer/" }, media = "https://media.githubusercontent.com/media/someone/viewer/main/docs/examples/";
+  check("elsewhere, an example's scene is beside the page", exampleSource("garden-soup.ply") === exampleUrl("garden-soup.ply"), exampleSource("garden-soup.ply"));
+  check("on GitHub Pages it's in Git LFS", exampleSource("a b.ply", pages) === `${media}a%20b.ply`, exampleSource("a b.ply", pages));
+  check("but its metadata isn't", exampleSource("garden-metadata.json", pages) === exampleUrl("garden-metadata.json"), exampleSource("garden-metadata.json", pages));
+  clearScene();
+  const source = exampleSource, served = window.fetch, fetched = [];
+  exampleSource = name => source(name, pages);
+  window.fetch = url => { fetched.push(String(url)); return served(url); };
+  await click(soup);
+  check("the box's buttons open it from there", scene && scene.name === "garden-soup.ply" && fetched.join() === [exampleUrl("garden-metadata.json"), `${media}garden-soup.ply`].join(), fetched);
+  check("as the example it is", scene && scene.example && scene.url === exampleUrl("garden-soup.ply") && pressed()[0] === soup && fromPhoto(), scene && scene.url);
+  fetched.length = 0;
+  await openUrl("https://example.com/garden-soup.ply");
+  check("any other file comes from its own URL", fetched.join() === "https://example.com/garden-soup.ply", fetched);
+  exampleSource = source;
+  window.fetch = served;
+
   clearScene();
   useColmap([1, 0, 0, 0, 0, 0, 5, 500, 500, 320, 240, 640, 480]);
   orbitWhenLoaded = true;

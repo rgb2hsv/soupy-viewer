@@ -70,13 +70,20 @@ async function openUrl(url, own = null, alone = false, encoding = null) {
   const at = new URL(url, location.href).href, name = decodeURIComponent(at.split("/").pop().split(/[?#]/)[0]);
   const example = at === exampleUrl(name);
   await open(async () => {
-    const r = await fetch(url);
+    const r = await fetch(example ? exampleSource(name) : url);
     if (!r.ok) throw new Error(`${url}: ${r.status} ${r.statusText}`);
     return new ByteSource(r.body, { name, total: Number(r.headers.get("Content-Length")) || 0, verb: "Downloading" });
   }, name, { url: at, example, alone, encoding, metadata: own || (example && !CamerasName.test(name) ? exampleMetadata(name) : null) }); // at the same time
 }
 
 const exampleUrl = file => new URL(`examples/${encodeURIComponent(file)}`, location.href).href;
+// Where an example is downloaded from. Their scenes are in Git LFS, which GitHub Pages doesn't read: it has only a pointer to each. So there
+// they come from GitHub's host for LFS files, of the main branch that Pages is built from. Their JSON is in Git itself.
+function exampleSource(file, page = location) {
+  const owner = /^([\w-]+)\.github\.io$/i.exec(page.hostname), repository = page.pathname.split("/")[1];
+  if (!owner || !repository || CamerasName.test(file)) return exampleUrl(file);
+  return `https://media.githubusercontent.com/media/${owner[1]}/${repository}/main/docs/examples/${encodeURIComponent(file)}`;
+}
 // An example's scene in one of its encodings, in place of one that's still coming, if any: its metadata says which file that is.
 function openExample(metadata, encoding) {
   showExample({ metadata, encoding });
