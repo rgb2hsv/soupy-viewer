@@ -1,0 +1,388 @@
+// WebGPU renderer: GPU radix sort.
+"use strict";
+
+async function createGpuRenderer() {
+  if (!navigator.gpu) return null;
+  const adapter = await navigator.gpu.requestAdapter({ powerPreference: "high-performance" });
+  if (!adapter) return null;
+  const timing = adapter.features.has("timestamp-query");
+  // Blending in 32-bit floats where the GPU can, as the trainer composites; else 16-bit.
+  const float32 = adapter.features.has("float32-blendable"), targetFormat = float32 ? "rgba32float" : "rgba16float";
+  const device = await adapter.requestDevice({
+    requiredFeatures: [...(timing ? ["timestamp-query"] : []), ...(float32 ? ["float32-blendable"] : [])],
+    requiredLimits: { maxStorageBufferBindingSize: adapter.limits.maxStorageBufferBindingSize, maxBufferSize: adapter.limits.maxBufferSize },
+  });
+  const context = canvas.getContext("webgpu");
+  if (!context) return null;
+  const format = navigator.gpu.getPreferredCanvasFormat();
+  context.configure({ device, format, alphaMode: "opaque" });
+  let lost = null;
+  device.lost.then(info => { lost = info.message; $("error").textContent = `The GPU was lost: ${info.message}`; });
+
+  // Shaders that don't compile leave the pipelines invalid: catch that here and fall back to WebGL2.
+  device.pushErrorScope("validation");
+  const common = Shaders["gpu-common"];
+  const module = (code, defines = []) => {
+    const source = defines.reduce((s, d) => s.replace(new RegExp(`#ifdef ${d}\\n([\\s\\S]*?)#endif`, "g"), "$1"), code)
+      .replace(/#ifdef \w+\n[\s\S]*?#endif/g, "")
+      .replace(/#ifndef (\w+)\n([\s\S]*?)#endif/g, (all, d, body) => defines.includes(d) ? "" : body);
+    return device.createShaderModule({ code: (source.includes("var<uniform> V") ? common : "") + source });
+  };
+  const depthFormat = "depth32float";
+  const blend = { color: { srcFactor: "one", dstFactor: "one-minus-src-alpha" }, alpha: { srcFactor: "one", dstFactor: "one-minus-src-alpha" } };
+  // Springls and Gaussians: far to near, "over", premultiplied; they don't write depth, and are tested only against the
+  // overlay's (each at its center's), drawn before them.
+  const blended = m => device.createRenderPipeline({
+    layout: "auto",
+    vertex: { module: m, entryPoint: "vertexMain" },
+    fragment: { module: m, entryPoint: "fragmentMain", targets: [{ format: targetFormat, blend }] },
+    primitive: { topology: "triangle-strip" },
+    depthStencil: { format: depthFormat, depthWriteEnabled: false, depthCompare: "less-equal" },
+  });
+  const soupPipeline = blended(module(Shaders["gpu-soup"])), splatPipeline = blended(module(Shaders["gpu-splat"]));
+  const meshModule = module(Shaders["gpu-mesh"]);
+  const meshPipeline = device.createRenderPipeline({
+    layout: "auto",
+    vertex: { module: meshModule, entryPoint: "vertexMain", buffers: [
+      { arrayStride: 12, attributes: [{ shaderLocation: 0, offset: 0, format: "float32x3" }] },
+      { arrayStride: 4, attributes: [{ shaderLocation: 1, offset: 0, format: "unorm8x4" }] },
+      { arrayStride: 4, attributes: [{ shaderLocation: 2, offset: 0, format: "snorm8x4" }] }] },
+    fragment: { module: meshModule, entryPoint: "fragmentMain", targets: [{ format: targetFormat }] },
+    primitive: { topology: "triangle-list" },
+    depthStencil: { format: depthFormat, depthWriteEnabled: true, depthCompare: "less" },
+  });
+  // Meshlets: a mesh's corners with texture coordinates, drawn through the chosen meshlets' indices.
+  const meshletModule = module(Shaders["gpu-mesh"], ["MESHLETS"]);
+  const meshletPipeline = device.createRenderPipeline({
+    layout: "auto",
+    vertex: { module: meshletModule, entryPoint: "vertexMain", buffers: [
+      { arrayStride: 12, attributes: [{ shaderLocation: 0, offset: 0, format: "float32x3" }] },
+      { arrayStride: 4, attributes: [{ shaderLocation: 1, offset: 0, format: "unorm8x4" }] },
+      { arrayStride: 4, attributes: [{ shaderLocation: 2, offset: 0, format: "snorm8x4" }] },
+      { arrayStride: 8, attributes: [{ shaderLocation: 3, offset: 0, format: "float32x2" }] }] },
+    fragment: { module: meshletModule, entryPoint: "fragmentMain", targets: [{ format: targetFormat }] },
+    primitive: { topology: "triangle-list" },
+    depthStencil: { format: depthFormat, depthWriteEnabled: true, depthCompare: "less" },
+  });
+  // Points: one square each (an instance), opaque and depth-tested as meshes are.
+  const pointModule = module(Shaders["gpu-points"]);
+  const pointPipeline = device.createRenderPipeline({
+    layout: "auto",
+    vertex: { module: pointModule, entryPoint: "vertexMain", buffers: [
+      { arrayStride: 12, stepMode: "instance", attributes: [{ shaderLocation: 0, offset: 0, format: "float32x3" }] },
+      { arrayStride: 4, stepMode: "instance", attributes: [{ shaderLocation: 1, offset: 0, format: "unorm8x4" }] },
+      { arrayStride: 4, stepMode: "instance", attributes: [{ shaderLocation: 2, offset: 0, format: "snorm8x4" }] }] },
+    fragment: { module: pointModule, entryPoint: "fragmentMain", targets: [{ format: targetFormat }] },
+    primitive: { topology: "triangle-strip" },
+    depthStencil: { format: depthFormat, depthWriteEnabled: true, depthCompare: "less" },
+  });
+  // The capture's cameras: a line or a ball each instance, opaque, drawn first, so what's in front of them covers them.
+  const overlayModule = module(Shaders["gpu-overlay"]);
+  const overlayPipeline = device.createRenderPipeline({
+    layout: "auto",
+    vertex: { module: overlayModule, entryPoint: "vertexMain", buffers: [
+      { arrayStride: 40, stepMode: "instance", attributes: [{ shaderLocation: 0, offset: 0, format: "float32x4" },
+        { shaderLocation: 1, offset: 16, format: "float32x3" }, { shaderLocation: 2, offset: 28, format: "float32x3" }] }] },
+    fragment: { module: overlayModule, entryPoint: "fragmentMain", targets: [{ format: targetFormat }] },
+    primitive: { topology: "triangle-strip" },
+    depthStencil: { format: depthFormat, depthWriteEnabled: true, depthCompare: "less" },
+  });
+  const resolver = defines => {
+    const m = module(Shaders["gpu-resolve"], defines);
+    return device.createRenderPipeline({ layout: "auto", vertex: { module: m, entryPoint: "vertexMain" }, fragment: { module: m, entryPoint: "fragmentMain", targets: [{ format }] } });
+  };
+  const resolvePipeline = resolver([]), filledPipeline = resolver(["FILL"]);
+  const compute = (code, defines) => device.createComputePipeline({ layout: "auto", compute: { module: module(code, defines), entryPoint: "main" } });
+  const radix = Shaders["gpu-radix"];
+  const keysPipeline = compute(Shaders["gpu-keys"], []);
+  const countPipeline = compute(radix, ["COUNT"]), scanPipeline = compute(radix, ["SCAN"]), scatterPipeline = compute(radix, ["SCATTER"]);
+  const [seedPipeline, growPipeline, shrinkPipeline] = ["SEED", "GROW", "SHRINK"].map(d => compute(Shaders["gpu-fill"], [d]));
+  const blurPipeline = compute(Shaders["gpu-blur"], []);
+  const failure = await device.popErrorScope();
+  if (failure) throw new Error(failure.message);
+
+  const viewBuffer = device.createBuffer({ size: 240, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+  const querySet = timing ? device.createQuerySet({ type: "timestamp", count: 4 }) : null;
+  const queryBuffer = timing ? device.createBuffer({ size: 32, usage: GPUBufferUsage.QUERY_RESOLVE | GPUBufferUsage.COPY_SRC }) : null;
+  const readBuffer = timing ? device.createBuffer({ size: 32, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST }) : null;
+  let reading = false, drawing = 0;
+  let scene = null, target = null;
+  const stats = { sortMs: null, drawMs: null };
+  const buffer = (data, usage) => {
+    const b = device.createBuffer({ size: Math.max(16, Math.ceil(data.byteLength / 4) * 4), usage: usage | GPUBufferUsage.COPY_DST });
+    device.queue.writeBuffer(b, 0, data);
+    return b;
+  };
+  const storage = data => buffer(data, GPUBufferUsage.STORAGE);
+  const entries = list => list.map((resource, binding) => ({ binding, resource: resource instanceof GPUTextureView ? resource : { buffer: resource } }));
+  const group = (pipeline, list) => device.createBindGroup({ layout: pipeline.getBindGroupLayout(0), entries: entries(list) });
+  const overlayGroup = group(overlayPipeline, [viewBuffer]);
+  // The gaps' fill for a target: two textures to go back and forth between, made the first time it's needed.
+  const makePair = (width, height) => [0, 1].map(() => device.createTexture({ size: [width, height], format: "rgba16float", usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.STORAGE_BINDING }));
+  const makeFill = t => {
+    const textures = makePair(t.width, t.height), [a, b] = textures.map(x => x.createView());
+    // Growing and shrinking take as many steps each, so the fill ends in the texture it began in.
+    return { textures, seed: group(seedPipeline, [t.view, a]), grow: [group(growPipeline, [a, b]), group(growPipeline, [b, a])],
+      shrink: [group(shrinkPipeline, [a, b]), group(shrinkPipeline, [b, a])], resolve: group(filledPipeline, [viewBuffer, t.view, a]) };
+  };
+  // A target's blurred picture, across and then down, to be used in its place: made the first time it's needed.
+  const blurAxes = [[1, 0], [0, 1]].map(axis => buffer(new Int32Array([...axis, 0, 0]), GPUBufferUsage.UNIFORM));
+  const makeBlurred = t => {
+    const textures = makePair(t.width, t.height), [a, b] = textures.map(x => x.createView());
+    return { width: t.width, height: t.height, textures, view: b, across: group(blurPipeline, [blurAxes[0], t.view, a]), down: group(blurPipeline, [blurAxes[1], a, b]),
+      group: group(resolvePipeline, [viewBuffer, b]) };
+  };
+  let overlay = null;
+
+  // A radix sort of the depths of up to `room` centers: its passes, and where the order ends up (values[0], after 8 passes). add() gives
+  // it centers[from] to centers[to], and from then on it sorts all those before `to`.
+  const makeSort = (room, owned) => {
+    const made = (size, usage) => { const b = device.createBuffer({ size: Math.max(16, size), usage }); owned.push(b); return b; };
+    const centerBuffer = made(room * 16, GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST);
+    const keys = [0, 1].map(() => made(room * 4, GPUBufferUsage.STORAGE));
+    const values = [0, 1].map(() => made(room * 4, GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC));
+    const counts = made(Math.ceil(room / 256) * 16 * 4, GPUBufferUsage.STORAGE);
+    const params = [], passes = [];
+    for (let pass = 0; pass < 8; pass++) {
+      params.push(made(16, GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST));
+      const from = pass % 2, to = 1 - from;
+      passes.push({
+        count: group(countPipeline, [params[pass], counts, keys[from]]),
+        scan: group(scanPipeline, [params[pass], counts]),
+        scatter: group(scatterPipeline, [params[pass], counts, keys[from], values[from], keys[to], values[to]]),
+      });
+    }
+    return {
+      n: 0, across: 1, down: 0, passes, sorted: values[0], keysGroup: group(keysPipeline, [viewBuffer, centerBuffer, keys[0], values[0]]),
+      add(centers, from, to) {
+        const four = new Float32Array((to - from) * 4);
+        for (let i = from; i < to; i++) for (let a = 0; a < 3; a++) four[(i - from) * 4 + a] = centers[i * 3 + a];
+        device.queue.writeBuffer(centerBuffer, from * 16, four);
+        const blocks = Math.ceil(to / 256);
+        this.n = to;
+        this.across = Math.max(1, Math.min(blocks, 65535));
+        this.down = Math.ceil(blocks / this.across);
+        params.forEach((b, pass) => device.queue.writeBuffer(b, 0, new Uint32Array([to, pass * 4, blocks, this.across])));
+      },
+    };
+  };
+
+  return {
+    name: "WebGPU",
+    sorting: "GPU radix sort",
+    blending: float32 ? "32-bit float" : "16-bit float",
+    keepsCoverage: true, // so it can ignore the background and fill gaps
+    stats,
+    get busy() { return drawing > 0; }, // with draws before
+    // The scene to draw, in place of the one before it; null for none.
+    upload(s) {
+      if (scene) for (const b of scene.owned) b.destroy();
+      scene = null;
+      stats.sortMs = stats.drawMs = null;
+      if (!s) return;
+      const owned = [], next = { kind: s.kind, owned };
+      if (s.kind === "mesh") {
+        next.corners = s.corners;
+        next.vertexBuffers = [buffer(s.position, GPUBufferUsage.VERTEX), buffer(s.color, GPUBufferUsage.VERTEX), buffer(s.normal, GPUBufferUsage.VERTEX)];
+        owned.push(...next.vertexBuffers);
+        next.drawGroup = group(meshPipeline, [viewBuffer]);
+      } else if (s.kind === "meshlets") {
+        next.vertexBuffers = [s.position, s.color, s.normal, s.uv].map(data => buffer(data, GPUBufferUsage.VERTEX));
+        next.indexBuffer = device.createBuffer({ size: Math.max(16, s.cut.indices.byteLength), usage: GPUBufferUsage.INDEX | GPUBufferUsage.COPY_DST });
+        next.version = 0;
+        owned.push(...next.vertexBuffers, next.indexBuffer);
+        next.drawGroup = group(meshletPipeline, [viewBuffer]);
+      } else if (s.kind === "points") {
+        next.count = s.count;
+        next.vertexBuffers = [buffer(s.centers, GPUBufferUsage.VERTEX), buffer(s.color, GPUBufferUsage.VERTEX), buffer(s.normal, GPUBufferUsage.VERTEX)];
+        owned.push(...next.vertexBuffers);
+        next.drawGroup = group(pointPipeline, [viewBuffer]);
+      } else {
+        // A soup that's still coming has room for all of itself.
+        next.sort = makeSort(s.capacity || s.count, owned);
+        next.sort.add(s.centers, 0, s.count);
+        if (s.kind === "soup") {
+          const room = (size, data) => {
+            const b = device.createBuffer({ size: Math.max(16, size), usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
+            if (data) device.queue.writeBuffer(b, 0, data);
+            return b;
+          };
+          const poly = room((s.capacity || s.count) * 96, s.poly.subarray(0, s.count * 24)), sh = room(Math.max(1, s.withHarmonics) * 240, s.sh && s.sh.subarray(0, s.withHarmonics * 60));
+          // A .zsoup's pages, which come one by one, or a soup PLY's colors in half floats.
+          const size = [s.atlasWidth, s.atlasHeight, s.layers.length], layout = { bytesPerRow: s.atlasWidth * 8, rowsPerImage: s.atlasHeight };
+          const atlas = device.createTexture({ size, format: s.atlasHalf ? "rgba16float" : "rgba8unorm", usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST | GPUTextureUsage.RENDER_ATTACHMENT });
+          const over = device.createTexture({ size, format: "rgba16sint", usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST });
+          if (s.atlasHalf) device.queue.writeTexture({ texture: atlas }, s.atlasHalf, layout, size);
+          if (s.over) device.queue.writeTexture({ texture: over }, s.over, layout, size);
+          s.atlasHalf = s.over = null;
+          owned.push(poly, sh, atlas, over);
+          Object.assign(next, { poly, sh, atlas, over });
+          next.drawGroup = group(soupPipeline, [viewBuffer, poly, sh, next.sort.sorted,
+            atlas.createView({ dimension: "2d-array" }), over.createView({ dimension: "2d-array" })]);
+        } else {
+          const splat = storage(s.splat.subarray(0, s.count * 16)), sh = storage(s.sh.subarray(0, s.count * s.shTexels * 4));
+          owned.push(splat, sh);
+          next.drawGroup = group(splatPipeline, [viewBuffer, splat, sh, next.sort.sorted]);
+        }
+      }
+      scene = next;
+    },
+    // The rest of a soup that's still coming, into the room it has: springls (of the scene that was uploaded), an atlas page, harmonics
+    // from a side's row on, and a page's colors past 0 to 1.
+    addSpringls(s, from, to) {
+      device.queue.writeBuffer(scene.poly, from * 96, s.poly, from * 24, (to - from) * 24);
+      scene.sort.add(s.centers, from, to);
+    },
+    addPage(layer, bitmap) {
+      device.queue.copyExternalImageToTexture({ source: bitmap }, { texture: scene.atlas, origin: [0, 0, layer], premultipliedAlpha: false }, [bitmap.width, bitmap.height]);
+    },
+    addHarmonics(row, data) { device.queue.writeBuffer(scene.sh, row * 240, data); },
+    addOver(layer, texels, width, height) {
+      device.queue.writeTexture({ texture: scene.over, origin: [0, 0, layer] }, texels, { bytesPerRow: width * 8, rowsPerImage: height }, [width, height, 1]);
+    },
+    // Lines and balls, OverlayFloats numbers each, or null for none.
+    setOverlay(data) {
+      if (overlay) overlay.buffer.destroy();
+      overlay = data && data.length ? { buffer: buffer(data, GPUBufferUsage.VERTEX), count: data.length / OverlayFloats } : null;
+    },
+    // The last draw's order, far to near (for checking the sort).
+    async order() {
+      if (!scene || !scene.sort) return null;
+      const n = scene.sort.n, b = device.createBuffer({ size: n * 4, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST });
+      const e = device.createCommandEncoder();
+      e.copyBufferToBuffer(scene.sort.sorted, 0, b, 0, n * 4);
+      device.queue.submit([e.finish()]);
+      await b.mapAsync(GPUMapMode.READ);
+      const o = new Uint32Array(b.getMappedRange().slice(0));
+      b.destroy();
+      return o;
+    },
+    draw(v) {
+      if (lost) return;
+      if (!target || target.width !== v.W || target.height !== v.H) {
+        if (target) {
+          target.texture.destroy();
+          target.depth.destroy();
+          for (const made of [target.fill, target.blurred, target.blurred && target.blurred.fill]) if (made) made.textures.forEach(t => t.destroy());
+        }
+        const texture = device.createTexture({ size: [v.W, v.H], format: targetFormat, usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING });
+        const depth = device.createTexture({ size: [v.W, v.H], format: depthFormat, usage: GPUTextureUsage.RENDER_ATTACHMENT });
+        target = { width: v.W, height: v.H, texture, depth, view: texture.createView(), depthView: depth.createView(),
+          group: group(resolvePipeline, [viewBuffer, texture.createView()]) };
+      }
+      const f = new Float32Array(60), u = new Uint32Array(f.buffer);
+      f.set([v.R[0], v.R[1], v.R[2], 0, v.R[3], v.R[4], v.R[5], 0, v.R[6], v.R[7], v.R[8], 0, ...v.T, 0, ...v.eye, 0, ...v.lens,
+        v.W, v.H, v.sigma, v.exponent, v.blur, v.opacity, v.beyond, v.bases, ...v.j, v.mode,
+        v.overflow ? 1 : 0, v.cells ? 1 : 0, v.outline ? 1 : 0, v.hasColors || v.partial ? 1 : 0, v.depthRange[0], v.depthRange[1], v.near, v.overStep]);
+      u.set([scene && scene.sort ? scene.sort.n : 0, scene && scene.sort ? scene.sort.across : 0, v.shTexels, v.blend ? 1 : 0], 44);
+      f[48] = v.lineWidth;
+      f[49] = v.pointRadius;
+      f[50] = v.pointShape;
+      f[51] = v.linePixels;
+      f[52] = v.meshletWidth;
+      f[53] = v.uvCells;
+      f.set([...v.background, v.normalize ? 1 : 0], 56);
+      device.queue.writeBuffer(viewBuffer, 0, f);
+      if (v.cut && scene.version !== v.cut.version) {
+        device.queue.writeBuffer(scene.indexBuffer, 0, v.cut.indices, 0, v.cut.corners);
+        scene.version = v.cut.version;
+      }
+      const encoder = device.createCommandEncoder();
+      const sort = scene && scene.sort;
+      if (sort) {
+        const p = encoder.beginComputePass(timing ? { timestampWrites: { querySet, beginningOfPassWriteIndex: 0, endOfPassWriteIndex: 1 } } : {});
+        p.setPipeline(keysPipeline);
+        p.setBindGroup(0, sort.keysGroup);
+        p.dispatchWorkgroups(sort.across, sort.down);
+        for (const q of sort.passes) {
+          p.setPipeline(countPipeline);
+          p.setBindGroup(0, q.count);
+          p.dispatchWorkgroups(sort.across, sort.down);
+          p.setPipeline(scanPipeline);
+          p.setBindGroup(0, q.scan);
+          p.dispatchWorkgroups(1);
+          p.setPipeline(scatterPipeline);
+          p.setBindGroup(0, q.scatter);
+          p.dispatchWorkgroups(sort.across, sort.down);
+        }
+        p.end();
+      }
+      const pass = encoder.beginRenderPass({
+        colorAttachments: [{ view: target.view, clearValue: { r: 0, g: 0, b: 0, a: 0 }, loadOp: "clear", storeOp: "store" }], // the background comes at the end
+        depthStencilAttachment: { view: target.depthView, depthClearValue: 1, depthLoadOp: "clear", depthStoreOp: "discard" },
+        ...(timing ? { timestampWrites: { querySet, beginningOfPassWriteIndex: 2, endOfPassWriteIndex: 3 } } : {}),
+      });
+      if (overlay) {
+        pass.setPipeline(overlayPipeline);
+        pass.setBindGroup(0, overlayGroup);
+        pass.setVertexBuffer(0, overlay.buffer);
+        pass.draw(4, overlay.count);
+      }
+      if (scene) {
+        if (scene.kind === "mesh") {
+          pass.setPipeline(meshPipeline);
+          pass.setBindGroup(0, scene.drawGroup);
+          scene.vertexBuffers.forEach((vb, k) => pass.setVertexBuffer(k, vb));
+          pass.draw(scene.corners);
+        } else if (scene.kind === "meshlets") {
+          pass.setPipeline(meshletPipeline);
+          pass.setBindGroup(0, scene.drawGroup);
+          scene.vertexBuffers.forEach((vb, k) => pass.setVertexBuffer(k, vb));
+          pass.setIndexBuffer(scene.indexBuffer, "uint32");
+          pass.drawIndexed(v.cut.corners);
+        } else if (scene.kind === "points") {
+          pass.setPipeline(pointPipeline);
+          pass.setBindGroup(0, scene.drawGroup);
+          scene.vertexBuffers.forEach((vb, k) => pass.setVertexBuffer(k, vb));
+          pass.draw(4, scene.count);
+        } else {
+          pass.setPipeline(scene.kind === "soup" ? soupPipeline : splatPipeline);
+          pass.setBindGroup(0, scene.drawGroup);
+          pass.draw(4, sort.n);
+        }
+      }
+      pass.end();
+      let picture = target;
+      if (v.pictureBlur) {
+        picture = target.blurred || (target.blurred = makeBlurred(target));
+        for (const b of blurAxes) device.queue.writeBuffer(b, 8, new Float32Array([v.pictureBlur]));
+        const p = encoder.beginComputePass();
+        p.setPipeline(blurPipeline);
+        for (const g of [picture.across, picture.down]) { p.setBindGroup(0, g); p.dispatchWorkgroups(Math.ceil(v.W / 8), Math.ceil(v.H / 8)); }
+        p.end();
+      }
+      if (v.fill) {
+        const fill = picture.fill || (picture.fill = makeFill(picture)), p = encoder.beginComputePass();
+        const step = (pipeline, g) => { p.setPipeline(pipeline); p.setBindGroup(0, g); p.dispatchWorkgroups(Math.ceil(v.W / 8), Math.ceil(v.H / 8)); };
+        step(seedPipeline, fill.seed);
+        for (let k = 0; k < 2 * v.fill; k++) { if (k < v.fill) step(growPipeline, fill.grow[k % 2]); else step(shrinkPipeline, fill.shrink[k % 2]); }
+        p.end();
+      }
+      const resolve = encoder.beginRenderPass({ colorAttachments: [{ view: context.getCurrentTexture().createView(), loadOp: "clear", storeOp: "store", clearValue: { r: 0, g: 0, b: 0, a: 1 } }] });
+      resolve.setPipeline(v.fill ? filledPipeline : resolvePipeline);
+      resolve.setBindGroup(0, v.fill ? picture.fill.resolve : picture.group);
+      resolve.draw(3);
+      resolve.end();
+      const readNow = timing && !reading && scene;
+      if (readNow) {
+        encoder.resolveQuerySet(querySet, 0, 4, queryBuffer, 0);
+        encoder.copyBufferToBuffer(queryBuffer, 0, readBuffer, 0, 32);
+      }
+      device.queue.submit([encoder.finish()]);
+      drawing++;
+      device.queue.onSubmittedWorkDone().catch(() => {}).then(() => { drawing--; });
+      if (readNow) {
+        reading = true;
+        const sorted = !!sort;
+        readBuffer.mapAsync(GPUMapMode.READ).then(() => {
+          const t = new BigInt64Array(readBuffer.getMappedRange());
+          stats.sortMs = sorted ? Number(t[1] - t[0]) / 1e6 : null;
+          stats.drawMs = Number(t[3] - t[2]) / 1e6;
+          readBuffer.unmap();
+          reading = false;
+          showStats();
+        }).catch(() => { reading = false; });
+      }
+    },
+  };
+}

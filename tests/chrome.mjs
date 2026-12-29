@@ -5,10 +5,12 @@ import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-const page = readFileSync(new URL("../docs/index.html", import.meta.url));
+const types = { html: "text/html", css: "text/css", js: "text/javascript" };
+// The page and its files, but no examples.
 const server = createServer((q, r) => {
-  if (q.url.startsWith("/?")) r.writeHead(200, { "content-type": "text/html" }).end(page);
-  else r.writeHead(404).end();
+  const path = q.url.split("?")[0].slice(1) || "index.html";
+  if (!/^(index\.html|(css|js)\/[\w/-]+\.(css|js))$/.test(path)) { r.writeHead(404).end(); return; }
+  r.writeHead(200, { "content-type": types[path.split(".").pop()] }).end(readFileSync(new URL(`../docs/${path}`, import.meta.url)));
 }).listen(0, "127.0.0.1");
 await new Promise(r => server.once("listening", r));
 const sleep = ms => new Promise(r => setTimeout(r, ms));
