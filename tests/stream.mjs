@@ -32,6 +32,7 @@ async function checks(webgl, files) {
   };
   const fromFront = () => {
     settings.fill = 0;
+    setSpin(false); // on since the file opened, it would leave this camera
     camera.fixed = { R: [1, 0, 0, 0, 1, 0, 0, 0, 1], T: [-1.4, -0.08, 1], eye: [1.4, 0.08, -1], lens: [200, 200, W / 2, H / 2], width: W, height: H, active: true };
   };
   const picture = async () => {

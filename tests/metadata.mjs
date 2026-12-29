@@ -10,7 +10,8 @@ async function checks(webgl) {
   const near = (a, b, e = 1e-6) => a.length === b.length && a.every((v, i) => Math.abs(v - b[i]) <= e);
   const bytes = text => new TextEncoder().encode(text).buffer;
   const quiet = async f => { const e = console.error; console.error = () => {}; const out = await f(); console.error = e; return out; }; // open() logs what it can't read
-  const show = async (name, text) => { await open(bytes(text), name); return $("error").textContent; };
+  const still = () => { if (settings.spin) $("spin").click(); };
+  const show = async (name, text) => { await open(bytes(text), name); still(); return $("error").textContent; }; // Orbit has checks of its own, below
   // Four cameras 4 from `at` that look at it, 1 up along z, with up along +z: a quarter turn from COLMAP's -y.
   const at = [1, 2, 3], cameras = [0, 1, 2, 3].map(k => {
     const a = k * Math.PI / 2, eye = add(at, [4 * Math.cos(a), 4 * Math.sin(a), 1]), z = unit(sub(at, eye)), x = unit(cross(z, [0, 0, 1])), y = cross(z, x);
@@ -102,7 +103,7 @@ async function checks(webgl) {
 
   // Only the scene's files, without cameras.
   check("pose without cameras says what's wrong", /bad\.json: pose needs cameras/.test(await quiet(() => show("bad.json", JSON.stringify({ scene: "a.ply", pose: { rotation: R, translation: t } })))), $("error").textContent);
-  for (const bad of [{}, [], { splats: "/etc/a.spz" }, { mesh: "a.json" }])
+  for (const bad of [{}, [], { gsplats: "/etc/a.spz" }, { mesh: "a.json" }])
     check(`encodings ${JSON.stringify(bad)} are refused`, /encodings needs names/.test(await quiet(() => show("bad.json", JSON.stringify({ encodings: bad, cameras })))), $("error").textContent);
 
   // Examples: garden-* bring garden-metadata.json with the frustums hidden; one without cameras has none.
@@ -169,30 +170,35 @@ async function checks(webgl) {
   // The box: a row for each example, with a button for each encoding, which the metadata gives the file of.
   clearScene();
   Object.assign(files, { "garden-soup.ply": ply, "g2.ply": ply, "ball.ply": ply,
-    "index.json": JSON.stringify([{ name: "Garden", metadata: "garden-metadata.json", encodings: ["springls", "mesh", "splats"] }, { name: "Ball", metadata: "ball-metadata.json", encodings: ["mesh"] }]),
-    "garden-metadata.json": JSON.stringify({ encodings: { springls: "garden-soup.ply", mesh: "g2.ply" }, ...JSON.parse(posed) }),
+    "index.json": JSON.stringify([{ name: "Garden", metadata: "garden-metadata.json", encodings: ["qsoup", "mesh", "gsplats"] }, { name: "Ball", metadata: "ball-metadata.json", encodings: ["mesh"] }]),
+    "garden-metadata.json": JSON.stringify({ encodings: { qsoup: "garden-soup.ply", mesh: "g2.ply" }, ...JSON.parse(posed) }),
     "ball-metadata.json": JSON.stringify({ encodings: { mesh: "ball.ply" } }) });
   examples = listExamples();
   await examples;
   const rows = [...$("exampleList").children], buttons = [...$("exampleList").querySelectorAll("button")], [soup, mesh, splats, ball] = buttons;
   const pressed = () => buttons.filter(b => b.getAttribute("aria-pressed") === "true"), idle = async () => { for (let i = 0; i < 100 && !$("progress").hidden; i++) await new Promise(r => setTimeout(r, 20)); };
   const click = async b => { b.click(); await idle(); };
-  check("the box has a row for each example", !$("examples").hidden && rows.map(r => r.textContent).join() === "Gardenspringlsmeshsplats,Ballmesh" && !pressed().length, rows.map(r => r.textContent));
+  check("the box has a row for each example", !$("examples").hidden && rows.map(r => r.textContent).join() === "Gardenqsoupmeshgsplats,Ballmesh" && !pressed().length, rows.map(r => r.textContent));
   mesh.click();
   check("a button is pressed at once", pressed().join() === [mesh].join() && pressed()[0] === mesh && rows[0].classList.contains("open"));
   await idle();
   check("and opens the file its metadata gives", scene && scene.name === "g2.ply" && pressed()[0] === mesh && pressed().length === 1 && $("error").textContent === "", [scene && scene.name, $("error").textContent]);
   check("with the cameras and pose, and no frustums over it", soupy.cameras.name === "garden-metadata.json" && near(camera.target, center) && !settings.frustums, camera.target);
+  camera.yaw += 1;
+  camera.distance *= 2;
+  const eye = eyeOf();
   await click(soup);
   check("another encoding takes its place", scene.name === "garden-soup.ply" && pressed().length === 1 && pressed()[0] === soup, scene.name);
+  check("and the view stays as it was", near(eyeOf(), eye) && soupy.cameras.name === "garden-metadata.json", [eye, eyeOf()]);
   await click(ball);
+  check("another example gets a view of its own", !near(eyeOf(), eye), eyeOf());
   check("an example whose metadata has no cameras has none", scene.name === "ball.ply" && !soupy.cameras && pressed()[0] === ball && !rows[0].classList.contains("open") && rows[1].classList.contains("open"), $("error").textContent);
   soup.click();
   await click(mesh);
   await new Promise(r => setTimeout(r, 100));
   check("the last one clicked is what opens", scene.name === "g2.ply" && pressed().length === 1 && pressed()[0] === mesh, scene.name);
   await quiet(() => click(splats));
-  check("an encoding the metadata doesn't have is said", /no splats among/.test($("error").textContent) && scene.name === "g2.ply" && pressed()[0] === mesh, $("error").textContent);
+  check("an encoding the metadata doesn't have is said", /no gsplats among/.test($("error").textContent) && scene.name === "g2.ply" && pressed()[0] === mesh, $("error").textContent);
   await click(mesh);
   check("the open one's button closes it", !scene && !soupy.cameras && !pressed().length);
   await openUrl("examples/garden-soup.ply");
@@ -201,6 +207,46 @@ async function checks(webgl) {
   check("also one without a hyphen", pressed().length === 1 && pressed()[0] === ball && !soupy.cameras);
   await show("mesh.ply", ply);
   check("any other file presses none", !pressed().length);
+
+  // Orbit: on once a scene is loaded, from its view, and left as it is from one encoding to another.
+  clearScene();
+  check("nothing turns on the empty page", !settings.spin && !$("spin").checked);
+  files["garden-metadata.json"] = JSON.stringify({ encodings: { qsoup: "garden-soup.ply", mesh: "g2.ply" }, ...JSON.parse(seen) });
+  await click(soup);
+  check("a loaded scene turns", settings.spin && $("spin").checked);
+  check("from its metadata's view", fromPhoto(), eyeOf());
+  settings.spinSpeed = 90;
+  const yaw = camera.yaw;
+  for (let i = 0; i < 100 && camera.yaw === yaw; i++) await new Promise(requestAnimationFrame);
+  settings.spinSpeed = 0;
+  check("as it's drawn", camera.yaw !== yaw);
+  camera.distance *= 1.5;
+  let at2 = eyeOf();
+  await click(mesh);
+  check("another encoding is seen from the same place, and turns on", scene.name === "g2.ply" && near(eyeOf(), at2) && settings.spin, [at2, eyeOf()]);
+  $("spin").click();
+  at2 = eyeOf();
+  await click(soup);
+  check("Orbit that was turned off stays off", scene.name === "garden-soup.ply" && near(eyeOf(), at2) && !settings.spin, [at2, eyeOf()]);
+  await click(ball);
+  check("another example turns again", settings.spin);
+  await click(soup);
+  check("and opens from its own view", settings.spin && fromPhoto(), eyeOf());
+  // The first encoding didn't get to its end: the next one in its place turns too.
+  setSpin(false);
+  orbitWhenLoaded = true;
+  await click(mesh);
+  check("one that's picked while another is still coming turns", settings.spin && scene.name === "g2.ply");
+  files["garden-metadata.json"] = JSON.stringify({ encodings: { qsoup: "garden-soup.ply" }, settings: { spin: false }, ...JSON.parse(seen) });
+  await click(ball);
+  await click(soup);
+  check("metadata can keep it still", !settings.spin && fromPhoto(), eyeOf());
+  clearScene();
+  useColmap([1, 0, 0, 0, 0, 0, 5, 500, 500, 320, 240, 640, 480]);
+  orbitWhenLoaded = true;
+  showLoaded();
+  check("and so does the URL's camera", !settings.spin);
+  camera.fixed = null;
   window.fetch = real;
   return { done: done.length, failures };
 }

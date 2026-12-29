@@ -7,7 +7,7 @@
 function loadSoupPly(buffer, header, t0) {
   const name = header.name, polygonElement = header.element("polygon");
   const props = new Set(polygonElement.props.map(p => p.name));
-  if (!props.has("x0")) throw new Error(`${name} is a connected soup (its polygons share vertices): this viewer reads separate springls`);
+  if (!props.has("x0")) throw new Error(`${name} is a connected soup (its polygons share vertices): this viewer reads separate quads`);
   const tables = plyBody(buffer, header, e => { throw new Error(`${name}'s ${e.name} has lists, which soups don't`); });
   const infoTable = tables.soup_info, info = {};
   if (!infoTable || infoTable.count !== 1) throw new Error(`${name} has no soup_info`);
@@ -86,7 +86,7 @@ function loadSoupPly(buffer, header, t0) {
   const Page = 2048;
   let low = Infinity, high = -Infinity, sigmaSum = 0;
   for (let p = 0; p < polygons; p++) {
-    if (cornersOf && cornersOf(p) !== 4) throw new Error(`${name}'s polygon ${p} has ${cornersOf(p)} corners: springls are quads`);
+    if (cornersOf && cornersOf(p) !== 4) throw new Error(`${name}'s polygon ${p} has ${cornersOf(p)} corners: a qsoup's have 4`);
     const l = logSigma(p);
     low = Math.min(low, l); high = Math.max(high, l); sigmaSum += l;
   }
@@ -159,7 +159,7 @@ function loadSoupPly(buffer, header, t0) {
     poly, polyRows, sh, shRows, dataWidth, centers, atlasHalf, atlasWidth, atlasHeight, over, overStep: 1 / OverSteps,
     layers: Array.from({ length: layers }, (_, page) => ({ cells: 0, page })),
     count: polygons, shDegree: degree, decodeMs: performance.now() - t0,
-    rows: [["File", name], ["Size", mb(buffer.byteLength)], ["Format", packed ? "soup PLY, packed (not compressed)" : "soup PLY (not compressed)"], ["Springls", polygons.toLocaleString()],
+    rows: [["File", name], ["Size", mb(buffer.byteLength)], ["Format", packed ? "soup PLY, packed (not compressed)" : "soup PLY (not compressed)"], ["Quads", polygons.toLocaleString()],
       ["Cells", `${storedCells.toLocaleString()}, up to ${grid} × ${grid} a side`],
       ["Harmonics", degree > 0 ? `degree ${degree}` : "none"], ["Colors past 0–1", `${overflowCells.toLocaleString()} cells`],
       ["Sigma", sigma.toPrecision(3) + (high - low > 1e-4 ? " (mean: they differ)" : "")], ["Falloff", exponent === 0 ? "smoothstep" : `exponent ${exponent}`],

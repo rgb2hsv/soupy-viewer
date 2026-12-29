@@ -57,7 +57,7 @@ async function checks(webgl, files) {
   await show("v3.spz");
   const log = console.error, logged = [];
   console.error = e => logged.push(e); // open() logs what it can't read
-  for (const [name, says] of [["v4.spz", /version 4.*zstd/], ["cut.spz", /damaged|cut short/], ["short.spz", /damaged|cut short/], ["many.spz", /damaged|cut short/], ["none.spz", /no splats/],
+  for (const [name, says] of [["v4.spz", /version 4.*zstd/], ["cut.spz", /damaged|cut short/], ["short.spz", /damaged|cut short/], ["many.spz", /damaged|cut short/], ["none.spz", /no gsplats/],
     ["version9.spz", /version 9/], ["degree5.spz", /degree 5/], ["other.spz", /isn't/]]) {
     const error = await show(name);
     check(`${name} says what's wrong`, says.test(error) && error.includes(name), error);

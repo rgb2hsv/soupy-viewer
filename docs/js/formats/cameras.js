@@ -5,7 +5,7 @@
 // down, z forward), position the center, rotation camera to world by rows. Distortion is ignored, as in gsoup.
 // Or a scene's metadata.json, as gsoup.SceneMetadata writes it: an object with that array as cameras, and what to show the
 // scene by. scene is the file to draw, by its path from the metadata's;
-// encodings, that scene's files by what each has it as (springls, splats, mesh, ...), the first of them its scene without one; pose, a rotation (by rows) and a translation that put
+// encodings, that scene's files by what each has it as (qsoup, gsplats, mesh, ...), the first of them its scene without one; pose, a rotation (by rows) and a translation that put
 // what the photos were taken around at the origin, with up along -y; view, the img_name of the photo to open from; settings, values for the panel's controls by their names
 // (useSettings). Each may be left out.
 function loadCameras(buffer, name) {
@@ -20,7 +20,7 @@ function loadCameras(buffer, name) {
     }
     if (data.encodings != null) {
       if (typeof data.encodings !== "object" || Array.isArray(data.encodings) || !Object.keys(data.encodings).length || !Object.values(data.encodings).every(isScene))
-        throw new Error(`${name}: encodings needs names, each with a .zsoup, .ply, .zply, .spz or .mlod by its path from the metadata's folder, such as {"splats": "garden-splats.spz"}`);
+        throw new Error(`${name}: encodings needs names, each with a .zsoup, .ply, .zply, .spz or .mlod by its path from the metadata's folder, such as {"gsplats": "garden-splats.spz"}`);
       encodings = data.encodings;
       scene = scene || Object.values(encodings)[0];
     }

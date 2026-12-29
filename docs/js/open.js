@@ -1,6 +1,14 @@
 // Opening files: from the menu, a disk or a URL, with how far they are.
 "use strict";
 
+// Whether the scene that's coming turns once it's all here. Until then it stays still, as drawing it all the time would hold up the file.
+let orbitWhenLoaded = false;
+function showLoaded() {
+  hideProgress();
+  if (orbitWhenLoaded && !(camera.fixed && camera.fixed.active)) setSpin(true); // unless it's seen from the URL's camera or a photo's
+  orbitWhenLoaded = false;
+}
+
 // Everything but a zip (a .zsoup or .zply), by its first bytes, once it's all here: a .ply, an .spz, a .mlod or cameras. An .spz calls show(scene, what's
 // next, fraction) with what it has so far, before it's done.
 async function load(buffer, name, show) {
@@ -102,7 +110,7 @@ async function listExamples() {
     if (!list.every(e => e && typeof e.name === "string" && typeof e.metadata === "string" && Array.isArray(e.encodings))) throw new Error("each needs a name, metadata and encodings");
     const make = (tag, given, ...inside) => { const e = Object.assign(document.createElement(tag), given); e.append(...inside); return e; };
     $("exampleList").replaceChildren(...list.map(({ name, metadata, encodings }) => make("div", { className: "example" }, make("span", { textContent: name, title: name }),
-      make("div", {}, ...encodings.map(encoding => {
+      make("div", { role: "group", ariaLabel: name }, ...encodings.map(encoding => {
         const b = make("button", { type: "button", textContent: encoding, title: `Open ${name} as ${encoding}. Click again to close it` });
         b.setAttribute("aria-label", `${name}, ${encoding}`);
         Object.assign(b.dataset, { metadata, encoding });
@@ -141,6 +149,9 @@ async function open(from, name, { url = null, example = false, alone = false, me
   let first = null; // the first of this file's scenes that was drawn: the camera is framed on it, and only once
   // A scene in place of the one before it. The first takes the camera; the rest keep it as it is, moved or not.
   const place = s => {
+    // The same example in another encoding takes its place in the view: the camera and the settings stay as they are, to compare them.
+    const before = scene && scene.example && example && scene.metadata, swaps = Boolean(before && own && before.name === own.name && (!own.list || capture && capture.name === own.name));
+    const opens = !first;
     if (first) Object.assign(s, { bounds: first.bounds, feature: first.feature });
     else { s.bounds = s.bounds || bounds(s); s.feature = featureSize(s); }
     renderer.upload(s);
@@ -151,6 +162,10 @@ async function open(from, name, { url = null, example = false, alone = false, me
     if (!first) {
       first = s;
       showExample();
+    }
+    if (opens && !swaps) {
+      // Cameras that stay for this scene may have said whether it turns.
+      if (example || own || !(capture && capture.given && "spin" in capture.given)) { setSpin(false); orbitWhenLoaded = true; }
       camera.fixed = null;
       // A capture's cameras stay for the next scene, which may be another of the same capture. A scene with metadata has its own,
       // and an example those or none.
@@ -168,6 +183,8 @@ async function open(from, name, { url = null, example = false, alone = false, me
         if (values.length !== 13 || values.some(v => !Number.isFinite(v))) throw new Error("camera= takes 13 numbers: qw,qx,qy,qz,tx,ty,tz,fx,fy,cx,cy,width,height");
         useColmap(values);
       }
+    }
+    if (opens) {
       showLineWidth();
       showPointSize();
     }
@@ -203,7 +220,7 @@ async function open(from, name, { url = null, example = false, alone = false, me
       showRows(s);
       showLineWidth();
       dirty = true;
-      hideProgress();
+      showLoaded();
       return;
     }
     const buffer = await (zply ? unzipPly(source) : source.all());
@@ -237,7 +254,7 @@ async function open(from, name, { url = null, example = false, alone = false, me
     await painted();
     current();
     place(s);
-    hideProgress();
+    showLoaded();
   } catch (e) {
     if (e === Superseded || ticket !== opening) return; // the newer one shows its own progress
     console.error(e);
@@ -254,6 +271,8 @@ function clearScene() {
   opening++; // a file still opening stops
   renderer.upload(null);
   scene = null;
+  setSpin(false);
+  orbitWhenLoaded = false;
   if (capture) setCapture(null);
   camera.fixed = null;
   $("error").textContent = "";

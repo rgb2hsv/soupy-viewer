@@ -122,7 +122,7 @@ function setCapture(c) {
   // the URL says where to look from. Otherwise the view stays.
   if (settings.spin || !scene || ((c.pose || c.from) && !(camera.fixed && camera.fixed.active))) {
     $("up").value = "capture";
-    if (c.from && !settings.spin) startView();
+    if (c.from) startView();
     else orbitCapture();
   }
   else if ($("up").value === "capture") orbitCapture();
@@ -158,6 +158,13 @@ function showFrustums(on, hidden = false) {
   settings.frustums = $("frustums").checked = on;
 }
 
+// Orbit on or off, from where the camera is.
+function setSpin(on) {
+  if (settings.spin === on) return;
+  settings.spin = $("spin").checked = on;
+  if (capture) showCapture();
+  dirty = true;
+}
 // The orbit the capture's cameras are about on, from the side the eye is on now (or that of `eye`).
 function orbitCapture(eye = camera.fixed && camera.fixed.active ? camera.fixed.eye : eyeOf()) {
   const c = capture, [e0, e1] = basis(c.normal), from = sub(eye, c.center);
@@ -188,7 +195,7 @@ function photoLens(cam, W, H) {
 // is then the photo's edge. Dragging goes on from there, orbiting a point ahead around the plane's normal (upright, so a
 // tilted photo levels).
 function viewPhoto(cam) {
-  if (settings.spin) { settings.spin = $("spin").checked = false; showCapture(); }
+  setSpin(false);
   const { center: eye, right, down, forward } = cam, back = mul(unit(forward), -1), [e0, e1] = basis(capture.normal);
   $("up").value = "capture";
   camera.up = capture.normal;

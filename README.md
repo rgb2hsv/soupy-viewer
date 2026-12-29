@@ -1,7 +1,7 @@
 # soupy-viewer
 
 Soupy Viewer is a page with no dependencies, [`docs/index.html`](docs/index.html), that draws gsoup's scenes in a
-browser: `.zsoup` files, soup PLYs, Gaussian splats, meshes, point clouds and meshlet hierarchies (`.mlod`). It uses WebGPU
+browser: `.zsoup` files, soup PLYs, gsplats (Gaussian splats), meshes, point clouds and meshlet hierarchies (`.mlod`). It uses WebGPU
 when the browser has it, and WebGL2 otherwise (or with `?renderer=webgl`).
 
 Open the page and drop a file on it, or serve the folder and pass `?file=<url>`. The comment at the top of the page
@@ -16,25 +16,27 @@ antsy-agent does:
 node scripts/single-file.mjs soupy.html
 ```
 
-A `.zsoup` is antsy-library's compressed springl soup, `gsoup.CompressSpringlSoup`'s output. Versions 3 to 5 of the format
+A `.zsoup` is antsy-library's compressed qsoup, `gsoup.CompressSpringlSoup`'s output. Versions 3 to 5 of the format
 open. `node tests/zsoup.mjs` checks them in Chrome, with WebGL2 and WebGPU (Node 22 or later).
 
 A `.zsoup` is drawn as it downloads, under a see-through progress box:
 
-- Its springls appear 32,768 at a time, region by region, in matcap.
-- Each takes its colors once its atlas page is in. The pages with the fewest cells a springl come first, as they're the smallest
+- Its quads appear 32,768 at a time, region by region, in matcap.
+- Each takes its colors once its atlas page is in. The pages with the fewest cells a quad come first, as they're the smallest
   and cover the most.
 - Their view-dependent color and their colors past 0 to 1 come last.
 
-That's version 5, whose parts are in this order. Versions 3 and 4 open the same way, but all their springls and harmonics come
+That's version 5, whose parts are in this order. Versions 3 and 4 open the same way, but all their quads and harmonics come
 before the first page, so they show later. If the download breaks off, the page says so and keeps what came. Opening another file
 stops it. `node tests/stream.mjs` checks all this.
 
 An `.spz` is drawn once it's downloaded, in its Gaussians' base colors, then with their view-dependent color.
 
-The camera is framed at the start and stays where you put it after that, so you can look around while a file loads.
+The camera is framed at the start and stays where you put it after that, so you can look around while a file loads. Once it's
+loaded, Orbit turns on, from where the camera is. It stays off for a URL with a `camera`, and for metadata whose settings have
+`"spin": false`.
 
-Gaussian splats open from a 3DGS `.ply` or from an `.spz`, [Niantic's compressed splats](https://github.com/nianticlabs/spz), in
+Gsplats open from a 3DGS `.ply` or from an `.spz`, [Niantic's compressed splats](https://github.com/nianticlabs/spz), in
 its gzip versions, 1 to 3. antsy-library's `gsoup.CompressSplats` writes them, about a tenth of the PLY's size. Version 4, which is
 zstd, doesn't open. `node tests/spz.mjs` checks this in Chrome, with WebGL2 and WebGPU (Node 22 or later).
 
@@ -53,19 +55,25 @@ freezes the choice to look at it from elsewhere.
 
 antsy-library has this repo as a submodule, `external/soupy-viewer`.
 
-## Springls
+## Phones
 
-- Ignore background, on at first, divides the springls' colors by how much of each pixel they cover, so the background shows
+On a screen up to 640 pixels wide, or a touch screen up to 500 high, the view fills the page and the panel is hidden. The toolbar has
+only Shading, Wireframe, Orbit and, at the top left, a menu of the examples (or an Open button where there are none). One finger
+orbits, two zoom and pan. The canvas has at most 2 pixels across one of the page's. `node tests/phone.mjs` checks this in Chrome.
+
+## Qsoup
+
+- Ignore background, on at first, divides the quads' colors by how much of each pixel they cover, so the background shows
   only where there are none. Soups are trained over black, where what covers little is dark: turn it off to see them that way.
-- Fill gaps, 4 px at first, closes the empty gaps between springls, up to about twice its radius wide, in every frame. The
+- Fill gaps, 4 px at first, closes the empty gaps between quads, up to about twice its radius wide, in every frame. The
   colors around a gap spread into it a pixel at a time, as gutters are filled in texture maps. 0 turns it off.
 
-Colors blend between the centers of a springl's cells if its file says it was trained that way (`grid_blend` in a PLY's
+Colors blend between the centers of a quad's cells if its file says it was trained that way (`grid_blend` in a PLY's
 `soup_info`, `blendCells` in a .zsoup). Otherwise each cell is a square of one color.
 
 A soup that was trained with its picture blurred is drawn that way, as gsoup-viewer draws it: by a Gaussian of as many of the
 canvas's pixels as its file says (`picture_blur` in a PLY's `soup_info`, `pictureBlur` in a .zsoup), at most 4. Files that don't say
-aren't blurred, nor are the other shadings, or springls with their outlines or cells drawn. It needs WebGPU, or WebGL2 with float
+aren't blurred, nor are the other shadings, or quads with their outlines or cells drawn. It needs WebGPU, or WebGL2 with float
 targets.
 
 `node tests/fill-gaps.mjs`, `node tests/blend-texels.mjs` and `node tests/picture-blur.mjs` check these in Chrome, with WebGL2 and WebGPU (Node 22 or later).
@@ -101,7 +109,7 @@ A `metadata.json` says how to open a scene, as antsy-library's `gsoup.SceneMetad
 ```json
 {
   "scene": "garden-soup.zsoup",
-  "encodings": {"springls": "garden-soup.zsoup", "splats": "garden-splats.spz"},
+  "encodings": {"qsoup": "garden-soup.zsoup", "gsplats": "garden-splats.spz"},
   "pose": {"rotation": [[1, 0, 0], [0, 1, 0], [0, 0, 1]], "translation": [0, 0, 0]},
   "view": "DSC07956.JPG",
   "settings": {"fill": 0},
@@ -130,15 +138,15 @@ The cameras' frustums start hidden; the Cameras button shows them. `node tests/m
 
 ## Examples
 
-[`docs/examples`](docs/examples) holds files to try. Serve `docs`, and the box under the Open button lists them, with a button
-for each encoding of the scene: springls, splats or mesh. A button loads the example's metadata and opens the file it
-gives for that encoding. Click it again to close the example. You can also open a file, or its metadata, by its URL.
+[`docs/examples`](docs/examples) holds files to try. Serve `docs`, and the box under the Open button lists them, with a toggle
+between the encodings of the scene: qsoup, gsplats or mesh. It loads the example's metadata and opens the file it
+gives for that encoding. The camera, and Orbit, stay as they are from one encoding to another, to compare them. Click the open one again to close the example. You can also open a file, or its metadata, by its URL.
 
 To add an example, put its files and metadata in the folder, name the files under `encodings` in the metadata, and add a row to
 `docs/examples/index.json`:
 
 ```json
-{"name": "Garden", "metadata": "garden-metadata.json", "encodings": ["springls", "splats", "mesh"]}
+{"name": "Garden", "metadata": "garden-metadata.json", "encodings": ["qsoup", "gsplats", "mesh"]}
 ```
 
 A file that's opened by its own URL finds its metadata by name: `garden-metadata.json` for `garden-soup.zsoup` and any other
@@ -148,10 +156,10 @@ A file that's opened by its own URL finds its metadata by name: `garden-metadata
 python3 -m http.server --directory docs
 ```
 
-- Garden, 185 photos of the Mip-NeRF 360 scene: 629,792 springls (131 MB), 786,277 splats (28 MB) and a mesh (6 MB). Its
+- Garden, 185 photos of the Mip-NeRF 360 scene: 629,792 quads (131 MB), 786,277 gsplats (28 MB) and a mesh (6 MB). Its
   metadata sets Fill gaps to 10 px.
-- Kids room, 188 rendered photos: 425,694 springls (83 MB), 86,017 splats (2.6 MB) and a mesh (14 MB). Its metadata opens it from its open side and turns
+- Kids room, 188 rendered photos: 425,694 quads (83 MB), 86,017 gsplats (2.6 MB) and a mesh (14 MB). Its metadata opens it from its open side and turns
   Fill gaps off.
-- Truck, 251 photos of the Tanks and Temples scene: 404,390 springls (59 MB), 168,198 splats (6 MB) and a mesh (39 MB).
+- Truck, 251 photos of the Tanks and Temples scene: 404,390 quads (59 MB), 168,198 gsplats (6 MB) and a mesh (39 MB).
 - `metasphere.mlod` isn't in the box; open it by its URL: <http://localhost:8000/?file=examples/metasphere.mlod>. meshlet-viewer's `metasphere.ply` (132,524
   triangles) in 11 levels of detail, built by `meshlet-optimizer metasphere.ply -o metasphere.mlod`.

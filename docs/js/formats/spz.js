@@ -26,7 +26,7 @@ async function loadSpz(buffer, name, show) {
   if (bytes.length < 16 || view.getUint32(0, true) !== SpzMagic) throw new Error(`${name} isn't an .spz: it's a gzip of something else`);
   const version = view.getUint32(4, true), n = view.getUint32(8, true), fileDegree = bytes[12], bits = bytes[13];
   if (version < 1 || version > 3) throw new Error(`${name} is SPZ version ${version}${version === 4 ? " (zstd)" : ""}; this viewer reads the gzip versions, 1 to 3`);
-  if (n === 0) throw new Error(`${name} has no splats`);
+  if (n === 0) throw new Error(`${name} has no gsplats`);
   if (fileDegree > 4) throw new Error(`${name} has harmonics of degree ${fileDegree}; SPZ goes to 4`);
   const per = (fileDegree + 1) ** 2 - 1, degree = Math.min(fileDegree, 3);
   const centers = 16, alphas = centers + n * (version === 1 ? 6 : 9), colors = alphas + n, scales = colors + n * 3, rotations = scales + n * 3;

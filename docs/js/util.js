@@ -6,3 +6,5 @@ let canvas = $("canvas");
 const mb = bytes => `${(bytes / 2 ** 20).toFixed(2)} MB`;
 // The shaders, by name: the files in shaders/ fill it in.
 const Shaders = {};
+// Whether the page has its layout for phones, as in css/soupy.css.
+const PhoneLayout = matchMedia("(max-width: 640px), (max-height: 500px) and (pointer: coarse)");

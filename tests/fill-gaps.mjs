@@ -17,6 +17,7 @@ async function checks(webgl) {
   await open(new TextEncoder().encode(ply).buffer, "quads.ply");
   if ($("error").textContent) throw new Error($("error").textContent);
   const look = (x = 0) => {
+    setSpin(false); // on since the file opened, it would leave this camera
     camera.fixed = { R: [1, 0, 0, 0, 1, 0, 0, 0, 1], T: [x, 0, 0], eye: [-x, 0, 0], lens: [500, 500, W / 2, H / 2], width: W, height: H, active: true };
     dirty = true;
   };

@@ -15,7 +15,8 @@ function resize() {
     canvas.style.height = `${height * fit}px`;
     return;
   }
-  const ratio = (window.devicePixelRatio || 1) * settings.scale;
+  // A phone's pixels are so small that 2 across one of the page's are enough, and 3 take more than twice the work.
+  const screen = window.devicePixelRatio || 1, ratio = (PhoneLayout.matches ? Math.min(screen, 2) : screen) * settings.scale;
   const w = Math.max(1, Math.round(box.width * ratio)), h = Math.max(1, Math.round(box.height * ratio));
   if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; }
   canvas.style.width = `${box.width}px`;

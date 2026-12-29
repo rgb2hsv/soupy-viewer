@@ -78,7 +78,7 @@ function zsoupReader(doc, source, out) {
     poly: new Float32Array(polygons * 24), centers: new Float32Array(polygons * 3), dataWidth, layers,
     atlasWidth: Math.max(1, ...layers.map(l => l.width)), atlasHeight: Math.max(1, ...layers.map(l => l.height)),
     count: 0, capacity: polygons, partial: true, shDegree: info.shDegree, overStep: 1 / 255,
-    rows: [["File", name], ...(source.total ? [["Size", mb(source.total)]] : []), ["Format", `version ${x.version}`], ["Springls", polygons.toLocaleString()],
+    rows: [["File", name], ...(source.total ? [["Size", mb(source.total)]] : []), ["Format", `version ${x.version}`], ["Quads", polygons.toLocaleString()],
       ["Atlas pages", `${layers.length} (${[...new Set(layers.map(l => l.cells))].join(", ")} cells)`], ...pictureBlurRow(blur)],
   };
   if (x.centerSpread) {
@@ -144,7 +144,7 @@ function zsoupReader(doc, source, out) {
       const { bytes, got } = arrays.springls;
       while (scene.count < polygons) {
         const from = scene.count, count = Math.min(x.chunkSpringls, polygons - from), start = from * springlBytes;
-        if (!(count > 0)) throw new Error("The soup has chunks of no springls");
+        if (!(count > 0)) throw new Error("The soup has chunks of no quads");
         if (got < start + count * springlBytes) break;
         const parts = {};
         let at = start;

@@ -9,13 +9,13 @@
 <!--
   Soupy Viewer ("soupy"): a viewer for gsoup's scenes, in a browser:
   - .zsoup files (gsoup.CompressSpringlSoup's output: a zip of a glTF whose GSOUP_springl_atlas extension holds a
-    compressed springl soup, and its atlas pages; versions 3 to 5 of the format), drawn the way the trainer's splat renderer draws them
-    (antsy-library's src/raster/fog/splat_math.hpp, splat_kernels.cu): each springl is projected to the screen, with an
+    compressed qsoup, and its atlas pages; versions 3 to 5 of the format), drawn the way the trainer's splat renderer draws them
+    (antsy-library's src/raster/fog/splat_math.hpp, splat_kernels.cu): each quad is projected to the screen, with an
     optical depth of `peak` inside its projected rectangle and peak exp(-(t / w)^n / 2) at t pixels past it; its color is
     the cell its pixel's ray meets, plus the harmonics seen from the eye toward its center.
   - gsoup soup PLYs (gsoup.TrainSpringlSoup's soup.ply: separate quads with their own grids of colors), drawn the same
     way with nothing quantized: the colors in a half-float atlas.
-  - Gaussian splats in a 3DGS .ply (x, y, z, f_dc_*, f_rest_*, opacity, scale_*, rot_*), drawn as 3DGS and OpenSplat draw
+  - Gsplats (Gaussian splats) in a 3DGS .ply (x, y, z, f_dc_*, f_rest_*, opacity, scale_*, rot_*), drawn as 3DGS and OpenSplat draw
     them: each Gaussian's covariance projected to the screen, with 0.3 px² of blur, alpha at most 0.999.
     Also as Niantic's compressed .spz, in its gzip versions, 1 to 3 (gsoup.CompressSplats writes version 3).
   - Meshes in a .ply (faces of any size, with colors on vertices or faces, and normals if it has them), opaque.
@@ -34,23 +34,23 @@
     plane they look along, as gsoup.FrustumGrid finds them, and an orbit at their typical distance and pitch. Clicking a
     camera's center takes its photo's pose and field of view.
   - A scene's metadata.json, as gsoup.SceneMetadata writes it: the scene to draw, by its path from the metadata's (or its
-    files by their encodings, such as springls and splats, which the examples' buttons pick from), a pose that
+    files by their encodings, such as qsoup and gsplats, which the examples' buttons pick from), a pose that
     puts its center at the origin with up along -y, values for this panel's controls, and its cameras.
   - Or the views of a camera calibration in OpenCV's .yml (its calibration sample's output: camera_matrix, image_width,
     image_height and extrinsic_parameters, a rotation vector and translation for each view), each view a camera, in the
     board's units and axes.
-  Springls and Gaussians are composited far to near by their centers' depth, in float, clamped to 0 to 1 only at the
+  Quads and Gaussians are composited far to near by their centers' depth, in float, clamped to 0 to 1 only at the
   end.
-  Springls' colors are then divided by how much they cover the pixel, so the background shows only where there are none.
+  The quads' colors are then divided by how much they cover the pixel, so the background shows only where there are none.
   That isn't how they were trained, over black, where what covers little is dark: Ignore background turns it off.
   A soup that was trained with its picture blurred (picture_blur in a PLY's soup_info, pictureBlur in a .zsoup's info: a Gaussian's
   sigma in pixels) is drawn that way, as gsoup-viewer does: its colors and how much they cover, before anything else is done with
   them.
-  In every frame, the gaps between springls are filled on the screen, as gutters are in
+  In every frame, the gaps between quads are filled on the screen, as gutters are in
   texture maps: colors spread a pixel at a time to the left, right, up and down, as far as the radius, and what is
   within the radius of what's still empty is emptied again, so gaps close and the scene's outer edges stay where they
   are.
-  A .zsoup is drawn as it downloads: its springls come a chunk at a time, in matcap until the atlas page with their colors is in, and
+  A .zsoup is drawn as it downloads: its quads come a chunk at a time, in matcap until the atlas page with their colors is in, and
   then their harmonics and colors past 0 to 1. (Versions 3 and 4 have all of those but the pages' colors in one file before the pages, so
   they start later.) An .spz is drawn once it's here, in its Gaussians' base colors, then with their
   harmonics. The camera is framed on the first of it. Opening another file stops one that's still coming.
@@ -70,6 +70,7 @@
 <body>
 <div id="viewer" class="pane">
 <div id="tools" role="toolbar" aria-label="View">
+  <button id="menu" title="Examples" aria-label="Examples" aria-expanded="false" aria-controls="panel"><svg viewBox="0 0 16 16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M2 4h12M2 8h12M2 12h12"/></svg></button>
   <button id="toggle" title="Hide the panel" aria-label="Hide the panel"><svg viewBox="0 0 16 16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><g class="out"><path d="M9.5 2.5h4v4M13.5 2.5l-4.5 4.5M6.5 13.5h-4v-4M2.5 13.5l4.5-4.5"/></g><g class="in"><path d="M13 7h-4v-4M9 7l4.5-4.5M3 9h4v4M7 9l-4.5 4.5"/></g></svg></button>
   <i></i>
   <label class="pick" title="What the scene's surfaces are colored by"><span>Shading</span>
@@ -83,7 +84,7 @@
 </div>
 <div id="view">
   <canvas id="canvas"></canvas>
-  <div id="drop">Drop a .zsoup, a .mlod, a soup, splat, mesh or point cloud .ply or .zply, a splat .spz, or a cameras.json or OpenCV calibration .yml, anywhere in the window, or open one from the panel</div>
+  <div id="drop"><span class="phone">Choose an example from the menu at the top left</span><span class="wide">Drop a .zsoup, a .mlod, a soup, gsplat, mesh or point cloud .ply or .zply, a gsplat .spz, or a cameras.json or OpenCV calibration .yml, anywhere in the window, or open one from the panel</span></div>
   <div id="progress" role="progressbar" aria-label="Loading" hidden>
     <div class="what"><span id="progressName"></span><span id="progressText"></span></div>
     <div class="track"><div id="progressFill"></div></div>
@@ -91,7 +92,7 @@
 </div>
 </div>
 <div id="panel" class="pane">
-  <h1><img id="badge" alt="" width="40" height="40"><div>Soupy Viewer <span>soups, splats, meshes, points</span></div></h1>
+  <h1><img id="badge" alt="" width="40" height="40"><div>Soupy Viewer <span>soups, gsplats, meshes, points</span></div></h1>
   <section>
     <h2>File</h2>
     <div class="buttons" style="justify-content: center">
@@ -108,7 +109,7 @@
   <section>
     <h2>Display</h2>
     <div class="row" data-for="meshlets"><label for="meshletOutline" title="The edges around each meshlet, two and a half times as wide as the wireframe's">Outline meshlets</label><input id="meshletOutline" type="checkbox" checked></div>
-    <div class="row"><label for="lineWidth" title="The wireframe's width in world units, from a hundredth to three times the scene's typical springl, Gaussian, edge or point spacing">Line width</label><input id="lineWidth" type="range" min="-2" max="0.5" step="0.05" value="-1"><output id="lineWidthOut">—</output></div>
+    <div class="row"><label for="lineWidth" title="The wireframe's width in world units, from a hundredth to three times the scene's typical quad, Gaussian, edge or point spacing">Line width</label><input id="lineWidth" type="range" min="-2" max="0.5" step="0.05" value="-1"><output id="lineWidthOut">—</output></div>
     <div class="row" data-for="points"><label for="pointShape" title="Disc: a round disc facing the camera at each point. Cone: a right cone under each point, its tip the point and pointing toward the camera's plane, as deep as it is wide: where neighbors overlap, they meet along lines (the nearer reaching further), as in a Voronoi diagram. Sphere: a ball around each point, its depth displaced per pixel, so neighbors meet where their spheres intersect">Point shape</label>
       <select id="pointShape"><option value="disc">Disc</option><option value="cone">Cone</option><option value="sphere">Sphere</option></select></div>
     <div class="row" data-for="points"><label for="pointSize" title="Each point's diameter in world units, from a tenth to ten times the points' spacing (estimated from their number and the scene's size)">Point size</label><input id="pointSize" type="range" min="-1" max="1" step="0.05" value="0"><output id="pointSizeOut">—</output></div>
@@ -118,8 +119,8 @@
     <div class="row color-only" data-for="soup"><label for="overflow">Colors past 0 to 1</label><input id="overflow" type="checkbox" checked></div>
     <div class="row" data-for="soup splats"><label for="opacity">Opacity</label><input id="opacity" type="range" min="0" max="2" step="0.01" value="1"><output id="opacityOut">1.00</output></div>
     <div class="row" data-for="soup splats"><label for="blur">Blur (px²)</label><input id="blur" type="range" min="0" max="2" step="0.05" value="0.3"><output id="blurOut">0.30</output></div>
-    <div class="row" data-for="soup"><label for="normalize" title="Divide the springls' color by how much of the pixel they cover, so the background shows only where there are none. Off, they show over the background: over black, as they were trained">Ignore background</label><input id="normalize" type="checkbox" checked></div>
-    <div class="row" data-for="soup"><label for="fill" title="Fill the gaps between springls up to about twice this many of the screen's pixels wide with the colors around them. The scene's outer edges stay where they are. 0 is off, and so are Wireframe and Outline cells">Fill gaps</label><input id="fill" type="range" min="0" max="64" step="1" value="4"><output id="fillOut">4 px</output></div>
+    <div class="row" data-for="soup"><label for="normalize" title="Divide the quads' color by how much of the pixel they cover, so the background shows only where there are none. Off, they show over the background: over black, as they were trained">Ignore background</label><input id="normalize" type="checkbox" checked></div>
+    <div class="row" data-for="soup"><label for="fill" title="Fill the gaps between quads up to about twice this many of the screen's pixels wide with the colors around them. The scene's outer edges stay where they are. 0 is off, and so are Wireframe and Outline cells">Fill gaps</label><input id="fill" type="range" min="0" max="64" step="1" value="4"><output id="fillOut">4 px</output></div>
     <div class="row"><label for="background">Background</label><input id="background" type="color" value="#000000"></div>
   </section>
   <section data-for="meshlets" style="display: none">

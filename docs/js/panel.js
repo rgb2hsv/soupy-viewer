@@ -13,7 +13,7 @@ function showInfo(s) {
   for (let d = 0; d <= s.shDegree; d++) degree.add(new Option(d === 0 ? "0 (none)" : String(d), d));
   degree.value = settings.degree = s.shDegree;
   document.querySelectorAll("[data-for]").forEach(e => { e.style.display = e.dataset.for.split(" ").includes(s.kind) ? "" : "none"; });
-  $("outlineTool").title = { soup: "Outline each springl's rectangle", splats: "Outline each Gaussian's 2σ ellipse", mesh: "Draw the polygons' edges", points: "Draw a ring around each point", meshlets: "Draw the triangles' edges" }[s.kind];
+  $("outlineTool").title = { soup: "Outline each quad", splats: "Outline each Gaussian's 2σ ellipse", mesh: "Draw the polygons' edges", points: "Draw a ring around each point", meshlets: "Draw the triangles' edges" }[s.kind];
   // Meshlets' own colors are their levels', and only they have the triangles' colors.
   $("mode").options[0].textContent = s.kind === "meshlets" ? "LOD levels" : "Color";
   if (settings.mode === 4 && s.kind !== "meshlets") setMode(0);

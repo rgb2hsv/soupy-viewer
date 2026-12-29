@@ -18,6 +18,7 @@ async function checks(webgl, zsoup) {
   const show = (buffer, name) => open(buffer, name).then(async () => {
     if ($("error").textContent) throw new Error($("error").textContent);
     settings.fill = 0;
+    setSpin(false); // on since the file opened, it would leave this camera
     camera.fixed = { R: [1, 0, 0, 0, 1, 0, 0, 0, 1], T: [0, 0, 0], eye: [0, 0, 0], lens: [500, 500, W / 2, H / 2], width: W, height: H, active: true };
     dirty = true;
     await wait(300);

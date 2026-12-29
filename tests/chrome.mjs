@@ -15,7 +15,7 @@ const server = createServer((q, r) => {
 await new Promise(r => server.once("listening", r));
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 
-async function run(checks, name, given) {
+async function run(checks, name, given, phone) {
   const profile = mkdtempSync(join(tmpdir(), "soupy-"));
   const chrome = spawn(process.env.CHROME || "google-chrome", ["--headless=new", "--remote-debugging-port=0", `--user-data-dir=${profile}`, "--window-size=1200,800", "--no-first-run",
     "--ignore-gpu-blocklist", "--enable-unsafe-webgpu", "--use-angle=gl-egl", "--use-webgpu-adapter=default", "about:blank"], { stdio: ["ignore", "ignore", "pipe"] });
@@ -46,8 +46,13 @@ async function run(checks, name, given) {
     };
     await send("Runtime.enable");
     await send("Log.enable");
+    if (phone) {
+      await send("Emulation.setDeviceMetricsOverride", { ...phone, deviceScaleFactor: 3, mobile: true });
+      await send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 5 });
+    }
     await send("Page.navigate", { url: `http://127.0.0.1:${server.address().port}/?renderer=${name}` });
     for (let i = 0; i < 100 && !await evaluate("!!window.soupy").catch(() => false); i++) await sleep(100);
+    await evaluate("settings.spinSpeed = 0"); // a scene turns once it's loaded, which the checks' views mustn't
     const { done, failures } = await evaluate(`(${checks})(${name === "webgl"}, ...${JSON.stringify(given)})`);
     return { name, done, failures: [...failures, ...errors.slice(0, 5).map(e => `the console: ${e}`)] };
   } catch (e) {
@@ -61,8 +66,11 @@ async function run(checks, name, given) {
 }
 
 // `checks` is run in the page with whether it's WebGL2, and what else is given, and gives { done, failures }.
-export async function runChecks(checks, ...given) {
-  for (const { name, done, failures } of await Promise.all(["webgl", "webgpu"].map(name => run(checks, name, given)))) {
+export const runChecks = (checks, ...given) => runAll(checks, given);
+// The same on a phone whose screen is { width, height }.
+export const runPhoneChecks = (phone, checks, ...given) => runAll(checks, given, phone);
+async function runAll(checks, given, phone = null) {
+  for (const { name, done, failures } of await Promise.all(["webgl", "webgpu"].map(name => run(checks, name, given, phone)))) {
     console.log(`${name}: ${failures.length ? "FAILED" : "passed"} (${done} checks)`);
     for (const f of failures) console.log(`  ${f}`);
     if (failures.length) process.exitCode = 1;
