@@ -158,7 +158,7 @@ python3 -m http.server --directory docs
 
 - Garden, 185 photos of the Mip-NeRF 360 scene: 629,792 quads (131 MB), 786,277 gsplats (28 MB) and a mesh (6 MB). Its
   metadata sets Fill gaps to 10 px.
-- Kids room, 188 rendered photos: 425,694 quads (83 MB), 86,017 gsplats (2.6 MB) and a mesh (14 MB). Its metadata opens it from its open side and turns
+- Kids room, 188 rendered photos: 394,689 quads (51 MB), 86,017 gsplats (2.6 MB) and a mesh (14 MB). Its metadata opens it from its open side and turns
   Fill gaps off.
 - Truck, 251 photos of the Tanks and Temples scene: 404,390 quads (59 MB), 168,198 gsplats (6 MB) and a mesh (39 MB).
 - `metasphere.mlod` isn't in the box; open it by its URL: <http://localhost:8000/?file=examples/metasphere.mlod>. meshlet-viewer's `metasphere.ply` (132,524
