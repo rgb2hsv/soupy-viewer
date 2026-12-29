@@ -1,8 +1,5 @@
 [
-  "garden-soup.zsoup",
-  "garden-splats.spz",
-  "garden-mesh.ply",
-  "garden-cameras.json",
-  "kids_room-soup.zsoup",
-  "metasphere.mlod"
+  {"name": "Garden", "metadata": "garden-metadata.json", "encodings": ["springls", "splats", "mesh"]},
+  {"name": "Kids room", "metadata": "kids_room-metadata.json", "encodings": ["springls", "splats", "mesh"]},
+  {"name": "Truck", "metadata": "truck-metadata.json", "encodings": ["springls", "splats", "mesh"]}
 ]
