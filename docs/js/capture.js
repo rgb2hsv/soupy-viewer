@@ -25,8 +25,8 @@ function symmetricEigen(M) {
 // What gsoup.FrustumGrid lays its grid on (antsy-library's src/grid/RadialGrid.cpp, cameraFrame): the point nearest to
 // every camera's viewing axis, in least squares, and the normal of the plane they look along, the direction most nearly
 // across all of the views, on the side of the cameras' up. Then the cameras' median distance from that point and pitch
-// above the plane, which the orbit keeps.
-function cameraFrame(list) {
+// above the plane, which the orbit keeps. A pose from the file gives the point and the normal instead.
+function cameraFrame(list, pose = null) {
   const A = [[0, 0, 0], [0, 0, 0], [0, 0, 0]], views = [[0, 0, 0], [0, 0, 0], [0, 0, 0]], n = list.length;
   let b = [0, 0, 0], middle = [0, 0, 0], up = [0, 0, 0];
   for (const c of list) {
@@ -41,7 +41,7 @@ function cameraFrame(list) {
   for (let i = 0; i < 3; i++) A[i][i] += ridge;
   b = add(b, mul(middle, ridge));
   const across = [cross(A[1], A[2]), cross(A[2], A[0]), cross(A[0], A[1])], det = dot(A[0], across[0]);
-  const center = [0, 1, 2].map(i => (across[0][i] * b[0] + across[1][i] * b[1] + across[2][i] * b[2]) / det);
+  const center = pose ? pose.center : [0, 1, 2].map(i => (across[0][i] * b[0] + across[1][i] * b[1] + across[2][i] * b[2]) / det);
   // Views that all point about one way leave the normal open (the two least spreads tie, within 10% of the total): then
   // it's the cameras' up, taken across the views.
   const { values, vectors } = symmetricEigen(views);
@@ -51,6 +51,7 @@ function cameraFrame(list) {
     if (Math.hypot(...flat) > 1e-6 * Math.hypot(...up)) normal = unit(flat);
   }
   if (dot(normal, up) < 0) normal = mul(normal, -1);
+  if (pose) normal = pose.up;
   const from = list.map(c => sub(c.center, center)), distances = from.map(d => Math.hypot(...d)), typical = middleOf([...distances]);
   // One camera, or several that look out from one point, have the center at their own, but for rounding: no distance.
   const apart = typical > 1e-6 * Math.max(Math.hypot(...middle), ...distances);
@@ -99,26 +100,64 @@ function showCapture() {
   dirty = true;
 }
 function setCapture(c) {
+  useSettings(null); // back to what they were before the last ones'
   capture = c;
   camera.fixed = urlCamera(); // a photo of the cameras before it
   $("capture").style.display = $("frustumsTool").style.display = c ? "" : "none";
   $("upCapture").hidden = $("upCapture").disabled = !c;
+  $("upCapture").textContent = c && c.pose ? "Scene's up (metadata)" : "Capture's normal";
   if (!c) {
     if ($("up").value === "capture") { $("up").value = "-y"; camera.up = upOf("-y"); if (scene) frame(); }
     showCapture();
     if (!scene) $("drop").style.display = "";
     return;
   }
-  const rows = [["File", c.name, c.name], ["Cameras", c.list.length.toLocaleString(), `${c.ranges.toLocaleString()} with near and far planes`],
+  const rows = [["File", c.name, c.name], ...(c.scene ? [["Scene", c.scene, "The file it's the metadata of"]] : []), ["Cameras", c.list.length.toLocaleString(), `${c.ranges.toLocaleString()} with near and far planes`],
     ["Distance", c.distance.toPrecision(4), "The cameras' median distance from the point they look at, which Orbit keeps"],
     ["Pitch", `${(c.pitch * 180 / Math.PI).toFixed(1)}°`, "The cameras' median angle above the plane they look along, which Orbit keeps"]];
   $("captureInfo").replaceChildren(...rows.flatMap(([k, v, title]) => [["dt", k], ["dd", v]].map(([tag, text]) => Object.assign(document.createElement(tag), { textContent: text, title }))));
   $("depthFrustumsRow").style.display = c.ranges ? "" : "none";
   showCapture();
-  // Turning already, or with nothing else to look at: go to the cameras' orbit. Otherwise the view stays.
-  if (settings.spin || !scene) { $("up").value = "capture"; orbitCapture(); }
+  // Turning already, with nothing else to look at, or with the scene's pose or view: go to the cameras' orbit or that view, unless
+  // the URL says where to look from. Otherwise the view stays.
+  if (settings.spin || !scene || ((c.pose || c.from) && !(camera.fixed && camera.fixed.active))) {
+    $("up").value = "capture";
+    if (c.from && !settings.spin) startView();
+    else orbitCapture();
+  }
   else if ($("up").value === "capture") orbitCapture();
+  useSettings(c.given);
 }
+// The settings that a metadata.json may give its scene: the panel's controls by their names, each with a value as the control has
+// it (true or false, a number, one of a menu's values, or a color as #rrggbb). They last as long as the cameras do: then each goes
+// back to what it was, unless it was changed by hand meanwhile.
+const Given = ["mode", "outline", "lineWidth", "cells", "meshletOutline", "pointShape", "pointSize", "harmonics", "overflow", "opacity", "blur", "normalize", "fill", "background",
+  "depthFrustums", "frustumSize", "orbitPath", "fov", "spin", "spinSpeed"];
+let replaced = []; // [control, its value before, the value given]
+function useSettings(given) {
+  const valueOf = e => e.type === "checkbox" ? e.checked : e.value;
+  const set = (e, value) => { e[e.type === "checkbox" ? "checked" : "value"] = value; e.dispatchEvent(new Event("input")); };
+  for (const [e, before, now] of replaced) if (valueOf(e) === now) set(e, before);
+  replaced = [];
+  for (const [name, value] of Object.entries(given || {})) {
+    const e = Given.includes(name) ? $(name) : null;
+    const fits = e && (e.type === "checkbox" ? typeof value === "boolean" : e.type === "range" ? Number.isFinite(value)
+      : e.type === "color" ? /^#[0-9a-f]{6}$/i.test(value) : [...e.options].some(o => o.value === String(value)));
+    if (!fits) { console.warn(`${capture.name}: settings has ${name}: ${JSON.stringify(value)}, which ${e ? "isn't a value for it" : "isn't a setting"}`); continue; }
+    if ((name === "fov" || name === "spin") && camera.fixed && camera.fixed.active) continue; // the URL's camera says how to look
+    const before = valueOf(e);
+    set(e, typeof value === "boolean" ? value : String(value));
+    replaced.push([e, before, valueOf(e)]); // as the control took it: a number out of its range is brought into it
+  }
+}
+// Cameras that come with a scene are there to stand it upright: their frustums start hidden, as they would cover it. The
+// Cameras button shows them, and they're back for the next cameras that are opened for themselves.
+let frustumsHidden = false;
+function showFrustums(on, hidden = false) {
+  frustumsHidden = hidden;
+  settings.frustums = $("frustums").checked = on;
+}
+
 // The orbit the capture's cameras are about on, from the side the eye is on now (or that of `eye`).
 function orbitCapture(eye = camera.fixed && camera.fixed.active ? camera.fixed.eye : eyeOf()) {
   const c = capture, [e0, e1] = basis(c.normal), from = sub(eye, c.center);
@@ -129,6 +168,15 @@ function orbitCapture(eye = camera.fixed && camera.fixed.active ? camera.fixed.e
   camera.yaw = Math.atan2(dot(from, e1), dot(from, e0));
   leaveFixed();
   dirty = true;
+}
+
+// Where the metadata's view has the scene open: where that photo was taken, upright, looking at the center.
+function startView() {
+  const c = capture, from = sub(c.from.center, c.center), distance = Math.hypot(...from);
+  orbitCapture(c.from.center);
+  if (!(distance > 0)) return;
+  camera.distance = distance;
+  camera.pitch = Math.max(-1.55, Math.min(1.55, Math.asin(Math.max(-1, Math.min(1, dot(from, c.normal) / distance)))));
 }
 
 // A photo's lens in a canvas of W x H pixels, the whole photo as large as fits in its middle.

@@ -67,7 +67,7 @@ bind("spin", t => {
   if (t.checked) { $("up").value = "capture"; orbitCapture(); }
   showCapture();
 });
-bind("frustums", t => { settings.frustums = t.checked; showCapture(); });
+bind("frustums", t => { showFrustums(t.checked); showCapture(); });
 bind("depthFrustums", t => { settings.depthFrustums = t.checked; showCapture(); });
 bind("frustumSize", t => { settings.frustumSize = Number(t.value); showCapture(); });
 bind("orbitPath", t => { settings.orbitPath = t.checked; showCapture(); });
@@ -125,10 +125,11 @@ $("file").addEventListener("change", e => {
   openFiles(files);
 });
 $("badge").src = $("icon").href;
-$("example").addEventListener("change", e => {
-  const name = e.target.value;
-  if (name) openUrl(`examples/${encodeURIComponent(name)}`); // in place of one that's still coming, if any
-  else clearScene(); // None, with an example open
+$("exampleList").addEventListener("click", e => {
+  const b = e.target.closest("button");
+  if (!b) return;
+  if (b.getAttribute("aria-pressed") === "true") clearScene(); // the open one's, or the one that's coming: closes it
+  else openExample(b.dataset.metadata, b.dataset.encoding);
 });
 const setMode = m => { settings.mode = m; $("mode").value = String(m); showMode(); dirty = true; };
 // WASD moves the camera (and the point it orbits) while held: W and S along the view, A and D across it, Q and E down

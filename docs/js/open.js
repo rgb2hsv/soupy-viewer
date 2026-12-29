@@ -1,7 +1,7 @@
 // Opening files: from the menu, a disk or a URL, with how far they are.
 "use strict";
 
-// Everything but a .zsoup, by its first bytes, once it's all here: a .ply, an .spz, a .mlod or cameras. An .spz calls show(scene, what's
+// Everything but a zip (a .zsoup or .zply), by its first bytes, once it's all here: a .ply, an .spz, a .mlod or cameras. An .spz calls show(scene, what's
 // next, fraction) with what it has so far, before it's done.
 async function load(buffer, name, show) {
   const head = new TextDecoder("latin1").decode(new Uint8Array(buffer, 0, Math.min(5, buffer.byteLength)));
@@ -11,7 +11,7 @@ async function load(buffer, name, show) {
   if (head.slice(1) === "MLOD" || head.slice(1) === "DOLM") return loadMlod(buffer, name); // after a byte for the byte order
   if (/^\s*[[{]/.test(head.replace("\u00ef\u00bb\u00bf", ""))) return loadCameras(buffer, name); // after a byte order mark, if any
   if (head.replace("\u00ef\u00bb\u00bf", "").startsWith("%YAM") || /\.ya?ml$/i.test(name)) return loadCalibration(buffer, name);
-  throw new Error(`${name} isn't a .zsoup (a zip), a .ply, an .spz, a .mlod, a cameras.json or an OpenCV calibration .yml`);
+  throw new Error(`${name} isn't a .zsoup or .zply (a zip), a .ply, an .spz, a .mlod, a cameras.json or an OpenCV calibration .yml`);
 }
 
 // name, then the stage; fraction 0..1, or null for a stage that can't say how far it is (the bar slides).
@@ -56,47 +56,86 @@ async function openFiles(files) {
 
 const openFile = f => open(() => new ByteSource(f.stream(), { name: f.name, total: f.size }), f.name);
 
-async function openUrl(url) {
-  const name = decodeURIComponent(url.split("/").pop().split("?")[0]);
-  const example = new URL(url, location.href).href === new URL(`examples/${encodeURIComponent(name)}`, location.href).href;
+// `own`: the scene's metadata, if it's what named the file. Metadata opens the scene it names, or the one it has as `encoding`,
+// unless `alone`.
+async function openUrl(url, own = null, alone = false, encoding = null) {
+  const at = new URL(url, location.href).href, name = decodeURIComponent(at.split("/").pop().split(/[?#]/)[0]);
+  const example = at === exampleUrl(name);
   await open(async () => {
     const r = await fetch(url);
     if (!r.ok) throw new Error(`${url}: ${r.status} ${r.statusText}`);
     return new ByteSource(r.body, { name, total: Number(r.headers.get("Content-Length")) || 0, verb: "Downloading" });
-  }, name, example);
+  }, name, { url: at, example, alone, encoding, metadata: own || (example && !CamerasName.test(name) ? exampleMetadata(name) : null) }); // at the same time
 }
 
-// The files in examples/, beside the page, as examples/index.json lists them (a page can't list a folder itself). Without
-// the list, as when the page is opened from disk or served alone, there's no menu.
+const exampleUrl = file => new URL(`examples/${encodeURIComponent(file)}`, location.href).href;
+// An example's scene in one of its encodings, in place of one that's still coming, if any: its metadata says which file that is.
+function openExample(metadata, encoding) {
+  showExample({ metadata, encoding });
+  return openUrl(`examples/${encodeURIComponent(metadata)}`, null, false, encoding);
+}
+// The metadata of an example that's opened by its own URL, if there is any: garden-metadata.json for garden-soup.zsoup and every
+// other garden-*, or garden.*. An example opens without it if it can't be read.
+async function exampleMetadata(name) {
+  const own = (await examples).map(e => e.metadata).filter(m => {
+    const start = m.replace(/-metadata\.json$/, "");
+    return name.startsWith(start) && /^[-.]/.test(name.slice(start.length));
+  }).sort((a, b) => b.length - a.length)[0]; // the nearest
+  if (!own) return null;
+  try {
+    const r = await fetch(`examples/${encodeURIComponent(own)}`);
+    if (!r.ok) throw new Error(`${r.status} ${r.statusText}`);
+    return loadCameras(await r.arrayBuffer(), own);
+  } catch (e) { console.warn(`No ${own}:`, e); return null; }
+}
+
+// The examples beside the page, as examples/index.json lists them (a page can't list a folder itself): each a name, its metadata's
+// file and the encodings that has. Without the list, as when the page is opened from disk or served alone, there's no box of them.
+let examples = Promise.resolve([]);
 async function listExamples() {
-  if (location.protocol === "file:") return;
+  if (location.protocol === "file:") return [];
   try {
     const r = await fetch("examples/index.json");
-    if (!r.ok) return;
-    const names = await r.json();
-    if (!Array.isArray(names) || !names.length) return;
-    for (const name of names) $("example").add(new Option(name, name));
+    if (!r.ok) return [];
+    const list = await r.json();
+    if (!Array.isArray(list) || !list.length) return [];
+    if (!list.every(e => e && typeof e.name === "string" && typeof e.metadata === "string" && Array.isArray(e.encodings))) throw new Error("each needs a name, metadata and encodings");
+    const make = (tag, given, ...inside) => { const e = Object.assign(document.createElement(tag), given); e.append(...inside); return e; };
+    $("exampleList").replaceChildren(...list.map(({ name, metadata, encodings }) => make("div", { className: "example" }, make("span", { textContent: name, title: name }),
+      make("div", {}, ...encodings.map(encoding => {
+        const b = make("button", { type: "button", textContent: encoding, title: `Open ${name} as ${encoding}. Click again to close it` });
+        b.setAttribute("aria-label", `${name}, ${encoding}`);
+        Object.assign(b.dataset, { metadata, encoding });
+        return b;
+      })))));
     $("examples").hidden = false;
     showExample();
-  } catch (e) { console.warn("No examples:", e); }
+    return list;
+  } catch (e) { console.warn("No examples:", e); return []; }
 }
 
-// The menu names the open scene if it's an example, and says None for any other file.
-function showExample() {
-  const name = scene && scene.example ? scene.name : "";
-  $("example").value = [...$("example").options].some(o => o.value === name) ? name : "";
+// The pressed button is the open scene's, if it's an example (or that of `coming`, which is about to open).
+function showExample(coming = null) {
+  const own = scene && scene.example && scene.metadata;
+  if (!coming && own) coming = { metadata: own.name, encoding: Object.keys(own.encodings || {}).find(k => exampleUrl(own.encodings[k]) === scene.url) };
+  for (const b of $("exampleList").querySelectorAll("button")) {
+    const on = Boolean(coming) && b.dataset.metadata === coming.metadata && b.dataset.encoding === coming.encoding;
+    b.setAttribute("aria-pressed", on);
+    if (on || b === b.parentNode.firstChild) b.closest(".example").classList.toggle("open", on);
+  }
 }
 
 // The open in progress: opening another file, or closing this one, makes it stop, and its download with it. Cameras go with a scene, so they
-// don't stop one that's still coming.
+// don't stop one that's still coming, unless they're to open another.
 let opening = 0;
 const Superseded = new Error("another file was opened");
 const CamerasName = /\.(json|ya?ml)$/i;
 
-// Opens a file's bytes: an ArrayBuffer, or a function that gives a ByteSource.
-async function open(from, name, example = false) {
-  const ticket = CamerasName.test(name) ? opening : ++opening, current = () => { if (ticket !== opening) throw Superseded; };
-  let source = null;
+// Opens a file's bytes: an ArrayBuffer, or a function that gives a ByteSource; with its URL if it has one, and the metadata that
+// goes with it (or a promise of that).
+async function open(from, name, { url = null, example = false, alone = false, metadata = null, encoding = null } = {}) {
+  const ticket = CamerasName.test(name) && !encoding ? opening : ++opening, current = () => { if (ticket !== opening) throw Superseded; };
+  let source = null, own = null; // own: the metadata
   $("error").textContent = "";
   showProgress(name, "Opening", null);
   let first = null; // the first of this file's scenes that was drawn: the camera is framed on it, and only once
@@ -106,13 +145,20 @@ async function open(from, name, example = false) {
     else { s.bounds = s.bounds || bounds(s); s.feature = featureSize(s); }
     renderer.upload(s);
     s.example = example;
+    s.metadata = own;
+    s.url = url;
     scene = s;
     if (!first) {
       first = s;
       showExample();
       camera.fixed = null;
-      // A capture's cameras stay for the next scene, which may be another of the same capture; not for an example.
-      if (example && capture) setCapture(null);
+      // A capture's cameras stay for the next scene, which may be another of the same capture. A scene with metadata has its own,
+      // and an example those or none.
+      if (example || own) {
+        const cameras = own && own.list ? own : null, same = cameras && capture && capture.name === own.name; // another scene of the capture: its frustums stay as they are
+        if (cameras && !same) showFrustums(false, true);
+        if (cameras || capture) setCapture(cameras);
+      }
       camera.up = upOf($("up").value);
       frame();
       if (capture) showCapture();
@@ -146,9 +192,11 @@ async function open(from, name, example = false) {
   };
   try {
     source = typeof from === "function" ? await from() : new ByteSource(new Blob([from]).stream(), { name, total: from.byteLength });
+    own = await metadata;
     current();
     source.progress = () => { current(); showComing(source); };
-    if (new TextDecoder("latin1").decode(await source.peek(2)) === "PK") {
+    const zip = new TextDecoder("latin1").decode(await source.peek(2)) === "PK", zply = zip && await isZply(source);
+    if (zip && !zply) {
       const s = await loadZsoup(source, out);
       current();
       s.feature = featureSize(s); // now of all its springls
@@ -158,15 +206,31 @@ async function open(from, name, example = false) {
       hideProgress();
       return;
     }
-    const buffer = await source.all();
+    const buffer = await (zply ? unzipPly(source) : source.all());
     current();
     showProgress(name, `Decoding ${mb(buffer.byteLength)}`, null);
     await painted();
-    const s = await load(buffer, name, show);
+    const s = await (zply ? loadPly(buffer, name) : load(buffer, name, show));
+    if (zply) s.rows = s.rows.map(([k, v]) => k === "Size" ? [k, `${mb(source.got)}, ${mb(buffer.byteLength)} unzipped`] : [k, v]);
     current();
-    if (s.kind === "cameras") {
+    if (s.kind === "cameras" || s.kind === "metadata") {
+      if (encoding && !(s.encodings && Object.hasOwn(s.encodings, encoding))) throw new Error(`${name} has no ${encoding} among its encodings`);
+      const file = encoding ? s.encodings[encoding] : s.scene, at = file && url && !alone ? new URL(file, url).href : null;
+      if (at && (encoding || !(scene && scene.url === at))) {
+        await openUrl(at, s);
+        if (!scene && $("error").textContent && s.list) setCapture(s); // the cameras alone, then
+        return;
+      }
+      if (!s.list) {
+        hideProgress();
+        if (!url && !scene) $("error").textContent = `${name} goes with ${s.scene}: open that instead, or serve them and open ?file=${name}`;
+        return;
+      }
+      if (frustumsHidden) showFrustums(true); // these were opened to be seen
       setCapture(s);
       hideProgress();
+      // A page can't look for a file on a disk itself.
+      if (s.scene && !url && !scene) $("error").textContent = `${name} goes with ${s.scene}: open both at once, or serve them and open ?file=${name}`;
       return;
     }
     showProgress(name, "Uploading to the GPU", first ? 0.95 : null);
@@ -179,7 +243,7 @@ async function open(from, name, example = false) {
     console.error(e);
     $("error").textContent = e.message;
     hideProgress();
-    showExample(); // the menu may have been at the one that didn't open
+    showExample(); // the button of the one that didn't open may be pressed
   } finally {
     if (source && !source.ended) source.cancel();
   }

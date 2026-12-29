@@ -62,9 +62,13 @@ function bounds(s) {
 }
 // How far from the middle of something `size` across it all shows.
 const framed = size => 0.5 * size / Math.tan(camera.fov * Math.PI / 360) * 1.15;
-// The scene, or with the capture's normal up, the capture's orbit from its first camera's side.
+// The scene, or with the capture's normal up, its metadata's view, else the capture's orbit from its first camera's side.
 function frame() {
-  if ($("up").value === "capture") { orbitCapture(capture.list[0].center); return; }
+  if ($("up").value === "capture") {
+    if (capture.from && !settings.spin) startView();
+    else orbitCapture(capture.list[0].center);
+    return;
+  }
   const b = scene ? scene.bounds : { mid: capture.center, size: 2 * capture.size };
   camera.target = b.mid;
   camera.distance = framed(b.size);

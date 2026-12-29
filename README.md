@@ -38,6 +38,14 @@ Gaussian splats open from a 3DGS `.ply` or from an `.spz`, [Niantic's compressed
 its gzip versions, 1 to 3. antsy-library's `gsoup.CompressSplats` writes them, about a tenth of the PLY's size. Version 4, which is
 zstd, doesn't open. `node tests/spz.mjs` checks this in Chrome, with WebGL2 and WebGPU (Node 22 or later).
 
+A `.zply` is a zip with one `.ply` in it, of any kind that opens by itself. Meshes come to about 60% of their size. `zip` makes one:
+
+```bash
+zip -9 -X -j garden-mesh.zply garden-mesh.ply
+```
+
+`node tests/zply.mjs` checks them in Chrome, with WebGL2 and WebGPU.
+
 A `.mlod`, as [meshlet-viewer](https://github.com/rgb2hsv/meshlet-viewer) and
 [meshlet-optimizer](https://github.com/rgb2hsv/meshlet-optimizer) write them, draws the meshlets whose error on the screen
 is within a number of pixels, or those of one level. The Level of detail section sets which, steps through the levels, and
@@ -68,6 +76,8 @@ Open a `cameras.json` with a scene, before or after it, drop both at once, or pa
 gsoup's COLMAP nodes write it: an array of cameras, each with `position`, `rotation` (camera to world, by rows), `width`,
 `height`, `fx` and `fy`, and optionally `img_name`, `cx`, `cy`, `near` and `far`.
 
+A scene's `metadata.json` has more: see below.
+
 A camera calibration in OpenCV's `.yml` opens the same way, as its calibration sample writes it
 (`samples/cpp/calibration.cpp`, or `tutorial_code/calib3d/camera_calibration`): `camera_matrix`, `image_width`,
 `image_height`, and `extrinsic_parameters`, each view's rotation vector and translation from the board to the camera. Each
@@ -77,21 +87,71 @@ poses are only written if the calibration is asked to (`-oe`). `node tests/openc
 - Each camera is drawn as a frustum, as in gsoup's viewer, or from its near to its far plane.
 - Click a camera's center, the blue ball, to see the scene as its photo does, from the same pose and with the same field of
   view. The camera's own frustum then marks the photo's edge. Drag to go on from there.
-- Orbit turns the view around the point the cameras look at and the normal of the plane they look along, both computed as
-  `gsoup.FrustumGrid` does, at the cameras' median distance and pitch.
+- Orbit turns the view around the point the cameras look at and the normal of the plane they look along (the scene's pose, if
+  the file has one, else both computed as `gsoup.FrustumGrid` does), at the cameras' median distance and pitch.
 
 The cameras stay when you open another file, so you can compare scenes of one capture. Remove cameras takes them away, and
-so does opening an example.
+so does opening an example without metadata.
+
+## Scene metadata
+
+A `metadata.json` says how to open a scene, as antsy-library's `gsoup.SceneMetadata` writes it. Open it by its URL
+(`?file=scenes/garden/metadata.json`), or drop it with its scene (a page can't look for a file on your disk itself).
+
+```json
+{
+  "scene": "garden-soup.zsoup",
+  "encodings": {"springls": "garden-soup.zsoup", "splats": "garden-splats.spz"},
+  "pose": {"rotation": [[1, 0, 0], [0, 1, 0], [0, 0, 1]], "translation": [0, 0, 0]},
+  "view": "DSC07956.JPG",
+  "settings": {"fill": 0},
+  "cameras": []
+}
+```
+
+- `cameras` is a `cameras.json`'s array, with at least one camera. The rest may be left out. So may `cameras`, in a file with only
+  `scene` or `encodings`.
+- `scene` is the `.zsoup`, `.ply`, `.zply`, `.spz` or `.mlod` to open, by its path from the metadata's folder.
+- `encodings` names all the files of the same scene, by what each has it as. The names are yours to pick. Without `scene`, the first
+  is what opens. The examples' buttons pick from these.
+- `pose` stands it upright: COLMAP's world has no up of its own, so scenes come out tilted. `rotation * p + translation` puts the
+  scene's center at the origin with up along -y, COLMAP's way. The view opens upright and around that center, unless the URL has
+  a `camera`, and Orbit turns around them. The scene and its cameras aren't moved, so they still match.
+- `view` is the `img_name` of the photo to open from: the view starts where it was taken, upright and looking at the center, and
+  Reset view goes back there. For scenes with a side to see them from, such as a room with an open one. Without it, a scene with
+  a pose opens from the first camera's side, at the distance and pitch that Orbit has.
+- `settings` sets the panel's controls, by their names: `{"fill": 0}` turns Fill gaps off. They last as long as the cameras do,
+  and then go back to what they were, unless you changed them. The names are `mode`, `outline`, `lineWidth`, `cells`,
+  `meshletOutline`, `pointShape`, `pointSize`, `harmonics`, `overflow`, `opacity`, `blur`, `normalize`, `fill`, `background` (as
+  `"#rrggbb"`), `depthFrustums`, `frustumSize`, `orbitPath`, `fov`, `spin` and `spinSpeed`; the values are the controls' own
+  (`docs/index.html`), so `lineWidth`, `pointSize` and `frustumSize` are powers of 10.
+
+The cameras' frustums start hidden; the Cameras button shows them. `node tests/metadata.mjs` checks all this in Chrome.
 
 ## Examples
 
-[`docs/examples`](docs/examples) holds files to try. Serve `docs` and pick one from the menu under the Open button, or
-open it by its URL. Pick None to close it again. The menu lists the names in `docs/examples/index.json`, so add a new
-file's name there.
+[`docs/examples`](docs/examples) holds files to try. Serve `docs`, and the box under the Open button lists them, with a button
+for each encoding of the scene: springls, splats or mesh. A button loads the example's metadata and opens the file it
+gives for that encoding. Click it again to close the example. You can also open a file, or its metadata, by its URL.
+
+To add an example, put its files and metadata in the folder, name the files under `encodings` in the metadata, and add a row to
+`docs/examples/index.json`:
+
+```json
+{"name": "Garden", "metadata": "garden-metadata.json", "encodings": ["springls", "splats", "mesh"]}
+```
+
+A file that's opened by its own URL finds its metadata by name: `garden-metadata.json` for `garden-soup.zsoup` and any other
+`garden-*`.
 
 ```bash
 python3 -m http.server --directory docs
 ```
 
-- `metasphere.mlod`: <http://localhost:8000/?file=examples/metasphere.mlod>. meshlet-viewer's `metasphere.ply` (132,524
+- Garden, 185 photos of the Mip-NeRF 360 scene: 629,792 springls (131 MB), 786,277 splats (28 MB) and a mesh (6 MB). Its
+  metadata sets Fill gaps to 10 px.
+- Kids room, 188 rendered photos: 425,694 springls (83 MB), 86,017 splats (2.6 MB) and a mesh (14 MB). Its metadata opens it from its open side and turns
+  Fill gaps off.
+- Truck, 251 photos of the Tanks and Temples scene: 404,390 springls (59 MB), 168,198 splats (6 MB) and a mesh (39 MB).
+- `metasphere.mlod` isn't in the box; open it by its URL: <http://localhost:8000/?file=examples/metasphere.mlod>. meshlet-viewer's `metasphere.ply` (132,524
   triangles) in 11 levels of detail, built by `meshlet-optimizer metasphere.ply -o metasphere.mlod`.

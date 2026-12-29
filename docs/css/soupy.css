@@ -112,7 +112,16 @@ body.dragging #drop { color: var(--text); }
 @media (prefers-reduced-motion: reduce) { #progressFill.sliding { width: 100%; opacity: .45; animation: none; } }
 #error { color: var(--fail); white-space: pre-wrap; }
 #open { display: inline-flex; align-items: center; gap: 6px; }
-#examples { margin-top: 12px; text-align: center; }
-#examples h2 { text-align: left; }
-#examples select { max-width: 100%; }
+#examples { margin-top: 12px; }
+/* A row for each example, with a button for each encoding of it; the open one's is in the accent color */
+#exampleList { max-height: 176px; overflow-y: auto; border: 1px solid var(--line-strong); border-radius: 7px; background: var(--bg); }
+.example { display: flex; align-items: center; gap: 8px; padding: 4px 5px 4px 10px; }
+.example + .example { border-top: 1px solid var(--line); }
+.example.open { background: var(--raised); }
+.example > span { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.example > div { flex: 0 1 auto; display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 4px; }
+.example button { padding: 2px 8px; font-size: 11.5px; }
+.example button::first-letter { text-transform: uppercase; }
+.example button:focus-visible { outline-offset: -1px; }
+.example button[aria-pressed=true] { color: var(--accent); background: var(--accent-soft); border-color: transparent; }
 .color-only.off { opacity: .45; }

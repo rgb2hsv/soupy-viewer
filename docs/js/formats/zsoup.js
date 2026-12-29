@@ -79,7 +79,6 @@ function zsoupReader(doc, source, out) {
     atlasWidth: Math.max(1, ...layers.map(l => l.width)), atlasHeight: Math.max(1, ...layers.map(l => l.height)),
     count: 0, capacity: polygons, partial: true, shDegree: info.shDegree, overStep: 1 / 255,
     rows: [["File", name], ...(source.total ? [["Size", mb(source.total)]] : []), ["Format", `version ${x.version}`], ["Springls", polygons.toLocaleString()],
-      ["Sides", `${allSides.toLocaleString()}${sides === 2 ? " (two-sided)" : ""}`],
       ["Atlas pages", `${layers.length} (${[...new Set(layers.map(l => l.cells))].join(", ")} cells)`], ...pictureBlurRow(blur)],
   };
   if (x.centerSpread) {
@@ -260,7 +259,7 @@ function zsoupReader(doc, source, out) {
       await addOverflow();
       return Object.assign(scene, {
         partial: false, bytes: source.got, loadMs: performance.now() - t0,
-        rows: [...scene.rows.filter(([k]) => k !== "Size"), ["Harmonics", `degree ${info.shDegree}, ${withHarmonics.toLocaleString()} sides`],
+        rows: [...scene.rows.filter(([k]) => k !== "Size"), ["Harmonics", `degree ${info.shDegree}`],
           ["Colors past 0–1", `${x.overflowCells.toLocaleString()} cells`],
           ["Sigma", sigma.toPrecision(3)], ["Falloff", exponent === 0 ? "smoothstep" : `exponent ${exponent}`], ["Training step", info.step.toLocaleString()]].toSpliced(1, 0, ["Size", mb(source.got)]),
       });

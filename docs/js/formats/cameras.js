@@ -3,9 +3,46 @@
 
 // 3DGS's layout, which gsoup's COLMAP nodes write (antsy-library's src/splat/CameraSet.cpp): COLMAP's axes (x right, y
 // down, z forward), position the center, rotation camera to world by rows. Distortion is ignored, as in gsoup.
+// Or a scene's metadata.json, as gsoup.SceneMetadata writes it: an object with that array as cameras, and what to show the
+// scene by. scene is the file to draw, by its path from the metadata's;
+// encodings, that scene's files by what each has it as (springls, splats, mesh, ...), the first of them its scene without one; pose, a rotation (by rows) and a translation that put
+// what the photos were taken around at the origin, with up along -y; view, the img_name of the photo to open from; settings, values for the panel's controls by their names
+// (useSettings). Each may be left out.
 function loadCameras(buffer, name) {
   let data;
   try { data = JSON.parse(new TextDecoder().decode(buffer)); } catch (e) { throw new Error(`${name} isn't valid JSON: ${e.message}`); }
+  let scene = null, encodings = null, pose = null, given = null, view = null;
+  const isScene = file => typeof file === "string" && !/^([a-z][a-z\d+.-]*:|[/\\])/i.test(file) && /\.(zsoup|z?ply|spz|mlod)$/i.test(file);
+  if (data && !Array.isArray(data) && (Array.isArray(data.cameras) || data.scene != null || data.encodings != null)) {
+    if (data.scene != null) {
+      if (!isScene(data.scene)) throw new Error(`${name}: scene needs a .zsoup, .ply, .zply, .spz or .mlod by its path from the metadata's folder, such as "garden-soup.zsoup"`);
+      scene = data.scene;
+    }
+    if (data.encodings != null) {
+      if (typeof data.encodings !== "object" || Array.isArray(data.encodings) || !Object.keys(data.encodings).length || !Object.values(data.encodings).every(isScene))
+        throw new Error(`${name}: encodings needs names, each with a .zsoup, .ply, .zply, .spz or .mlod by its path from the metadata's folder, such as {"splats": "garden-splats.spz"}`);
+      encodings = data.encodings;
+      scene = scene || Object.values(encodings)[0];
+    }
+    // Only a scene's files, for one that no cameras are known of.
+    if (data.cameras == null) {
+      const of = ["pose", "view", "settings"].find(key => data[key] != null);
+      if (of) throw new Error(`${name}: ${of} needs cameras with it`);
+      return { kind: "metadata", name, scene, encodings };
+    }
+    if (data.pose != null) {
+      const { rotation: R, translation: t } = data.pose, three = v => Array.isArray(v) && v.length === 3 && v.every(Number.isFinite);
+      if (!Array.isArray(R) || R.length !== 3 || !R.every(three) || !three(t)) throw new Error(`${name}: pose needs a rotation of 3 rows of 3 numbers and a translation of 3`);
+      // Scene = R world + t. The scene stays in the world, and is looked at around the world's -R't, with -R's second row up.
+      pose = { center: [0, 1, 2].map(a => -(R[0][a] * t[0] + R[1][a] * t[1] + R[2][a] * t[2])), up: unit(mul(R[1], -1)) };
+    }
+    if (data.view != null) view = data.view;
+    if (data.settings != null) {
+      if (typeof data.settings !== "object" || Array.isArray(data.settings)) throw new Error(`${name}: settings needs names and values, such as {"fill": 0}`);
+      given = data.settings;
+    }
+    data = data.cameras;
+  }
   if (!Array.isArray(data)) throw new Error(`${name} isn't an array of cameras, as a cameras.json is`);
   if (!data.length) throw new Error(`${name} has no cameras`);
   const list = data.map((c, i) => {
@@ -18,14 +55,17 @@ function loadCameras(buffer, name) {
     return { name: String(c.img_name || i), center: c.position, right: [r0[0], r1[0], r2[0]], down: [r0[1], r1[1], r2[1]], forward: [r0[2], r1[2], r2[2]],
       width: c.width, height: c.height, fx: c.fx, fy: c.fy, cx: or(c.cx, c.width / 2), cy: or(c.cy, c.height / 2), near: or(c.near, null), far: or(c.far, null) };
   });
-  return captureOf(list, name);
+  const from = view == null ? null : list.find(c => c.name === view);
+  if (from === undefined) throw new Error(`${name}: view needs the img_name of one of its cameras, not ${JSON.stringify(view)}`);
+  return { ...captureOf(list, name, pose), scene, encodings, given, from };
 }
 
 // A capture of cameras: each a name, center, right, down and forward (in the world), width, height, fx, fy, cx, cy, near, far.
-function captureOf(list, name) {
-  const at = cameraFrame(list), ends = [...list.map(c => c.center), at.center];
+// With the scene's pose, its center and up are the pose's, not found from the cameras here.
+function captureOf(list, name, pose = null) {
+  const at = cameraFrame(list, pose), ends = [...list.map(c => c.center), at.center];
   const size = Math.hypot(...[0, 1, 2].map(a => { let low = Infinity, high = -Infinity; for (const p of ends) { low = Math.min(low, p[a]); high = Math.max(high, p[a]); } return high - low; }));
-  return { kind: "cameras", name, list, ...at, size: at.distance ? size : 1, spacing: medianSpacing(list), ranges: list.filter(c => c.near != null && c.far != null).length };
+  return { kind: "cameras", name, list, pose, ...at, size: at.distance ? size : 1, spacing: medianSpacing(list), ranges: list.filter(c => c.near != null && c.far != null).length };
 }
 
 // ---------- A camera calibration (OpenCV's .yml) ----------
