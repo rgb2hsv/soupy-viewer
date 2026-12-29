@@ -1,0 +1,334 @@
+// WebGL2 renderer: CPU radix sort.
+"use strict";
+
+function createGlRenderer() {
+  const gl = canvas.getContext("webgl2", { antialias: false, premultipliedAlpha: true, preserveDrawingBuffer: true, depth: true });
+  if (!gl) return null;
+  const floatTarget = !!gl.getExtension("EXT_color_buffer_float");
+  const header = Shaders["gl-header"], common = Shaders["gl-common"];
+  const compile = (type, id, defines) => {
+    const s = gl.createShader(type);
+    gl.shaderSource(s, header + defines.map(d => `#define ${d}\n`).join("") + common + Shaders[id]);
+    gl.compileShader(s);
+    if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw new Error(`${id}: ${gl.getShaderInfoLog(s)}`);
+    return s;
+  };
+  const link = (vertex, fragment, attributes = [], defines = []) => {
+    const p = gl.createProgram();
+    gl.attachShader(p, compile(gl.VERTEX_SHADER, vertex, defines));
+    gl.attachShader(p, compile(gl.FRAGMENT_SHADER, fragment, defines));
+    attributes.forEach((name, k) => gl.bindAttribLocation(p, k, name));
+    gl.linkProgram(p);
+    if (!gl.getProgramParameter(p, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(p));
+    const uniform = {};
+    for (let i = 0; i < gl.getProgramParameter(p, gl.ACTIVE_UNIFORMS); i++) {
+      const name = gl.getActiveUniform(p, i).name.replace(/\[0\]$/, "");
+      uniform[name] = gl.getUniformLocation(p, name);
+    }
+    return { program: p, uniform };
+  };
+  const programs = {
+    soup: link("gl-soup-vertex", "gl-soup-fragment", ["aId"]),
+    splats: link("gl-splat-vertex", "gl-splat-fragment", ["aId"]),
+    mesh: link("gl-mesh-vertex", "gl-mesh-fragment", ["aPosition", "aColor", "aNormal"]),
+    meshlets: link("gl-mesh-vertex", "gl-mesh-fragment", ["aPosition", "aColor", "aNormal", "aUv"], ["MESHLETS"]),
+    points: link("gl-points-vertex", "gl-points-fragment", ["aPosition", "aColor", "aNormal"]),
+  };
+  const overlayProgram = link("gl-overlay-vertex", "gl-overlay-fragment", ["aFrom", "aTo", "aColor"]);
+  const resolve = link("gl-resolve-vertex", "gl-resolve-fragment"), resolveFilled = link("gl-resolve-vertex", "gl-resolve-fragment", [], ["FILL"]);
+  const [seed, grow, shrink] = ["SEED", "GROW", "SHRINK"].map(d => link("gl-resolve-vertex", "gl-fill-fragment", [], [d]));
+  const blur = link("gl-resolve-vertex", "gl-blur-fragment");
+  // The capture's cameras: a line or a ball each instance.
+  const overlay = { vao: gl.createVertexArray(), buffer: gl.createBuffer(), count: 0 };
+  gl.bindVertexArray(overlay.vao);
+  gl.bindBuffer(gl.ARRAY_BUFFER, overlay.buffer);
+  [[4, 0], [3, 16], [3, 28]].forEach(([size, offset], k) => {
+    gl.enableVertexAttribArray(k);
+    gl.vertexAttribPointer(k, size, gl.FLOAT, false, OverlayFloats * 4, offset);
+    gl.vertexAttribDivisor(k, 1);
+  });
+  const instances = gl.createVertexArray(), idBuffer = gl.createBuffer(), empty = gl.createVertexArray();
+  gl.bindVertexArray(instances);
+  gl.bindBuffer(gl.ARRAY_BUFFER, idBuffer);
+  gl.enableVertexAttribArray(0);
+  gl.vertexAttribIPointer(0, 1, gl.UNSIGNED_INT, 0, 0);
+  gl.vertexAttribDivisor(0, 1);
+  gl.bindVertexArray(null);
+  let owned = { textures: [], buffers: [], arrays: [] }, scene = null, target = null;
+  const stats = { sortMs: null, drawMs: null };
+
+  const texture = (data, width, height, internal, format, type, kind = gl.TEXTURE_2D, depth = 1) => {
+    const t = gl.createTexture();
+    gl.bindTexture(kind, t);
+    if (kind === gl.TEXTURE_2D) gl.texImage2D(kind, 0, internal, width, height, 0, format, type, data);
+    else gl.texImage3D(kind, 0, internal, width, height, depth, 0, format, type, data);
+    gl.texParameteri(kind, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+    gl.texParameteri(kind, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+    gl.texParameteri(kind, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(kind, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    return t;
+  };
+
+  // Far to near: a radix sort of the camera depths (the trainer sorts by its corners' mean depth: the center's).
+  const sortByDepth = (R, T) => {
+    const t0 = performance.now(), n = scene.n, c = scene.centers, keys = scene.keys, f = new Float32Array(1), u = new Uint32Array(f.buffer);
+    for (let p = 0; p < n; p++) {
+      f[0] = R[6] * c[p * 3] + R[7] * c[p * 3 + 1] + R[8] * c[p * 3 + 2] + T[2];
+      const b = u[0];
+      keys[p] = ~(b & 0x80000000 ? ~b : b | 0x80000000) >>> 0;
+    }
+    let from = scene.order, to = scene.scratch;
+    for (let p = 0; p < n; p++) from[p] = p;
+    const count = new Uint32Array(2048);
+    for (let shift = 0; shift < 32; shift += 11) {
+      count.fill(0);
+      for (let p = 0; p < n; p++) count[(keys[from[p]] >>> shift) & 2047]++;
+      for (let i = 0, sum = 0; i < 2048; i++) { const v = count[i]; count[i] = sum; sum += v; }
+      for (let p = 0; p < n; p++) to[count[(keys[from[p]] >>> shift) & 2047]++] = from[p];
+      [from, to] = [to, from];
+    }
+    if (from !== scene.order) { scene.scratch = scene.order; scene.order = from; }
+    gl.bindBuffer(gl.ARRAY_BUFFER, idBuffer);
+    gl.bufferSubData(gl.ARRAY_BUFFER, 0, scene.order);
+    return performance.now() - t0;
+  };
+  // Every uniform a program has, from the view; those it doesn't use are left out.
+  const setUniforms = ({ uniform }, v) => {
+    const set = (name, fn, ...args) => { if (uniform[name]) gl[fn](uniform[name], ...args); };
+    set("uR", "uniformMatrix3fv", true, v.R);
+    set("uT", "uniform3fv", v.T);
+    set("uEye", "uniform3fv", v.eye);
+    set("uLens", "uniform4fv", v.lens);
+    set("uSize", "uniform2f", v.W, v.H);
+    set("uDepthRange", "uniform2fv", v.depthRange);
+    set("uSigma", "uniform1f", v.sigma);
+    set("uExponent", "uniform1f", v.exponent);
+    set("uBlur", "uniform1f", v.blur);
+    set("uPictureBlur", "uniform1f", v.pictureBlur);
+    set("uOpacity", "uniform1f", v.opacity);
+    set("uBeyond", "uniform1f", v.beyond);
+    set("uNear", "uniform1f", v.near);
+    set("uOverStep", "uniform1f", v.overStep);
+    set("uLineWidth", "uniform1f", v.lineWidth);
+    set("uMeshletWidth", "uniform1f", v.meshletWidth);
+    set("uUvCells", "uniform1f", v.uvCells);
+    set("uPointRadius", "uniform1f", v.pointRadius);
+    set("uShape", "uniform1i", v.pointShape);
+    set("uJ", "uniform3fv", v.j);
+    set("uBases", "uniform1i", v.bases);
+    set("uMode", "uniform1i", v.mode);
+    set("uOverflow", "uniform1i", v.overflow ? 1 : 0);
+    set("uBlend", "uniform1i", v.blend ? 1 : 0);
+    set("uCells", "uniform1i", v.cells ? 1 : 0);
+    set("uOutline", "uniform1i", v.outline ? 1 : 0);
+    set("uHasColor", "uniform1i", v.hasColors ? 1 : 0);
+    set("uLinePixels", "uniform1f", v.linePixels);
+    set("uDataWidth", "uniform1i", scene && scene.dataWidth || 1);
+    set("uShTexels", "uniform1i", v.shTexels);
+    set("uBackground", "uniform3fv", v.background);
+    set("uNormalize", "uniform1i", v.normalize ? 1 : 0);
+  };
+  // A whole-screen pass of a program over textures, by the names of their uniforms.
+  const screenPass = (program, v, textures) => {
+    gl.useProgram(program.program);
+    setUniforms(program, v);
+    Object.entries(textures).forEach(([name, t], i) => {
+      gl.activeTexture(gl.TEXTURE0 + i);
+      gl.bindTexture(gl.TEXTURE_2D, t);
+      gl.uniform1i(program.uniform[name], i);
+    });
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
+  };
+  // Two textures to go back and forth between, for the gaps' fill or the blur of the target, made the first time they're needed.
+  const makePair = (width, height) => [0, 1].map(() => {
+    const t = texture(null, width, height, gl.RGBA16F, gl.RGBA, gl.HALF_FLOAT), framebuffer = gl.createFramebuffer();
+    gl.bindFramebuffer(gl.FRAMEBUFFER, framebuffer);
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, t, 0);
+    return { texture: t, framebuffer };
+  });
+
+  return {
+    name: "WebGL2",
+    sorting: "CPU radix sort",
+    blending: floatTarget ? "16-bit float" : "8 bits (no float targets)",
+    keepsCoverage: floatTarget, // so it can ignore the background and fill gaps
+    stats,
+    // The scene to draw, in place of the one before it; null for none.
+    upload(s) {
+      owned.textures.forEach(t => gl.deleteTexture(t));
+      owned.buffers.forEach(b => gl.deleteBuffer(b));
+      owned.arrays.forEach(a => gl.deleteVertexArray(a));
+      owned = { textures: [], buffers: [], arrays: [] };
+      scene = null;
+      stats.sortMs = stats.drawMs = null;
+      if (!s) return;
+      gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
+      gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
+      gl.pixelStorei(gl.UNPACK_COLORSPACE_CONVERSION_WEBGL, gl.NONE);
+      gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
+      const next = { kind: s.kind, n: s.count, dataWidth: s.dataWidth, units: [] };
+      if (s.kind === "mesh" || s.kind === "points" || s.kind === "meshlets") {
+        // A mesh's or meshlets' corners, or a point each instance.
+        const vao = gl.createVertexArray(), points = s.kind === "points";
+        gl.bindVertexArray(vao);
+        [[points ? s.centers : s.position, 3, gl.FLOAT, false], [s.color, 4, gl.UNSIGNED_BYTE, true], [s.normal, 4, gl.BYTE, true],
+          ...(s.uv ? [[s.uv, 2, gl.FLOAT, false]] : [])].forEach(([data, size, type, normalized], k) => {
+          const b = gl.createBuffer();
+          gl.bindBuffer(gl.ARRAY_BUFFER, b);
+          gl.bufferData(gl.ARRAY_BUFFER, data, gl.STATIC_DRAW);
+          gl.enableVertexAttribArray(k);
+          gl.vertexAttribPointer(k, size, type, normalized, 0, 0);
+          if (points) gl.vertexAttribDivisor(k, 1);
+          owned.buffers.push(b);
+        });
+        if (s.kind === "meshlets") {
+          // The chosen meshlets' corners; the array keeps the binding.
+          const b = gl.createBuffer();
+          gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, b);
+          gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, s.cut.indices.byteLength, gl.DYNAMIC_DRAW);
+          owned.buffers.push(b);
+          next.version = 0;
+        }
+        gl.bindVertexArray(null);
+        owned.arrays.push(vao);
+        next.vao = vao;
+        next.corners = s.corners;
+      } else {
+        if (s.kind === "soup") {
+          const poly = texture(s.poly, s.dataWidth, s.polyRows, gl.RGBA32F, gl.RGBA, gl.FLOAT);
+          const sh = texture(s.sh, s.dataWidth, s.shRows, gl.RGBA32F, gl.RGBA, gl.FLOAT);
+          // A .zsoup's pages, or a soup PLY's colors in half floats.
+          const atlas = s.atlasHalf
+            ? texture(s.atlasHalf, s.atlasWidth, s.atlasHeight, gl.RGBA16F, gl.RGBA, gl.HALF_FLOAT, gl.TEXTURE_2D_ARRAY, s.layers.length)
+            : texture(null, s.atlasWidth, s.atlasHeight, gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE, gl.TEXTURE_2D_ARRAY, s.layers.length);
+          if (!s.atlasHalf) s.bitmaps.forEach((b, layer) => gl.texSubImage3D(gl.TEXTURE_2D_ARRAY, 0, 0, 0, layer, b.width, b.height, 1, gl.RGBA, gl.UNSIGNED_BYTE, b));
+          s.atlasHalf = null;
+          const over = texture(s.over, s.atlasWidth, s.atlasHeight, gl.RGBA16I, gl.RGBA_INTEGER, gl.SHORT, gl.TEXTURE_2D_ARRAY, s.layers.length);
+          s.over = null;
+          owned.textures.push(poly, sh, atlas, over);
+          next.units = [[gl.TEXTURE_2D, "uPoly", poly], [gl.TEXTURE_2D, "uSh", sh], [gl.TEXTURE_2D_ARRAY, "uAtlas", atlas], [gl.TEXTURE_2D_ARRAY, "uOver", over]];
+        } else {
+          const splat = texture(s.splat, s.dataWidth, s.splatRows, gl.RGBA32F, gl.RGBA, gl.FLOAT);
+          const sh = texture(s.sh, s.dataWidth, s.shRows, gl.RGBA32UI, gl.RGBA_INTEGER, gl.UNSIGNED_INT);
+          owned.textures.push(splat, sh);
+          next.units = [[gl.TEXTURE_2D, "uSplat", splat], [gl.TEXTURE_2D, "uShHalf", sh]];
+        }
+        Object.assign(next, { centers: s.centers, order: new Uint32Array(s.count), keys: new Uint32Array(s.count), scratch: new Uint32Array(s.count) });
+        gl.bindBuffer(gl.ARRAY_BUFFER, idBuffer);
+        gl.bufferData(gl.ARRAY_BUFFER, next.order.byteLength, gl.DYNAMIC_DRAW);
+      }
+      scene = next;
+    },
+    // Lines and balls, OverlayFloats numbers each, or null for none.
+    setOverlay(data) {
+      overlay.count = data ? data.length / OverlayFloats : 0;
+      gl.bindBuffer(gl.ARRAY_BUFFER, overlay.buffer);
+      gl.bufferData(gl.ARRAY_BUFFER, data || new Float32Array(0), gl.STATIC_DRAW);
+    },
+    draw(v) {
+      const [r, g, b] = v.background;
+      if (floatTarget && (!target || target.width !== v.W || target.height !== v.H)) {
+        if (target) { gl.deleteTexture(target.texture); gl.deleteRenderbuffer(target.depth); gl.deleteFramebuffer(target.framebuffer); [...(target.fill || []), ...(target.blurred || [])].forEach(f => { gl.deleteTexture(f.texture); gl.deleteFramebuffer(f.framebuffer); }); }
+        const t = texture(null, v.W, v.H, gl.RGBA16F, gl.RGBA, gl.HALF_FLOAT);
+        const depth = gl.createRenderbuffer();
+        gl.bindRenderbuffer(gl.RENDERBUFFER, depth);
+        gl.renderbufferStorage(gl.RENDERBUFFER, gl.DEPTH_COMPONENT24, v.W, v.H);
+        const framebuffer = gl.createFramebuffer();
+        gl.bindFramebuffer(gl.FRAMEBUFFER, framebuffer);
+        gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, t, 0);
+        gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.RENDERBUFFER, depth);
+        target = { width: v.W, height: v.H, texture: t, depth, framebuffer };
+      }
+      gl.bindFramebuffer(gl.FRAMEBUFFER, floatTarget ? target.framebuffer : null);
+      gl.viewport(0, 0, v.W, v.H);
+      if (floatTarget) gl.clearColor(0, 0, 0, 0); else gl.clearColor(r, g, b, 1); // on a float target the background comes at the end
+      gl.clearDepth(1);
+      gl.depthMask(true);
+      gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+      if (overlay.count) {
+        // First, and opaque, so what's in front of them covers them.
+        gl.useProgram(overlayProgram.program);
+        setUniforms(overlayProgram, v);
+        gl.enable(gl.DEPTH_TEST);
+        gl.depthFunc(gl.LESS);
+        gl.bindVertexArray(overlay.vao);
+        gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, overlay.count);
+        gl.bindVertexArray(null);
+        gl.disable(gl.DEPTH_TEST);
+      }
+      if (scene) {
+        const program = programs[scene.kind];
+        if (scene.kind === "soup" || scene.kind === "splats") stats.sortMs = sortByDepth(v.R, v.T); // the draw's own time isn't known without timer queries
+        gl.useProgram(program.program);
+        scene.units.forEach(([kind, name, t], i) => {
+          gl.activeTexture(gl.TEXTURE0 + i);
+          gl.bindTexture(kind, t);
+          if (program.uniform[name]) gl.uniform1i(program.uniform[name], i);
+        });
+        setUniforms(program, v);
+        if (scene.kind === "mesh") {
+          gl.enable(gl.DEPTH_TEST);
+          gl.depthFunc(gl.LESS);
+          gl.bindVertexArray(scene.vao);
+          gl.drawArrays(gl.TRIANGLES, 0, scene.corners);
+          gl.disable(gl.DEPTH_TEST);
+        } else if (scene.kind === "meshlets") {
+          gl.enable(gl.DEPTH_TEST);
+          gl.depthFunc(gl.LESS);
+          gl.bindVertexArray(scene.vao);
+          if (scene.version !== v.cut.version) {
+            gl.bufferSubData(gl.ELEMENT_ARRAY_BUFFER, 0, v.cut.indices, 0, v.cut.corners);
+            scene.version = v.cut.version;
+          }
+          gl.drawElements(gl.TRIANGLES, v.cut.corners, gl.UNSIGNED_INT, 0);
+          gl.disable(gl.DEPTH_TEST);
+        } else if (scene.kind === "points") {
+          gl.enable(gl.DEPTH_TEST);
+          gl.depthFunc(gl.LESS);
+          gl.bindVertexArray(scene.vao);
+          gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, scene.n);
+          gl.disable(gl.DEPTH_TEST);
+        } else {
+          gl.enable(gl.DEPTH_TEST); // only against the overlay
+          gl.depthFunc(gl.LEQUAL);
+          gl.depthMask(false);
+          gl.enable(gl.BLEND);
+          gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA); // far to near: "over", premultiplied
+          gl.bindVertexArray(instances);
+          gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, scene.n);
+          gl.disable(gl.BLEND);
+          gl.disable(gl.DEPTH_TEST);
+        }
+        gl.bindVertexArray(null);
+      }
+      if (floatTarget) {
+        // Clamped to 0 to 1 only now, as the trainer's image is.
+        gl.bindVertexArray(empty);
+        let picture = target.texture;
+        if (v.pictureBlur) {
+          // Across, then down.
+          const blurred = target.blurred || (target.blurred = makePair(v.W, v.H));
+          gl.useProgram(blur.program);
+          for (const [k, axis] of [[1, 0], [0, 1]].entries()) {
+            gl.uniform2i(blur.uniform.uAxis, ...axis);
+            gl.bindFramebuffer(gl.FRAMEBUFFER, blurred[k].framebuffer);
+            screenPass(blur, v, { uImage: picture });
+            picture = blurred[k].texture;
+          }
+        }
+        if (v.fill) {
+          const fill = target.fill || (target.fill = makePair(v.W, v.H));
+          gl.bindFramebuffer(gl.FRAMEBUFFER, fill[0].framebuffer);
+          screenPass(seed, v, { uImage: picture });
+          for (let k = 0; k < 2 * v.fill; k++) {
+            gl.bindFramebuffer(gl.FRAMEBUFFER, fill[1 - k % 2].framebuffer);
+            screenPass(k < v.fill ? grow : shrink, v, { uImage: fill[k % 2].texture });
+          }
+        }
+        gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+        screenPass(v.fill ? resolveFilled : resolve, v, v.fill ? { uImage: picture, uFill: target.fill[0].texture } : { uImage: picture });
+        gl.bindVertexArray(null);
+      }
+    },
+  };
+}

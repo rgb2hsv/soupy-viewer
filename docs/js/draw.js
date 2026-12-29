@@ -1,0 +1,99 @@
+// Drawing.
+"use strict";
+
+const settings = { mode: 0, outline: false, lineWidth: -1, pointSize: 0, pointShape: 0, spin: false, spinSpeed: 20, normalize: true, fill: 4, frustums: true, depthFrustums: false, frustumSize: 0, orbitPath: false, cells: false, harmonics: true, degree: 3, overflow: true, opacity: 1, blur: 0.3, background: [0, 0, 0], scale: 1,
+  meshletOutline: true, uvGrid: false, uvCells: 16, lodAuto: true, lodError: 1, lodLevel: 0, lodSweep: false };
+let renderer = null, scene = null, dirty = true, frames = [];
+
+function resize() {
+  const box = $("view").getBoundingClientRect();
+  if (camera.fixed && camera.fixed.active && !camera.fixed.photo) {
+    const { width, height } = camera.fixed, fit = Math.min(1, box.width / width, box.height / height);
+    if (canvas.width !== width || canvas.height !== height) { canvas.width = width; canvas.height = height; }
+    canvas.style.width = `${width * fit}px`;
+    canvas.style.height = `${height * fit}px`;
+    return;
+  }
+  const ratio = (window.devicePixelRatio || 1) * settings.scale;
+  const w = Math.max(1, Math.round(box.width * ratio)), h = Math.max(1, Math.round(box.height * ratio));
+  if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; }
+  canvas.style.width = `${box.width}px`;
+  canvas.style.height = `${box.height}px`;
+}
+
+// The view's pose and its lens (fx, fy, cx, cy) in the canvas's pixels.
+function projection() {
+  const W = canvas.width, H = canvas.height, fixed = camera.fixed && camera.fixed.active ? camera.fixed : null;
+  if (fixed && fixed.photo) return { ...fixed, lens: photoLens(fixed.photo, W, H) };
+  if (fixed) return fixed;
+  const f = 0.5 * H / Math.tan(camera.fov * Math.PI / 360);
+  return { ...pose(), lens: [f, f, 0.5 * W, 0.5 * H] };
+}
+
+// Gaps fill once the view has been the same for this long, in milliseconds, unless they fill in every frame.
+function draw() {
+  if (!renderer) return;
+  resize();
+  const W = canvas.width, H = canvas.height;
+  const { R, T, eye, lens } = projection();
+  const s = scene, soup = s && s.kind === "soup", meshlets = s && s.kind === "meshlets";
+  if (meshlets) {
+    if (!lodCamera.frozen) Object.assign(lodCamera, { eye: [...eye], scale: lens[1] });
+    chooseMeshlets(s, settings.lodAuto ? { eye: lodCamera.eye, scale: lodCamera.scale, near: s.bounds.size * 2.5e-4, threshold: settings.lodError } : { level: settings.lodLevel });
+    showDrawn(s);
+  }
+  // The radius in the canvas's pixels: the slider's is in the page's.
+  const fills = soup && renderer.keepsCoverage && settings.fill > 0 && !settings.outline && !settings.cells;
+  // Only a soup's own colors: its shading isn't what it was trained to look like, and lines would blur with it. In the canvas's
+  // pixels, as it was in the photos'.
+  const mode = s && s.matcap && settings.mode === 0 ? 1 : settings.mode;
+  const blurs = soup && renderer.keepsCoverage && mode === 0 && !settings.outline && !settings.cells;
+  renderer.draw({
+    normalize: soup && settings.normalize,
+    pictureBlur: blurs ? s.pictureBlur : 0,
+    fill: fills ? Math.max(1, Math.round(settings.fill * W / (canvas.clientWidth || W))) : 0,
+    cut: meshlets ? s.cut : null, meshletWidth: meshlets && settings.meshletOutline ? OutlineRatio * lineWidthOf(s) : 0,
+    uvCells: meshlets && s.hasUvs && settings.uvGrid ? settings.uvCells : 0,
+    R, T, eye, lens, W, H, background: settings.background, mode, outline: settings.outline && !(meshlets && s.hasUvs && settings.uvGrid),
+    cells: soup && settings.cells, blend: soup && s.blend, overflow: settings.overflow, opacity: settings.opacity, blur: settings.blur,
+    sigma: soup ? s.sigma : 1, exponent: soup ? s.exponent : 2, beyond: soup ? s.beyond : 0, j: soup ? s.j : [1, 1, 1],
+    bases: s && settings.harmonics ? (Math.min(settings.degree, s.shDegree) + 1) ** 2 : 1, shTexels: s && s.shTexels || 0,
+    depthRange: s && settings.mode === 3 ? depthRange(s, R, T) : [0, 1],
+    linePixels: 2 * W / (canvas.clientWidth || W), // 2 of the page's pixels
+    near: s ? s.bounds.size * 1e-3 : capture ? capture.size * 1e-3 : 0.01, lineWidth: lineWidthOf(s), pointRadius: pointRadiusOf(s), pointShape: settings.pointShape, hasColors: !!(s && s.hasColors), overStep: s && s.overStep || 1 / 255,
+  });
+}
+
+// The camera the meshlets are chosen for: the view's, until it's frozen.
+const lodCamera = { eye: [0, 0, 0], scale: 1, frozen: false };
+// Sweeping: the levels from the finest to the coarsest and back, a second each. The phase is in levels, up to 2 (levels - 1).
+let sweepPhase = 0;
+function sweep(dt) {
+  if (!settings.lodSweep || !scene || scene.kind !== "meshlets" || scene.levels < 2) return;
+  const top = scene.levels - 1;
+  sweepPhase = (sweepPhase + dt) % (2 * top);
+  const step = Math.floor(sweepPhase), level = step <= top ? step : 2 * top - step;
+  if (level !== settings.lodLevel) { settings.lodLevel = level; showLod(); dirty = true; }
+}
+
+let lastFrame = null;
+function loop(now) {
+  const dt = lastFrame == null ? 0 : Math.min(0.1, (now - lastFrame) / 1000);
+  lastFrame = now;
+  if (settings.spin && (scene || capture) && !drag) {
+    // Around the up axis, as dragging turns it; it leaves the URL's camera for the orbit.
+    if (camera.fixed) camera.fixed.active = false;
+    camera.yaw -= settings.spinSpeed * Math.PI / 180 * dt;
+    dirty = true;
+  }
+  move(dt);
+  sweep(dt);
+  if (dirty) {
+    dirty = false;
+    try { draw(); } catch (e) { console.error(e); $("error").textContent = e.message; }
+    frames.push(now);
+    while (frames.length && frames[0] < now - 1000) frames.shift();
+    showStats();
+  }
+  requestAnimationFrame(loop);
+}
