@@ -1,10 +1,11 @@
 // WebGPU renderer: GPU radix sort.
 "use strict";
 
-async function createGpuRenderer() {
+// `software`: whether it may be one that runs on the CPU. WebGL2 is likely to have the graphics card even then.
+async function createGpuRenderer(software) {
   if (!navigator.gpu) return null;
   const adapter = await navigator.gpu.requestAdapter({ powerPreference: "high-performance" });
-  if (!adapter) return null;
+  if (!adapter || adapter.info && adapter.info.isFallbackAdapter && !software) return null;
   const timing = adapter.features.has("timestamp-query");
   // Blending in 32-bit floats where the GPU can, as the trainer composites; else 16-bit.
   const float32 = adapter.features.has("float32-blendable"), targetFormat = float32 ? "rgba32float" : "rgba16float";
@@ -40,6 +41,18 @@ async function createGpuRenderer() {
     depthStencil: { format: depthFormat, depthWriteEnabled: false, depthCompare: "less-equal" },
   });
   const soupPipeline = blended(module(Shaders["gpu-soup"])), splatPipeline = blended(module(Shaders["gpu-splat"]));
+  // Both again, in any order, dithered, as opaque things are: for while the camera moves.
+  const opaque = code => {
+    const m = module(code, ["OPAQUE"]);
+    return device.createRenderPipeline({
+      layout: "auto",
+      vertex: { module: m, entryPoint: "vertexMain" },
+      fragment: { module: m, entryPoint: "fragmentMain", targets: [{ format: targetFormat }] },
+      primitive: { topology: "triangle-strip" },
+      depthStencil: { format: depthFormat, depthWriteEnabled: true, depthCompare: "less" },
+    });
+  };
+  const opaquePipelines = { soup: opaque(Shaders["gpu-soup"]), splats: opaque(Shaders["gpu-splat"]) };
   // The same, for the normals that Matcap and Normals blend, and their shading.
   const layersOf = code => ["MEAN", "AWAY", "PARTS"].map(d => blended(module(code, ["LAYER", d])));
   const layerPipelines = { soup: layersOf(Shaders["gpu-soup"]), splats: layersOf(Shaders["gpu-splat"]) };
@@ -120,8 +133,10 @@ async function createGpuRenderer() {
     return b;
   };
   const storage = data => buffer(data, GPUBufferUsage.STORAGE);
-  const entries = list => list.map((resource, binding) => ({ binding, resource: resource instanceof GPUTextureView ? resource : { buffer: resource } }));
+  // By their place in the list; null for one that the shader doesn't use.
+  const entries = list => list.map((resource, binding) => ({ binding, resource: resource instanceof GPUTextureView ? resource : { buffer: resource } })).filter((_, binding) => list[binding]);
   const group = (pipeline, list, index = 0) => device.createBindGroup({ layout: pipeline.getBindGroupLayout(index), entries: entries(list) });
+  const unordered = (pipeline, list) => group(pipeline, list.map((b, k) => k === 3 ? null : b)); // without the order they're drawn in
   const overlayGroup = group(overlayPipeline, [viewBuffer]);
   // The gaps' fill for a target: two textures to go back and forth between, made the first time it's needed.
   const makePair = (width, height) => [0, 1].map(() => device.createTexture({ size: [width, height], format: "rgba16float", usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.STORAGE_BINDING }));
@@ -187,6 +202,9 @@ async function createGpuRenderer() {
     keepsCoverage: true, // so it can ignore the background and fill gaps
     stats,
     get busy() { return drawing > 0; }, // with draws before
+    get waiting() { return drawing; }, // how many of them
+    // When the draws so far are done.
+    done: () => device.queue.onSubmittedWorkDone().catch(() => {}),
     // The scene to draw, in place of the one before it; null for none.
     upload(s) {
       if (scene) for (const b of scene.owned) b.destroy();
@@ -234,12 +252,14 @@ async function createGpuRenderer() {
           Object.assign(next, { poly, sh, atlas, over, opacity });
           const list = [viewBuffer, poly, sh, next.sort.sorted, atlas.createView({ dimension: "2d-array" }), over.createView({ dimension: "2d-array" }), opacity];
           next.drawGroup = group(soupPipeline, list);
+          next.opaqueGroup = unordered(opaquePipelines.soup, list);
           next.layerGroups = layerPipelines.soup.map(p => group(p, list));
         } else {
           const splat = storage(s.splat.subarray(0, s.count * 16)), sh = storage(s.sh.subarray(0, s.count * s.shTexels * 4));
           owned.push(splat, sh);
           const list = [viewBuffer, splat, sh, next.sort.sorted];
           next.drawGroup = group(splatPipeline, list);
+          next.opaqueGroup = unordered(opaquePipelines.splats, list);
           next.layerGroups = layerPipelines.splats.map(p => group(p, list));
         }
       }
@@ -307,7 +327,7 @@ async function createGpuRenderer() {
         scene.version = v.cut.version;
       }
       const encoder = device.createCommandEncoder();
-      const sort = scene && scene.sort;
+      const sort = scene && !v.opaque && scene.sort;
       if (sort) {
         const p = encoder.beginComputePass(timing ? { timestampWrites: { querySet, beginningOfPassWriteIndex: 0, endOfPassWriteIndex: 1 } } : {});
         p.setPipeline(keysPipeline);
@@ -355,6 +375,10 @@ async function createGpuRenderer() {
           pass.setBindGroup(0, scene.drawGroup);
           scene.vertexBuffers.forEach((vb, k) => pass.setVertexBuffer(k, vb));
           pass.draw(4, scene.count);
+        } else if (v.opaque) {
+          pass.setPipeline(opaquePipelines[scene.kind]);
+          pass.setBindGroup(0, scene.opaqueGroup);
+          pass.draw(4, scene.sort.n);
         } else if (!shaded) {
           pass.setPipeline(scene.kind === "soup" ? soupPipeline : splatPipeline);
           pass.setBindGroup(0, scene.drawGroup);

@@ -81,7 +81,7 @@ function zsoupReader(doc, source, out) {
     // then its grid of opacities: the cells along it, 0 for none, and its first word.
     poly: new Float32Array(polygons * 24), centers: new Float32Array(polygons * 3), dataWidth, layers,
     atlasWidth: Math.max(1, ...layers.map(l => l.width)), atlasHeight: Math.max(1, ...layers.map(l => l.height)),
-    count: 0, capacity: polygons, partial: true, shDegree: info.shDegree, overStep: 1 / 255,
+    count: 0, capacity: polygons, partial: true, shDegree: info.shDegree, hasOpacities: !!info.texelOpacity, overStep: 1 / 255,
     opacityRoom: info.texelOpacity ? Math.ceil(arrays.texelOpacities.bytes.length / 4) + polygons : 0, // words: each quad's last one can be part empty
     rows: [["File", name], ...(source.total ? [["Size", mb(source.total)]] : []), ["Format", `version ${x.version}`], ["Quads", polygons.toLocaleString()],
       ["Atlas pages", `${layers.length} (${[...new Set(layers.map(l => l.cells))].join(", ")} cells)`], ...pictureBlurRow(blur)],

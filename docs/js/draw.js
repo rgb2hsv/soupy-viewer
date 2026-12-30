@@ -1,12 +1,12 @@
 // Drawing: what each frame is drawn with, and when there is something new to draw.
 "use strict";
 
-const settings = { mode: 0, outline: false, lineWidth: -1, pointSize: 0, pointShape: 0, spin: false, spinSpeed: 5, normalize: true, fill: 4, frustums: true, depthFrustums: false, frustumSize: 0, orbitPath: false, cells: false, harmonics: true, degree: 3, overflow: true, opacity: 1, blur: 0.3, background: [0, 0, 0], scale: 1,
+const settings = { mode: 0, outline: false, lineWidth: -1, pointSize: 0, pointShape: 0, spin: false, spinSpeed: 5, normalize: true, fill: 4, frustums: true, depthFrustums: false, frustumSize: 0, orbitPath: false, cells: false, harmonics: true, degree: 3, overflow: true, opacity: 1, blur: 0.3, background: [0, 0, 0], scale: 1, adapt: true,
   meshletOutline: true, uvGrid: false, uvCells: 16, lodAuto: true, lodError: 1, lodLevel: 0, lodSweep: false };
 // `dirty` when the view has to be drawn again now, `grown` when it's only that more of its file has come.
 let renderer = null, scene = null, dirty = true, grown = false, frames = [];
 
-function resize() {
+function resize(scale) {
   const box = $("view").getBoundingClientRect();
   if (camera.fixed && camera.fixed.active && !camera.fixed.photo) {
     const { width, height } = camera.fixed, fit = Math.min(1, box.width / width, box.height / height);
@@ -16,7 +16,7 @@ function resize() {
     return;
   }
   // A phone's pixels are so small that 2 across one of the page's are enough, and 3 take more than twice the work.
-  const screen = window.devicePixelRatio || 1, ratio = (PhoneLayout.matches ? Math.min(screen, 2) : screen) * settings.scale;
+  const screen = window.devicePixelRatio || 1, ratio = (PhoneLayout.matches ? Math.min(screen, 2) : screen) * settings.scale * scale;
   const w = Math.max(1, Math.round(box.width * ratio)), h = Math.max(1, Math.round(box.height * ratio));
   if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; }
   canvas.style.width = `${box.width}px`;
@@ -33,9 +33,9 @@ function projection() {
 }
 
 // Gaps fill once the view has been the same for this long, in milliseconds, unless they fill in every frame.
-function draw() {
+function draw(quality = FullQuality) {
   if (!renderer) return;
-  resize();
+  resize(quality.scale);
   const W = canvas.width, H = canvas.height;
   const { R, T, eye, lens } = projection();
   const s = scene, soup = s && s.kind === "soup", meshlets = s && s.kind === "meshlets";
@@ -50,17 +50,19 @@ function draw() {
   // pixels, as it was in the photos'.
   const mode = settings.mode;
   showLegend();
+  const dithers = quality.opaque && s && (soup || s.kind === "splats");
   const blurs = soup && renderer.keepsCoverage && mode === 0 && !settings.outline && !settings.cells;
   renderer.draw({
     normalize: soup && settings.normalize,
-    pictureBlur: blurs ? s.pictureBlur : 0,
+    opaque: dithers,
+    pictureBlur: dithers && renderer.keepsCoverage && !settings.outline && !settings.cells ? Math.max(blurs ? s.pictureBlur : 0, 0.5) : blurs ? s.pictureBlur * quality.scale : 0, // dithering needs some
     fill: fills ? Math.max(1, Math.round(settings.fill * W / (canvas.clientWidth || W))) : 0,
     cut: meshlets ? s.cut : null, meshletWidth: meshlets && settings.meshletOutline ? OutlineRatio * lineWidthOf(s) : 0,
     uvCells: meshlets && s.hasUvs && settings.uvGrid ? settings.uvCells : 0,
     R, T, eye, lens, W, H, background: settings.background, mode, outline: settings.outline && !(meshlets && s.hasUvs && settings.uvGrid),
-    partial: soup && s.partial, cells: soup && settings.cells, blend: soup && s.blend, overflow: settings.overflow, opacity: settings.opacity, blur: settings.blur,
+    partial: soup && s.partial, cells: soup && settings.cells, blend: soup && s.blend && !quality.plain, overflow: settings.overflow && !quality.plain, opacity: settings.opacity, blur: settings.blur,
     sigma: soup ? s.sigma : 1, exponent: soup ? s.exponent : 2, beyond: soup ? s.beyond : 0, j: soup ? s.j : [1, 1, 1],
-    bases: s && settings.harmonics ? (Math.min(settings.degree, s.shDegree) + 1) ** 2 : 1, shTexels: s && s.shTexels || 0,
+    bases: s && settings.harmonics && !quality.opaque && !quality.plain ? (Math.min(settings.degree, s.shDegree) + 1) ** 2 : 1, shTexels: s && s.shTexels || 0,
     depthRange: s && mode === 3 ? depthRange(s, R, T) : soup && mode === QuadViews.area ? areaRange(s) : [0, 1],
     linePixels: 2 * W / (canvas.clientWidth || W), // 2 of the page's pixels
     near: s ? s.bounds.size * 1e-3 : capture ? capture.size * 1e-3 : 0.01, lineWidth: lineWidthOf(s), pointRadius: pointRadiusOf(s), pointShape: settings.pointShape, hasColors: !!(s && s.hasColors), overStep: s && s.overStep || 1 / 255,
@@ -79,6 +81,7 @@ function sweep(dt) {
   if (level !== settings.lodLevel) { settings.lodLevel = level; showLod(); dirty = true; }
 }
 
+let drawnWith = FullQuality, doneAt = 0; // the last draw's quality, and when the last that's done was
 let lastFrame = null, drewAt = 0, busyAt = 0; // the last draw's start, and when the GPU was last seen at it
 function loop(now) {
   const dt = lastFrame == null ? 0 : Math.min(0.1, (now - lastFrame) / 1000);
@@ -95,10 +98,21 @@ function loop(now) {
   // a slow one doesn't hold up the file.
   if (renderer.busy) busyAt = now;
   if (grown && now - drewAt > 100 && now - busyAt > 2 * (busyAt - drewAt)) dirty = true;
-  if (dirty) {
+  // Once the camera stops, all that was left out while it moved is drawn.
+  const moving = adapts(now), quality = moving ? adapter.quality : FullQuality;
+  if (quality === FullQuality && drawnWith !== FullQuality) dirty = true;
+  // At most one draw waits for another: more would only fall behind the camera.
+  if (dirty && renderer.waiting < 2) {
     dirty = grown = false;
     drewAt = busyAt = now;
-    try { draw(); } catch (e) { console.error(e); $("error").textContent = e.message; }
+    drawnWith = quality;
+    const from = performance.now();
+    try { draw(quality); } catch (e) { console.error(e); $("error").textContent = e.message; }
+    renderer.done().then(() => {
+      const end = performance.now();
+      if (moving) adapter.took(quality, end - Math.max(from, doneAt), end);
+      doneAt = end;
+    });
     frames.push(now);
     while (frames.length && frames[0] < now - 1000) frames.shift();
     showStats();

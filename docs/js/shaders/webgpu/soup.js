@@ -31,7 +31,12 @@ struct Out {
 fn vertexMain(@builtin(vertex_index) vertex: u32, @builtin(instance_index) instance: u32) -> Out {
   var o: Out;
   o.position = vec4f(2.0, 2.0, 2.0, 1.0); // culled until it's known to show
+#ifdef OPAQUE
+  let base = instance * 6u; // in any order
+#endif
+#ifndef OPAQUE
   let base = order[instance] * 6u;
+#endif
   let t0 = poly[base];
   let center = t0.xyz;
   let o0 = poly[base + 1u].xyz;
@@ -119,10 +124,17 @@ fn vertexMain(@builtin(vertex_index) vertex: u32, @builtin(instance_index) insta
   low -= vec2f(reach);
   high += vec2f(reach);
   if (high.x < -0.5 || high.y < -0.5 || low.x > V.size.x || low.y > V.size.y) { return o; }
-  o.position = clipAt(vec2f(select(low.x, high.x, (vertex & 1u) != 0u), select(low.y, high.y, (vertex & 2u) != 0u)), z);
+  let at = vec2f(select(low.x, high.x, (vertex & 1u) != 0u), select(low.y, high.y, (vertex & 2u) != 0u));
+  o.position = clipAt(at, z);
   o.p0 = v[0];
   o.e0 = v[1] - v[0];
   o.e1 = v[3] - v[0];
+#ifdef OPAQUE
+  // The plane's own depth instead of its center's: near / z is linear across the screen. One seen edge-on keeps its center's.
+  let n = cross(o.e0, o.e1);
+  let h = dot(n, o.p0);
+  if (abs(h) > 1e-4 * length(n) * length(o.p0)) { o.position.z = 1.0 - V.depth.z * dot(n, vec3f((at + 0.5 - V.lens.zw) / V.lens.xy, 1.0)) / h; }
+#endif
   return o;
 }
 
@@ -266,9 +278,20 @@ fn fragmentMain(i: Out) -> @location(0) vec4f {
     color = mix(color, LineColor, cover);
     alpha = mix(alpha, max(alpha, 0.9), cover);
   }
+#ifdef OPAQUE
+  // Depth-tested, and dithered, as in WebGL2.
+  let nearer = max(max(i.c0.z, i.c1.z), max(i.c2.z, i.c3.z));
+  let farther = min(min(i.c0.z, i.c1.z), min(i.c2.z, i.c3.z));
+  let past = 0.25 * (nearer - farther) + 0.01 * nearer;
+  if (!inside && (1.0 / hit.z < farther - past || 1.0 / hit.z > nearer + past)) { discard; }
+  if (alpha <= dither(p, dot(i.tile.yzw, vec3f(977.0, 1.0, 61.0)) % 4093.0)) { discard; }
+#endif
   if (alpha < 1.0 / 1024.0) { discard; }
 #ifdef LAYER
   return layer(vec2i(i.position.xy), normalize(i.normal), color, alpha);
+#endif
+#ifdef OPAQUE
+  alpha = 1.0;
 #endif
 #ifndef LAYER
   return vec4f(color * alpha, alpha);

@@ -75,15 +75,18 @@ A quad can also have a grid of opacities for its texels, the same for both its s
 version 6 of the .zsoup). Each is 0, 1/3, 2/3 or 1; they blend between the texels' centers and multiply the quad's own opacity. A quad
 without one has its own opacity all over.
 
+Shading lists what the open scene has something to show for, and goes back to Color with each new scene (Matcap for meshes and points
+without colors), unless its metadata says otherwise. Another encoding of the same example keeps what's picked, to compare them.
+
 With a qsoup, Shading also shows what its quads store, with a legend under the picture:
 
-- Double-sided: whether a quad's sides each have colors of their own.
-- View-dependent: whether the side you see has harmonics.
+- Double-sided, for soups that store both sides: whether a quad's sides each have colors of their own.
+- View-dependent, for soups with harmonics: whether the side you see has harmonics.
 - Grid size: the color cells along a side, from 1 to 32.
-- Texel opacity: each texel's share of its quad's opacity, on every quad that has a grid. Texels that are clear show too.
+- Opacity, for soups with grids of them: each texel's share of its quad's opacity, on every quad that has a grid. Texels that are clear show too.
 - Quad area: from the 2nd to the 98th percentile of the scene's quads, on a logarithmic scale.
 
-`node tests/texel-opacity.mjs` checks these.
+`node tests/texel-opacity.mjs` and `node tests/shadings.mjs` check these.
 
 A soup that was trained with its picture blurred is drawn that way, as gsoup-viewer draws it: by a Gaussian of as many of the
 canvas's pixels as its file says (`picture_blur` in a PLY's `soup_info`, `pictureBlur` in a .zsoup), at most 4. Files that don't say
@@ -91,6 +94,23 @@ aren't blurred, nor are the other shadings, or quads with their outlines or cell
 targets.
 
 `node tests/fill-gaps.mjs`, `node tests/blend-texels.mjs`, `node tests/picture-blur.mjs` and `node tests/blend-normals.mjs` check these in Chrome, with WebGL2 and WebGPU (Node 22 or later).
+
+## Slow graphics cards
+
+If a scene takes longer than 1/30 of a second to draw while the camera moves, less is drawn, a step at a time, for as long as it moves:
+
+1. Quads and gsplats aren't sorted. The depth buffer decides what's in front, and what's see-through is dithered. There are no harmonics.
+2. Fewer pixels: 75%, then 50% of the width and height.
+3. For quads, no blending between their cells and no colors past 0 to 1.
+4. 35% of the width and height.
+
+Meshes, points and meshlets are opaque to begin with, so for them it's only fewer pixels.
+
+A step that doesn't make it faster is taken back, and so is one there's time for again. Once the camera stops (the drag ends or is held still, the
+keys are let go, Orbit is turned off), everything is drawn. So are saved images. "Drawn with", under Stats, says what's in use, and "Adapt while
+moving" turns it off. `node tests/adapt.mjs` checks it in Chrome.
+
+WebGPU that runs on the CPU, for want of a graphics card it can use, is passed over for WebGL2, unless the URL has `?renderer=webgpu`.
 
 ## Normals
 

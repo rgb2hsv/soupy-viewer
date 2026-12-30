@@ -187,7 +187,7 @@ function loadSoupPly(buffer, header, t0) {
     j: fogMoments(exponent),
     poly, polyRows, sh, shRows, dataWidth, centers, opacities, atlasHalf, atlasWidth, atlasHeight, over, overStep: 1 / OverSteps,
     layers: Array.from({ length: layers }, (_, page) => ({ cells: 0, page })),
-    count: polygons, shDegree: degree, decodeMs: performance.now() - t0,
+    count: polygons, shDegree: degree, hasOpacities: opacitySides.some(n => n > 0), decodeMs: performance.now() - t0,
     rows: [["File", name], ["Size", mb(buffer.byteLength)], ["Format", packed ? "soup PLY, packed (not compressed)" : "soup PLY (not compressed)"], ["Quads", polygons.toLocaleString()],
       ["Cells", `${storedCells.toLocaleString()}, up to ${grid} × ${grid} a side`],
       ["Harmonics", degree > 0 ? `degree ${degree}` : "none"], ["Colors past 0–1", `${overflowCells.toLocaleString()} cells`], ...(opacities ? [opacityRow(opacitySides)] : []),

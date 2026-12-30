@@ -29,6 +29,12 @@ fn lineCover(d: f32, pixel: f32, reach: f32) -> f32 { return clamp(0.5 + (reach 
 
 fn toCamera(w: vec3f) -> vec3f { return vec3f(dot(V.r0.xyz, w), dot(V.r1.xyz, w), dot(V.r2.xyz, w)) + V.t.xyz; }
 fn turn(w: vec3f) -> vec3f { return vec3f(dot(V.r0.xyz, w), dot(V.r1.xyz, w), dot(V.r2.xyz, w)); }
+// What a pixel's alpha has to be above to show, where see-through things are dithered, as in WebGL2.
+fn dither(p: vec2f, own: f32) -> f32 {
+  var q = fract(vec3f(p, own) * vec3f(0.1031, 0.1030, 0.0973));
+  q += dot(q, q.yzx + 33.33);
+  return fract((q.x + q.y) * q.z);
+}
 fn expm1(x: f32) -> f32 { if (abs(x) < 1e-4) { return x + 0.5 * x * x; } return exp(x) - 1.0; }
 
 // The basis, signs and order of src/raster/fog/fog_sh.hpp (and 3DGS's), for a unit direction from the eye.

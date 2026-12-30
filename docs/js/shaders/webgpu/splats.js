@@ -14,13 +14,20 @@ struct Out {
   @location(3) @interpolate(flat) color: vec3f,
   @location(4) @interpolate(flat) normal: vec3f,
   @location(5) @interpolate(flat) normalCamera: vec3f,
+  @location(6) @interpolate(flat) own: f32, // for its dithering
 }
 
 @vertex
 fn vertexMain(@builtin(vertex_index) vertex: u32, @builtin(instance_index) instance: u32) -> Out {
   var o: Out;
   o.position = vec4f(2.0, 2.0, 2.0, 1.0);
+#ifdef OPAQUE
+  let id = instance; // in any order: each is tested at its center's depth, which they're otherwise sorted by
+#endif
+#ifndef OPAQUE
   let id = order[instance];
+#endif
+  o.own = f32(id & 4095u);
   let base = id * 4u;
   let a0 = splat[base];
   let a1 = splat[base + 1u];
@@ -101,6 +108,10 @@ fn fragmentMain(i: Out) -> @location(0) vec4f {
     color = mix(color, LineColor, cover);
     alpha = mix(alpha, max(alpha, 0.9), cover);
   }
+#ifdef OPAQUE
+  if (alpha <= dither(i.position.xy - 0.5, i.own)) { discard; } // how see-through it is comes from how many of its pixels are there
+  alpha = 1.0;
+#endif
   if (alpha < 1.0 / 255.0) { discard; }
 #ifdef LAYER
   return layer(vec2i(i.position.xy), normalize(i.normal), color, alpha);

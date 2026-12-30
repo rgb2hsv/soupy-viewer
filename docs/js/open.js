@@ -166,13 +166,17 @@ async function open(from, name, { url = null, example = false, alone = false, me
     s.metadata = own;
     s.url = url;
     scene = s;
+    showModes(s);
     if (!first) {
       first = s;
+      adapter.reset(s.kind);
       showExample();
     }
     if (opens && !swaps) {
       // Cameras that stay for this scene may have said whether it turns.
       if (example || own || !(capture && capture.given && "spin" in capture.given)) { setSpin(false); orbitWhenLoaded = true; }
+      // Shading starts over too, unless those cameras say what it is.
+      if (example || own || !(capture && capture.given && "mode" in capture.given)) { forgetGiven("mode"); setMode(modesOf(s)[0]); }
       camera.fixed = null;
       // A capture's cameras stay for the next scene, which may be another of the same capture. A scene with metadata has its own,
       // and an example those or none.

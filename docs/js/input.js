@@ -71,6 +71,7 @@ view.addEventListener("wheel", e => {
   e.preventDefault();
   leaveFixed();
   camera.distance *= Math.exp(e.deltaY * 0.001);
+  motion.wheeledAt = performance.now();
   dirty = true;
 }, { passive: false });
 
@@ -113,7 +114,8 @@ bind("fill", t => { settings.fill = Number(t.value); $("fillOut").textContent = 
 bind("background", t => settings.background = [1, 3, 5].map(i => parseInt(t.value.slice(i, i + 2), 16) / 255));
 bind("fov", t => { camera.fov = Number(t.value); showFov(); leaveFixed(); });
 bind("up", t => { camera.up = upOf(t.value); leaveFixed(); if (scene || capture) frame(); });
-bind("scale", t => settings.scale = Number(t.value));
+bind("scale", t => { settings.scale = Number(t.value); adapter.reset(scene && scene.kind); });
+bind("adapt", t => { settings.adapt = t.checked; adapter.reset(scene && scene.kind); });
 const reset = () => {
   if (!scene && !capture) return;
   camera.fixed = urlCamera();
@@ -171,7 +173,8 @@ $("exampleList").addEventListener("click", e => {
   if (b.getAttribute("aria-pressed") === "true") { if (!PhoneLayout.matches) clearScene(); }
   else openExample(b.dataset.metadata, b.dataset.encoding);
 });
-const setMode = m => { settings.mode = m; $("mode").value = String(m); showMode(); dirty = true; };
+// Shading by a mode the scene has, or by the one it starts with.
+const setMode = m => { const modes = modesOf(scene); if (!modes.includes(m)) m = modes[0]; settings.mode = m; $("mode").value = String(m); showMode(); dirty = true; };
 // WASD moves the camera (and the point it orbits) while held: W and S along the view, A and D across it, Q and E down
 // and up; Shift is faster. Moving leaves the URL's camera for the orbit, as dragging does.
 const MoveKeys = { w: [0, 0, 1], s: [0, 0, -1], a: [-1, 0, 0], d: [1, 0, 0], q: [0, -1, 0], e: [0, 1, 0] };

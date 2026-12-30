@@ -18,13 +18,21 @@ flat out vec2 vMean;       // the center, in pixels numbered from the top left, 
 flat out vec3 vConic;      // the inverse of the 2D covariance: xx, xy, yy
 flat out float vOpacity, vDepth;
 flat out vec3 vColor, vNormal, vNormalCamera;
+#ifdef OPAQUE
+flat out float vOwn;       // for its dithering
+#endif
 
 vec4 fetch(int i) { return texelFetch(uSplat, ivec2(i % uDataWidth, i / uDataWidth), 0); }
 uvec4 fetchSh(int i) { return texelFetch(uShHalf, ivec2(i % uDataWidth, i / uDataWidth), 0); }
 void cull() { gl_Position = vec4(2.0, 2.0, 2.0, 1.0); }
 
 void main() {
+#ifdef OPAQUE
+  int id = gl_InstanceID, base = id * 4; // in any order: each is tested at its center's depth, which they're otherwise sorted by
+  vOwn = float(id & 4095);
+#else
   int id = int(aId), base = id * 4;
+#endif
   vec4 a0 = fetch(base), a1 = fetch(base + 1), a2 = fetch(base + 2), a3 = fetch(base + 3);
   vec3 t = uR * a0.xyz + uT;
   if (t.z < Near) { cull(); return; }
@@ -83,6 +91,9 @@ flat in vec2 vMean;
 flat in vec3 vConic;
 flat in float vOpacity, vDepth;
 flat in vec3 vColor, vNormal, vNormalCamera;
+#ifdef OPAQUE
+flat in float vOwn;
+#endif
 out vec4 outColor;
 
 void main() {
@@ -105,6 +116,11 @@ void main() {
     color = mix(color, LineColor, cover);
     alpha = mix(alpha, max(alpha, 0.9), cover);
   }
+#ifdef OPAQUE
+  if (alpha <= dither(p, vOwn)) discard; // how see-through it is comes from how many of its pixels are there
+  outColor = vec4(color, 1.0);
+  return;
+#endif
   if (alpha < 1.0 / 255.0) discard;
 #ifdef LAYER
   outColor = layer(ivec2(gl_FragCoord.xy), normalize(vNormal), color, alpha);

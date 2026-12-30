@@ -75,7 +75,7 @@ async function checks(webgl) {
   check("the settings are the file's", settings.fill === 0 && settings.normalize === false && settings.mode === 2 && near(settings.background, [16 / 255, 32 / 255, 48 / 255]), settings);
   check("and so are the controls", $("fill").value === "0" && $("fillOut").textContent === "0 px" && !$("normalize").checked && $("mode").value === "2" && $("background").value === "#102030", $("fill").value);
   await settle({ fill: 2 });
-  check("other cameras' come in their place", settings.fill === 2 && settings.normalize === true && settings.mode === 0, settings);
+  check("other cameras' come in their place", settings.fill === 2 && settings.normalize === true && settings.mode === 1, settings); // Matcap, as the scene has no colors
   setCapture(null);
   check("without cameras they're as before", settings.fill === 4 && settings.normalize === true && near(settings.background, [0, 0, 0]) && $("fill").value === "4", settings);
   await settle({ fill: 0, blur: 1 });

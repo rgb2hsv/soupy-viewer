@@ -4,7 +4,7 @@
 async function start() {
   const params = new URLSearchParams(location.search);
   if (params.get("renderer") !== "webgl") {
-    try { renderer = await createGpuRenderer(); } catch (e) { console.warn("WebGPU didn't start:", e); renderer = null; }
+    try { renderer = await createGpuRenderer(params.get("renderer") === "webgpu"); } catch (e) { console.warn("WebGPU didn't start:", e); renderer = null; }
     if (!renderer) {
       // A canvas that WebGPU took can't be WebGL2's.
       const fresh = document.createElement("canvas");
@@ -22,6 +22,7 @@ async function start() {
     order: () => renderer.order && renderer.order(), pose: projection,
     capture: snapshot, get cameras() { return capture; }, projection, camera, settings, setMode, redraw: () => { dirty = true; },
   };
+  showModes(null);
   showStats();
   if (!renderer.keepsCoverage) for (const id of ["normalize", "fill"]) { $(id).disabled = true; $(id).title = "This needs WebGPU, or WebGL2 with float targets"; }
   requestAnimationFrame(loop); // before the file, which is drawn as it comes

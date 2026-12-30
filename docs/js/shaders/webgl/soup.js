@@ -31,7 +31,11 @@ vec3 rest(int row, int b) { int i = row * 15 + b - 1; return texelFetch(uSh, ive
 void cull() { gl_Position = vec4(2.0, 2.0, 2.0, 1.0); }
 
 void main() {
+#ifdef OPAQUE
+  int base = gl_InstanceID * 6; // in any order
+#else
   int base = int(aId) * 6;
+#endif
   vec4 t0 = fetch(base);
   vec3 center = t0.xyz, o0 = fetch(base + 1).xyz, o1 = fetch(base + 2).xyz;
   float tau0 = t0.w * uOpacity;
@@ -117,6 +121,12 @@ void main() {
   vP0 = v[0];
   vE0 = v[1] - v[0];
   vE1 = v[3] - v[0];
+#ifdef OPAQUE
+  // The plane's own depth instead of its center's: near / z is linear across the screen. One seen edge-on keeps its center's.
+  vec3 n = cross(vE0, vE1);
+  float h = dot(n, vP0);
+  if (abs(h) > 1e-4 * length(n) * length(vP0)) gl_Position.z = 1.0 - 2.0 * uNear * dot(n, vec3((at + 0.5 - uLens.zw) / uLens.xy, 1.0)) / h;
+#endif
 }
 `;
 Shaders["gl-soup-fragment"] = `
@@ -264,6 +274,16 @@ void main() {
     color = mix(color, LineColor, cover);
     alpha = mix(alpha, max(alpha, 0.9), cover);
   }
+#ifdef OPAQUE
+  // Depth-tested: how see-through it is comes from how many of its pixels are there, in a pattern of the quad's own.
+  // What's past its edges is no nearer or farther than they are.
+  float low = min(min(vCorner[0].z, vCorner[1].z), min(vCorner[2].z, vCorner[3].z)), high = max(max(vCorner[0].z, vCorner[1].z), max(vCorner[2].z, vCorner[3].z));
+  float past = 0.25 * (high - low) + 0.01 * high, inverse = 1.0 / hit.z;
+  if (!inside && (inverse < low - past || inverse > high + past)) discard;
+  if (alpha <= dither(p, mod(dot(vTile.yzw, vec3(977.0, 1.0, 61.0)), 4093.0))) discard;
+  outColor = vec4(color, 1.0);
+  return;
+#endif
   if (alpha < 1.0 / 1024.0) discard;
 #ifdef LAYER
   outColor = layer(ivec2(gl_FragCoord.xy), normalize(vNormal), color, alpha);

@@ -150,6 +150,8 @@ function useSettings(given) {
     replaced.push([e, before, valueOf(e)]); // as the control took it: a number out of its range is brought into it
   }
 }
+// A control that starts over doesn't go back to what it was.
+const forgetGiven = name => { replaced = replaced.filter(([e]) => e !== $(name)); };
 // Cameras that come with a scene are there to stand it upright: their frustums start hidden, as they would cover it. The
 // Cameras button shows them, and they're back for the next cameras that are opened for themselves.
 let frustumsHidden = false;

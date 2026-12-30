@@ -2,8 +2,29 @@
 "use strict";
 
 const QuadViews = { doubleSided: 5, viewDependent: 6, gridSize: 7, texelOpacity: 8, area: 9 };
-// The modes that only some kinds of scenes have: 4 is the meshlets' triangles.
-const modeFits = (mode, kind) => mode === 4 ? kind === "meshlets" : mode < 5 || kind === "soup";
+// The modes that a scene has something to show in, the one it starts with first: Color, unless it has none. 4 is the meshlets'
+// triangles.
+function modesOf(s) {
+  const modes = s && s.hasColors === false ? [1, 2, 3] : [0, 1, 2, 3];
+  if (s && s.kind === "meshlets") modes.push(4);
+  if (s && s.kind === "soup") {
+    if (s.sides === 2) modes.push(QuadViews.doubleSided);
+    if (s.shDegree > 0 && s.withHarmonics > 0) modes.push(QuadViews.viewDependent);
+    modes.push(QuadViews.gridSize);
+    if (s.hasOpacities) modes.push(QuadViews.texelOpacity);
+    modes.push(QuadViews.area);
+  }
+  return modes;
+}
+// The Shading menu has only those, as some browsers show the options that are hidden. What's picked stays if it's one of them.
+const modeOptions = [...$("mode").options];
+function showModes(s) {
+  const modes = modesOf(s), picked = settings.mode;
+  // Meshlets' own colors are their levels'.
+  modeOptions[0].textContent = s && s.kind === "meshlets" ? "LOD levels" : "Color";
+  $("mode").replaceChildren(...modeOptions.filter(o => modes.includes(Number(o.value))));
+  setMode(picked);
+}
 
 // The middle 96% of the quads' areas, as natural logarithms, which the area's colors span. Kept until more quads are in.
 function areaRange(s) {

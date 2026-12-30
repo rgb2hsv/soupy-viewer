@@ -14,9 +14,6 @@ function showInfo(s) {
   degree.value = settings.degree = s.shDegree;
   document.querySelectorAll("[data-for]").forEach(e => { e.style.display = e.dataset.for.split(" ").includes(s.kind) ? "" : "none"; });
   $("outlineTool").title = { soup: "Outline each quad", splats: "Outline each Gaussian's 2σ ellipse", mesh: "Draw the polygons' edges", points: "Draw a ring around each point", meshlets: "Draw the triangles' edges" }[s.kind];
-  // Meshlets' own colors are their levels', and only they have the triangles' colors.
-  $("mode").options[0].textContent = s.kind === "meshlets" ? "LOD levels" : "Color";
-  if (!modeFits(settings.mode, s.kind)) setMode(0);
   if (s.kind === "meshlets") {
     settings.lodLevel = Math.min(settings.lodLevel, s.levels - 1);
     lodCamera.frozen = $("lodFreeze").checked = false;
@@ -30,8 +27,8 @@ function showNoInfo() {
   $("info").innerHTML = $("degree").innerHTML = "";
   for (const [e, display] of rowsAtFirst) e.style.display = display;
   $("outlineTool").title = "";
-  $("mode").options[0].textContent = "Color";
-  if (settings.mode >= 4) setMode(0); // only some scenes have those
+  showModes(null);
+  setMode(0);
 }
 function showLod() {
   const s = scene, auto = settings.lodAuto;
@@ -54,6 +51,6 @@ function showStats() {
   const ms = v => v == null ? "—" : `${v.toFixed(2)} ms`, gpu = renderer.name === "WebGPU";
   const rows = [["Renderer", renderer.name], ["Depth sort", renderer.sorting], ["Blending", renderer.blending], ["Canvas", `${canvas.width} × ${canvas.height}`],
     [gpu ? "Sort (GPU)" : "Sort (CPU)", ms(renderer.stats.sortMs)], ["Draw (GPU)", ms(renderer.stats.drawMs)],
-    ["Redraws", `${fps.toFixed(0)} /s`]];
+    ["Redraws", `${fps.toFixed(0)} /s`], ...(scene ? [["Drawn with", drawnWith.says]] : [])];
   $("stats").innerHTML = rows.map(([k, v]) => `<dt title="${k}">${k}</dt><dd title="${v}">${v}</dd>`).join("");
 }

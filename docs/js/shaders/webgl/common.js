@@ -16,6 +16,13 @@ const float SmoothReach = 2.6; // an exponent of 0 is a smoothstep instead, down
 // Clip-space depth of something at camera depth z, as the meshes' projection has it (1 - near / z), and at the near plane
 // for what's nearer: what draws a whole primitive at one depth (springls, Gaussians) is tested against the overlay with it.
 float flatDepth(float z, float near) { return 2.0 * max(0.0, 1.0 - near / z) - 1.0; }
+// What a pixel's alpha has to be above to show, where see-through things are dithered. own is a number of the thing's own, up to
+// some thousands: what's behind another has to show independently of it, or the two don't mix as they do when they're blended.
+float dither(vec2 p, float own) {
+  vec3 q = fract(vec3(p, own) * vec3(0.1031, 0.1030, 0.0973));
+  q += dot(q, q.yzx + 33.33);
+  return fract((q.x + q.y) * q.z);
+}
 float expm1(float x) { return abs(x) < 1e-4 ? x + 0.5 * x * x : exp(x) - 1.0; }
 
 // The basis, signs and order of src/raster/fog/fog_sh.hpp (and 3DGS's), for a unit direction from the eye.

@@ -34,6 +34,8 @@ function createGlRenderer() {
     meshlets: link("gl-mesh-vertex", "gl-mesh-fragment", ["aPosition", "aColor", "aNormal", "aUv"], ["MESHLETS"]),
     points: link("gl-points-vertex", "gl-points-fragment", ["aPosition", "aColor", "aNormal"]),
   };
+  // Both again, in any order, dithered, as opaque things are: for while the camera moves.
+  const opaquePrograms = { soup: link("gl-soup-vertex", "gl-soup-fragment", ["aId"], ["OPAQUE"]), splats: link("gl-splat-vertex", "gl-splat-fragment", ["aId"], ["OPAQUE"]) };
   // The same, for the normals that Matcap and Normals blend.
   const layerPrograms = { soup: link("gl-soup-vertex", "gl-soup-fragment", ["aId"], ["LAYER"]), splats: link("gl-splat-vertex", "gl-splat-fragment", ["aId"], ["LAYER"]) };
   const shade = link("gl-resolve-vertex", "gl-shade-fragment");
@@ -59,7 +61,7 @@ function createGlRenderer() {
   gl.bindVertexArray(null);
   let owned = { textures: [], buffers: [], arrays: [] }, scene = null, target = null;
   const stats = { sortMs: null, drawMs: null };
-  let drawn = null; // passed once the last draw is
+  let fences = []; // each passed once its draw is
 
   const texture = (data, width, height, internal, format, type, kind = gl.TEXTURE_2D, depth = 1) => {
     const t = gl.createTexture();
@@ -176,8 +178,7 @@ function createGlRenderer() {
     return { texture: t, framebuffer };
   };
   const makePair = (width, height) => [0, 1].map(() => makeImage(width, height));
-  // The uploaded springls or Gaussians, far to near, into the bound framebuffer.
-  const drawBlended = (program, v, layer = 0, mean = null) => {
+  const useScene = (program, v) => {
     gl.useProgram(program.program);
     scene.units.forEach(([kind, name, t], i) => {
       gl.activeTexture(gl.TEXTURE0 + i);
@@ -185,6 +186,10 @@ function createGlRenderer() {
       if (program.uniform[name]) gl.uniform1i(program.uniform[name], i);
     });
     setUniforms(program, v);
+  };
+  // The uploaded springls or Gaussians, far to near, into the bound framebuffer.
+  const drawBlended = (program, v, layer = 0, mean = null) => {
+    useScene(program, v);
     if (mean) {
       gl.activeTexture(gl.TEXTURE0 + scene.units.length);
       gl.bindTexture(gl.TEXTURE_2D, mean);
@@ -227,8 +232,16 @@ function createGlRenderer() {
     keepsCoverage: floatTarget, // so it can ignore the background and fill gaps
     stats,
     get busy() { // with draws before
-      if (drawn && gl.clientWaitSync(drawn, 0, 0) !== gl.TIMEOUT_EXPIRED) { gl.deleteSync(drawn); drawn = null; }
-      return !!drawn;
+      return this.waiting > 0;
+    },
+    get waiting() { // how many of them
+      while (fences.length && gl.clientWaitSync(fences[0], 0, 0) !== gl.TIMEOUT_EXPIRED) gl.deleteSync(fences.shift());
+      return fences.length;
+    },
+    // When the draws so far are done.
+    done() {
+      const last = fences[fences.length - 1];
+      return new Promise(resolve => { const look = () => { if (this.waiting && fences.includes(last)) setTimeout(look, 2); else resolve(); }; look(); });
     },
     // The scene to draw, in place of the one before it; null for none.
     upload(s) {
@@ -354,7 +367,8 @@ function createGlRenderer() {
       }
       if (scene) {
         const program = programs[scene.kind];
-        if (scene.kind === "soup" || scene.kind === "splats") stats.sortMs = sortByDepth(v.R, v.T); // the draw's own time isn't known without timer queries
+        if (v.opaque) stats.sortMs = null;
+        else if (scene.kind === "soup" || scene.kind === "splats") stats.sortMs = sortByDepth(v.R, v.T); // the draw's own time isn't known without timer queries
         if (scene.kind === "mesh" || scene.kind === "meshlets" || scene.kind === "points") {
           gl.useProgram(program.program);
           setUniforms(program, v);
@@ -383,7 +397,14 @@ function createGlRenderer() {
           gl.disable(gl.DEPTH_TEST);
         } else {
           // Without float targets, the shades are blended.
-          if (floatTarget && (v.mode === 1 || v.mode === 2)) drawShaded(v); else drawBlended(program, v);
+          if (v.opaque) {
+            useScene(opaquePrograms[scene.kind], v);
+            gl.enable(gl.DEPTH_TEST);
+            gl.depthFunc(gl.LESS);
+            gl.bindVertexArray(instances);
+            gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, scene.n);
+            gl.disable(gl.DEPTH_TEST);
+          } else if (floatTarget && (v.mode === 1 || v.mode === 2)) drawShaded(v); else drawBlended(program, v);
         }
         gl.bindVertexArray(null);
       }
@@ -415,8 +436,7 @@ function createGlRenderer() {
         screenPass(v.fill ? resolveFilled : resolve, v, v.fill ? { uImage: picture, uFill: target.fill[0].texture } : { uImage: picture });
         gl.bindVertexArray(null);
       }
-      if (drawn) gl.deleteSync(drawn);
-      drawn = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
+      fences.push(gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0));
       gl.flush();
     },
   };

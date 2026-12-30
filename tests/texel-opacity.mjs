@@ -55,7 +55,7 @@ async function checks(webgl, files) {
     return $("error").textContent;
   };
   const row = name => (scene.rows.find(r => r[0] === name) || [])[1];
-  const shades = () => [...$("mode").options].filter(o => o.style.display !== "none").map(o => o.textContent).join();
+  const shades = () => [...$("mode").options].map(o => o.textContent).join();
   check("renderer", soupy.renderer === (webgl ? "WebGL2" : "WebGPU"), soupy.renderer);
 
   for (const name of ["ply", "zsoup"]) {
@@ -67,7 +67,7 @@ async function checks(webgl, files) {
     near(`${name} from the front`, await show(front), false, (p, share) => quads[p].color.map(c => c * share));
     // The back's own colors, or the front's, and the same opacities.
     near(`${name} from behind`, await show(behind), true, (p, share) => (quads[p].back || quads[p].color).map(c => c * share));
-    check(`${name}'s shadings`, shades() === "Color,Matcap,Normals,Depth,Double-sided,View-dependent,Grid size,Texel opacity,Quad area", shades());
+    check(`${name}'s shadings`, shades() === "Color,Matcap,Normals,Depth,Double-sided,View-dependent,Grid size,Opacity,Quad area", shades());
     check("Color has no legend", $("legend").hidden);
     const seen = (yes, no) => (p, share) => yes(p) ? no.yes.map(c => c * share) : no.no.map(c => c * share);
     near(`${name}'s double-sided quads`, await show(front, 5), false, seen(p => p === 1, { yes: [242.25, 140.25, 38.25], no: [63.75, 114.75, 178.5] }));
@@ -87,9 +87,10 @@ async function checks(webgl, files) {
     check("the areas' legend has the smallest and largest", $("legend").textContent.includes("3.6e-1") && $("legend").textContent.includes("8.1e-1"), $("legend").textContent);
   }
 
-  // A file without them has the shadings too, and no row for them.
+  // A file without them has the other shadings, and no row for them.
   check("version 5 opens", await load(bytesOf(files.v5), "v5.zsoup") === "" && row("Format") === "version 5" && row("Texel opacity") === undefined, $("error").textContent);
-  check("its area shading stays", settings.mode === 9 && !$("legend").hidden);
+  check("it opens in Color, without Opacity", settings.mode === 0 && $("mode").value === "0" && !shades().includes("Opacity") && shades().includes("Quad area"), `${settings.mode} ${shades()}`);
+  setMode(9);
   // Files that don't add up are refused.
   const cut = bytesOf(files.ply), text = new TextDecoder("latin1").decode(cut), at = text.indexOf("element texel_opacity 51");
   // Without the last one, which is just before soup_info's fields of 4 bytes.
@@ -102,7 +103,7 @@ async function checks(webgl, files) {
   console.error = log;
   const triangle = "ply\nformat ascii 1.0\nelement vertex 3\nproperty float x\nproperty float y\nproperty float z\nelement face 1\nproperty list uchar int vertex_indices\nend_header\n0 0 0\n1 0 0\n0 1 0\n3 0 1 2\n";
   await load(new TextEncoder().encode(triangle), "triangle.ply");
-  check("a mesh goes back to Color, with no legend", settings.mode === 0 && shades() === "Color,Matcap,Normals,Depth", `${settings.mode} ${shades()}`);
+  check("a mesh without colors opens in Matcap", settings.mode === 1 && shades() === "Matcap,Normals,Depth", `${settings.mode} ${shades()}`);
   await wait(100);
   check("and its legend is gone", $("legend").hidden);
   return { done: done.length, failures };
