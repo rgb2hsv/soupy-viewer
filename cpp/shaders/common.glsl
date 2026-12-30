@@ -10,7 +10,7 @@ layout(std140, set = 0, binding = 0) uniform View {
   vec2 depthRange; float near, overStep;
   uvec4 counts;                // how many are sorted, workgroups across, texels of harmonics a Gaussian, whether cells blend
   float lineWidth, pointRadius, pointShape, linePixels;
-  float meshletWidth, uvCells, dithered, environmentAt; // whether models' see-through parts are dithered, and where a model's environment is in its pose, or 0
+  float meshletWidth, uvCells, dithered, environmentAt; // whether models' see-through parts are dithered, and where a model's environment is in its pose, or for how many quads there's room before their cells' sizes, or 0
   vec4 background;             // and whether to normalize
   vec4 wire;                   // the lines' color
 } V;
@@ -46,6 +46,7 @@ layout(std140, set = 0, binding = 0) uniform View {
 #define uBackground V.background.rgb
 #define uOpaque (V.dithered > 0.0)
 #define uEnvironmentAt int(V.environmentAt)
+#define uLattice int(V.environmentAt)
 #define uWireColor V.wire.rgb
 #define uNormalize (V.background.w > 0.0)
 

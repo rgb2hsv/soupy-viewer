@@ -1,9 +1,10 @@
 // The compressed soup (.zsoup): a zip of a glTF, its buffers and its atlas pages.
 "use strict";
 
-// Drawn as it comes. A version 5 or 6 file has everything in the order it's needed: the springls in chunks, the pages of their colors, then their
-// harmonics and colors past 0 to 1. Version 6 is for quads whose texels have opacities (opacities.js), which come before the harmonics. Versions 3 and 4 have one buffer before the pages, with all the springls first, then the rest.
-const Extension = "GSOUP_springl_atlas", Versions = [3, 4, 5, 6];
+// Drawn as it comes. A file of version 5 or later has everything in the order it's needed: the springls in chunks, the pages of their colors, then their
+// harmonics and colors past 0 to 1. Version 6 is for quads whose texels have opacities (opacities.js), which come before the harmonics. Version 7 is
+// for quads whose cells keep a size of their own, so that their grids have rows and columns, with or without opacities. Versions 3 and 4 have one buffer before the pages, with all the springls first, then the rest.
+const Extension = "GSOUP_springl_atlas", Versions = [3, 4, 5, 6, 7];
 
 // Reads a soup from a ByteSource, giving its parts to `out` as they're ready:
 //   begin(scene)          the scene with its first springls: scene.count of scene.capacity. What isn't there yet is empty: springls
@@ -35,9 +36,18 @@ function zsoupReader(doc, source, out) {
   const info = x.info, polygons = x.polygons, sides = info.twoSided ? 2 : 1, allSides = polygons * sides, rest = ((info.shDegree + 1) ** 2 - 1) * 3;
   const border = x.version === 3 ? 1 : x.border;
 
-  // Atlas pages: one layer each of a texture array as large as the largest.
+  const lattice = !!info.latticeTexels;
+  if (lattice !== (x.version === 7)) throw new Error(`${name} has cells of a constant size or not, but its version says otherwise`);
+
+  // Atlas pages: one layer each of a texture array as large as the largest. Version 7 has them by rows of cells.
   const layers = [], atlases = new Map();
   for (const a of x.atlases) {
+    if (lattice) {
+      const t = a.rows + 2 * border;
+      atlases.set(a.rows, { ...a, first: layers.length, tile: t, page: 0, x: 0, shelf: 0, placed: 0 });
+      a.images.forEach((image, page) => layers.push({ cells: a.rows, page, uri: doc.images[image].uri, type: doc.images[image].mimeType, width: a.width, height: Math.min(a.shelvesPerPage, a.shelves - page * a.shelvesPerPage) * t }));
+      continue;
+    }
     const t = a.cells + 2 * border;
     atlases.set(a.cells, { ...a, first: layers.length });
     a.images.forEach((image, page) => {
@@ -46,7 +56,16 @@ function zsoupReader(doc, source, out) {
     });
   }
   // A tile's layer, and the texel up and left of its first cell: its border's, if it has one.
-  const place = (n, tile) => {
+  const place = (n, rows, tile) => {
+    if (lattice) {
+      // Side by side, in the order they come. One that doesn't fit begins the next shelf, or page.
+      const a = atlases.get(rows), wide = n + 2 * border;
+      if (!a || wide > a.width) throw new Error(`${name} has a side whose tile isn't in its atlas`);
+      if (a.placed++ > 0 && a.x + wide > a.width) { a.x = 0; if (++a.shelf === a.shelvesPerPage) { a.shelf = 0; a.page++; } }
+      if (a.page * a.shelvesPerPage + a.shelf >= a.shelves || a.page >= a.images.length) throw new Error(`${name} has a side whose tile isn't in its atlas`);
+      a.x += wide;
+      return [a.first + a.page, a.x - wide + border - 1, a.shelf * a.tile + border - 1];
+    }
     const a = atlases.get(n), t = n + 2 * border, page = a ? Math.floor(tile / a.tilesPerPage) : Infinity;
     if (!a || page >= a.images.length) throw new Error(`${name} has a side whose tile isn't in its atlas`);
     const j = tile % a.tilesPerPage;
@@ -67,7 +86,7 @@ function zsoupReader(doc, source, out) {
     : springlArrays(info, sides), springlBytes = perSpringl.reduce((sum, [, n]) => sum + n, 0);
   if (x.version >= 5) expect("springls", polygons * springlBytes); else for (const [key, n] of perSpringl) expect(key, polygons * n);
   expect("harmonics", Math.ceil(withHarmonics * rest * x.harmonicsBits / 8));
-  if (!info.texelOpacity !== (x.version < 6)) throw new Error(`${name} has opacities for its texels or not, but its version says otherwise`);
+  if (!lattice && !info.texelOpacity !== (x.version < 6)) throw new Error(`${name} has opacities for its texels or not, but its version says otherwise`);
   if (info.texelOpacity && !arrays.texelOpacities) throw new Error("The soup has no texelOpacities");
 
   // The scene, in the file's units: COLMAP's (world = scene / sceneScale + sceneTranslation) unless saved in scene units.
@@ -77,14 +96,16 @@ function zsoupReader(doc, source, out) {
   const scene = {
     kind: "soup", name, bytes: source.total, info, polygons, sides, withHarmonics, overflowCells: x.overflowCells,
     sigma, beyond: info.gridReach * sigma, blend: !!info.blendCells, pictureBlur: blur, exponent, j: fogMoments(exponent),
-    // 6 texels a springl: center and optical depth, corners 0 and 1 from it, each side's cells, layer and texel, and each side's row of harmonics,
+    // 6 texels a springl: center and optical depth, corners 0 and 1 from it and the rows of each side's cells, each side's columns, layer and texel, and each side's row of harmonics,
     // then its grid of opacities: the cells along it, 0 for none, and its first word.
-    poly: new Float32Array(polygons * 24), centers: new Float32Array(polygons * 3), dataWidth, layers,
+    poly: new Float32Array(polygons * 24),
+    // With cells of a constant size, 2 texels a springl more, one a side: their width and height, or 0 if they divide it evenly, and where its center is among them.
+    lattice: lattice ? new Float32Array(polygons * 8) : null, centers: new Float32Array(polygons * 3), dataWidth, layers,
     atlasWidth: Math.max(1, ...layers.map(l => l.width)), atlasHeight: Math.max(1, ...layers.map(l => l.height)),
     count: 0, capacity: polygons, partial: true, shDegree: info.shDegree, hasOpacities: !!info.texelOpacity, overStep: 1 / 255,
     opacityRoom: info.texelOpacity ? Math.ceil(arrays.texelOpacities.bytes.length / 4) + polygons : 0, // words: each quad's last one can be part empty
     rows: [["File", name], ...(source.total ? [["Size", mb(source.total)]] : []), ["Format", `version ${x.version}`], ["Quads", polygons.toLocaleString()],
-      ["Atlas pages", `${layers.length} (${[...new Set(layers.map(l => l.cells))].join(", ")} cells)`], ...pictureBlurRow(blur)],
+      ["Atlas pages", `${layers.length} (${[...new Set(layers.map(l => l.cells))].join(", ")} ${lattice ? "rows" : "cells"})`], ...pictureBlurRow(blur)],
   };
   if (x.centerSpread) {
     const [low, mid, high] = x.centerSpread.map(toWorld);
@@ -95,13 +116,14 @@ function zsoupReader(doc, source, out) {
   let started = false;
 
   // Springls after those there are. Harmonics' rows count up over the sides that have them.
-  const sideSizes = new Uint8Array(allSides), sideTiles = new Uint32Array(allSides);
+  const sideSizes = new Uint8Array(allSides), sideRows = new Uint8Array(allSides), places = new Int32Array(allSides * 3); // a tile's, as place() has it
   const opacitySides = new Uint8Array(info.texelOpacity ? polygons : 0);
   let rows = 0, words = 0, opacityTexels = 0;
   const addSpringls = ({ count, centers, offsets, opacity, ...side }) => {
     const { poly, centers: at, count: from } = scene;
     sideSizes.set(side.sideSizes, from * sides);
-    sideTiles.set(side.sideTiles, from * sides);
+    sideRows.set(side.sideRows, from * sides);
+    for (let i = 0, k = from * sides; i < count * sides; i++, k++) if (sideSizes[k] > 0) places.set(place(sideSizes[k], sideRows[k], side.sideTiles[i]), k * 3);
     if (info.texelOpacity) opacitySides.set(side.opacitySides, from);
     for (let i = 0; i < count; i++) {
       const p = from + i, o = p * 24;
@@ -125,8 +147,15 @@ function zsoupReader(doc, source, out) {
         // one-sided soups show theirs on both.
         let from = Math.min(s, sides - 1);
         if (side.sideSizes[i * sides + from] === 0 && sides === 2) from = 1 - s;
-        const n = side.sideSizes[i * sides + from];
-        if (n > 0) poly.set([n, ...place(n, side.sideTiles[i * sides + from])], o + 12 + s * 4);
+        const j = i * sides + from, k = p * sides + from, n = side.sideSizes[j];
+        if (n > 0) {
+          poly[o + 7 + s * 4] = sideRows[k];
+          poly[o + 12 + s * 4] = n;
+          for (let a = 0; a < 3; a++) poly[o + 13 + s * 4 + a] = places[k * 3 + a];
+          if (lattice && side.sideTexels[j * 2] > 0) {
+            for (let a = 0; a < 2; a++) { scene.lattice[p * 8 + s * 4 + a] = side.sideTexels[j * 2 + a] * scale; scene.lattice[p * 8 + s * 4 + 2 + a] = side.sideCenters[j * 2 + a]; }
+          }
+        }
         poly[o + 20 + s] = row[Math.min(s, sides - 1)];
       }
     }
@@ -243,9 +272,9 @@ function zsoupReader(doc, source, out) {
     const nextAfter = last => { if (left === 0) return Infinity; const v = varint(); mask = v % 8; return last + 1 + Math.floor(v / 8); };
     let next = nextAfter(-1);
     for (let k = 0; k < allSides && left > 0; k++) {
-      const n = sideSizes[k], cells = n * n;
+      const n = sideSizes[k], cells = n * sideRows[k];
       if (next < cellIndex + cells) {
-        const [layer, tx, ty] = place(n, sideTiles[k]), { width, height } = layers[layer], texels = over[layer] || (over[layer] = new Int16Array(width * height * 4));
+        const [layer, tx, ty] = places.subarray(k * 3, k * 3 + 3), { width, height } = layers[layer], texels = over[layer] || (over[layer] = new Int16Array(width * height * 4));
         while (next < cellIndex + cells) {
           const cell = next - cellIndex, at = ((ty + 1 + Math.floor(cell / n)) * width + tx + 1 + cell % n) * 4;
           for (let ch = 0; ch < 3; ch++) {

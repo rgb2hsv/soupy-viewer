@@ -19,7 +19,7 @@ antsy-agent does:
 node scripts/single-file.mjs soupy.html
 ```
 
-A `.zsoup` is antsy-library's compressed qsoup, `gsoup.CompressSpringlSoup`'s output. Versions 3 to 6 of the format
+A `.zsoup` is antsy-library's compressed qsoup, `gsoup.CompressSpringlSoup`'s output. Versions 3 to 7 of the format
 open. `node tests/zsoup.mjs` checks them in Chrome, with WebGL2 and WebGPU (Node 22 or later).
 
 A `.zsoup` is drawn as it downloads, under a see-through progress box:
@@ -29,7 +29,7 @@ A `.zsoup` is drawn as it downloads, under a see-through progress box:
   and cover the most.
 - Their view-dependent color and their colors past 0 to 1 come last.
 
-That's versions 5 and 6, whose parts are in this order. Versions 3 and 4 open the same way, but all their quads and harmonics come
+That's versions 5 to 7, whose parts are in this order. Versions 3 and 4 open the same way, but all their quads and harmonics come
 before the first page, so they show later. If the download breaks off, the page says so and keeps what came. Opening another file
 stops it. `node tests/stream.mjs` checks all this.
 
@@ -113,10 +113,14 @@ with the garden, unless the URL has a `file` or `cameras`: its qsoup, a download
   colors around a gap spread into it a pixel at a time, as gutters are filled in texture maps. 0 turns it off.
 
 Colors blend between the centers of a quad's cells if its file says it was trained that way (`grid_blend` in a PLY's
-`soup_info`, `blendCells` in a .zsoup). Otherwise each cell is a square of one color.
+`soup_info`, `blendCells` in a .zsoup). Otherwise each cell is a rectangle of one color.
+
+Cells either divide their quad evenly, as many along both its sides, or keep a size of their own, whatever the quad's (version 7 of the
+.zsoup, version 15 of the PLY). Then a side has rows and columns of them, its edges can be anywhere in the outer ones, and the file says where its center
+is among them (`texel_u_k`, `texel_v_k`, `center_u_k` and `center_v_k` for side k in a PLY). `node tests/cells.mjs` checks these in Chrome, with WebGL2 and WebGPU.
 
 A quad can also have a grid of opacities for its texels, the same for both its sides (`texel_side` and `texel_opacity` in a PLY,
-version 6 of the .zsoup). Each is 0, 1/3, 2/3 or 1; they blend between the texels' centers and multiply the quad's own opacity. A quad
+versions 6 and 7 of the .zsoup). Each is 0, 1/3, 2/3 or 1; they blend between the texels' centers and multiply the quad's own opacity. A quad
 without one has its own opacity all over.
 
 Shading lists what the open scene has something to show for, and goes back to Color with each new scene (Matcap for meshes and points
@@ -126,7 +130,7 @@ With a qsoup, Shading also shows what its quads store, with a legend under the p
 
 - Double-sided, for soups that store both sides: whether a quad's sides each have colors of their own.
 - View-dependent, for soups with harmonics: whether the side you see has harmonics.
-- Grid size: the color cells along a side, from 1 to 32.
+- Grid size: the color cells along a side, from 1 to 32, the most of its rows and columns.
 - Opacity, for soups with grids of them: each texel's share of its quad's opacity, on every quad that has a grid. Texels that are clear show too.
 - Quad area: from the 2nd to the 98th percentile of the scene's quads, on a logarithmic scale.
 

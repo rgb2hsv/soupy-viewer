@@ -1029,6 +1029,50 @@ void surfels(Gpu &gpu, const Folder &folder)
 }
 } // namespace
 
+// Quads whose cells keep a size of their own, with a color at each cell's center (tests/cells.mjs has the same quads, and looks at all of their pixels).
+void cells(Gpu &gpu)
+{
+    struct Side {
+        int k, columns, rows; // k: twice the quad, plus 1 for the back
+        double u, v, cu, cv;  // the cells' size down and to the right, and where the quad's center is among them
+    };
+    const double q = std::exp2(0.25);
+    const Side sides[] = {{2, 5, 3, 0.25, 0.5, 2.25, 1.375}, {3, 2, 8, 0.5, 0.125, 1, 4}, {4, 1, 6, 1, 0.125, 0.5, 3}, {6, 4, 1, 0.125 * q, 1, 1.75, 0.25}, {8, 6, 3, 0.0625 * q, 0.5, 3.125, 1.5}, {9, 4, 3, 0.125, 0.5, 2, 1}};
+    const double half[5][2] = {{0.45, 0.45}, {0.45, 0.45}, {0.45, 0.3}, {0.3, 0.45}, {0.2, 0.45}};
+    Viewer v(gpu, "");
+    v.setBox(600, 200, 1);
+    for (const std::string name : {"cells/quads.ply", "cells/quads.zsoup"}) {
+        if (!check(opened(v, gpu, fixture(name)).empty(), name + " opens", v.error)) continue;
+        v.settings.fill = 0;
+        v.settings.normalize = false;
+        v.settings.background = {0, 0, 0};
+        for (const bool back : {false, true}) {
+            FixedCamera f;
+            f.R = back ? Mat3{-1, 0, 0, 0, 1, 0, 0, 0, -1} : Mat3{1, 0, 0, 0, 1, 0, 0, 0, 1};
+            f.T = f.eye = {0, 0, back ? 10. : 0.}; // -R transposed times T, which is the same
+            f.lens = {500, 500, 300, 100};
+            f.width = 600;
+            f.height = 200;
+            v.camera.fixed = f;
+            const Image i = v.snapshot();
+            double worst = 0;
+            size_t seen = 0;
+            for (const Side &s : sides) for (int y = 0; y < s.rows; y++) for (int x = 0; x < s.columns; x++) {
+                const int p = s.k / 2;
+                const double down = (x + 0.5 - s.cu) * s.u, right = (y + 0.5 - s.cv) * s.v;
+                if ((s.k % 2 == 1) != back || std::abs(down) > half[p][0] - 0.03 || std::abs(right) > half[p][1] - 0.03) continue;
+                const double across = p - 2 + right;
+                const size_t at = (size_t(100 + 100 * down) * i.width + size_t(300 + 100 * (back ? -across : across))) * 4;
+                // Half a pixel off the center, its neighbors blend in by up to this much.
+                const double blended = 0.75 / 100 * (1 / s.u + 1 / s.v) * 255;
+                for (int ch = 0; ch < 3; ch++) worst = std::max(worst, std::abs(i.pixels[at + size_t(ch)] - (x * 7 + y * 11 + s.k * 5 + ch * 13) % 16 / 15.0 * 255) - blended);
+                seen++;
+            }
+            check(seen > 5 && worst <= 4, name + (back ? " from behind" : " from the front") + " has its cells in place", format("%.1f of 255 off", worst) + format(" at %zu cells", seen));
+        }
+    }
+}
+
 int main()
 {
     std::unique_ptr<Gpu> gpu;
@@ -1050,5 +1094,6 @@ int main()
     volumes(*gpu, folder);
     textures(*gpu, folder);
     surfels(*gpu, folder);
+    cells(*gpu);
     return report("render");
 }

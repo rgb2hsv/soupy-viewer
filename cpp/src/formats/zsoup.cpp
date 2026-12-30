@@ -11,8 +11,9 @@
 #include <map>
 #include <set>
 
-// Drawn as it comes. A version 5 or 6 file has everything in the order it's needed: the quads in chunks, the pages of their colors, then their
+// Drawn as it comes. A file of version 5 or later has everything in the order it's needed: the quads in chunks, the pages of their colors, then their
 // harmonics and colors past 0 to 1. Version 6 is for quads whose texels have opacities (opacities.hpp), which come before the harmonics.
+// Version 7 is for quads whose cells keep a size of their own, so that their grids have rows and columns, with or without opacities.
 // Versions 3 and 4 have one buffer before the pages, with all the quads first, then the rest.
 namespace soupy
 {
@@ -35,6 +36,10 @@ struct Atlas {
     uint32_t cells = 0, tilesPerPage = 1, columns = 1;
     uint64_t tiles = 0;
     size_t first = 0, pages = 0;
+    // Version 7's, of tiles with as many rows (cells), on shelves; and where the next one goes.
+    uint32_t width = 0, shelvesPerPage = 1, x = 0, shelf = 0;
+    uint64_t shelves = 0;
+    size_t page = 0;
 };
 // Some quads: each center, corners 0 and 1 from it (3 numbers each), its opacity, the cells along its opacities' grid, and its sides' cells,
 // whether they have harmonics, and tiles.
@@ -44,6 +49,9 @@ struct Quads {
     const uint8_t *opacity = nullptr, *opacitySides = nullptr;
     std::vector<uint8_t> sideSizes, sideHarmonics;
     std::vector<uint32_t> sideTiles;
+    // Version 7's: rows, and 2 each of the cells' sizes and where the quad's center is among them. Else as many rows as columns.
+    std::vector<uint8_t> sideRows;
+    std::vector<double> sideTexels, sideCenters;
 };
 
 // Unpacks `count` rows of `columns` values from planes: every row's lowest byte of the first column, then the next bytes, then the next column.
@@ -66,7 +74,7 @@ class Reader
     void finish();
 
   private:
-    std::array<int32_t, 3> place(uint32_t n, uint64_t tile) const;
+    std::array<int32_t, 3> place(uint32_t n, uint32_t rows, uint64_t tile);
     std::runtime_error error(const std::string &what) const { return std::runtime_error(name + what); }
     Array &array(const char *key)
     {
@@ -98,7 +106,7 @@ class Reader
     uint64_t version = 0;
     size_t polygons = 0, sides = 1, allSides = 0, rest = 0, withHarmonics = 0, harmonicsBits = 8, quadBytes = 0;
     uint32_t border = 1;
-    bool texelOpacity = false;
+    bool texelOpacity = false, lattice = false;
     double scale = 1, sigma = 1, exponent = 2;
     Vec3 shift{};
     std::vector<Layer> layers;
@@ -109,8 +117,8 @@ class Reader
     std::shared_ptr<Scene> scene;
 
     size_t count = 0; // of the quads that are in: scene->count is the drawing's
-    std::vector<uint8_t> sideSizes, opacitySides;
-    std::vector<uint32_t> sideTiles;
+    std::vector<uint8_t> sideSizes, sideRows, opacitySides;
+    std::vector<std::array<int32_t, 3>> places; // of the sides' tiles, as place() has them
     size_t rows = 0, words = 0, opacityTexels = 0, harmonicsRow = 0;
     bool hasOpacities = false;
     // What the quads before a chunk came to.
@@ -127,7 +135,7 @@ Reader::Reader(rapidjson::Document document, ByteSource &from, Sink &to) : doc(s
     if (const Json *extensions = member(doc, "extensions")) x = member(*extensions, Extension);
     if (!x) throw error(" has no compressed soup (it was written with no-extension): only its mesh, for other glTF viewers");
     const double v = number(*x, "version");
-    if (v != 3 && v != 4 && v != 5 && v != 6) throw error(" is a compressed soup of version " + shortest(v) + "; this viewer reads versions 3, 4, 5 and 6");
+    if (v != 3 && v != 4 && v != 5 && v != 6 && v != 7) throw error(" is a compressed soup of version " + shortest(v) + "; this viewer reads versions 3, 4, 5, 6 and 7");
     version = uint64_t(v);
     info = &need(*x, "info");
     polygons = size_t(whole(*x, "polygons"));
@@ -139,27 +147,45 @@ Reader::Reader(rapidjson::Document document, ByteSource &from, Sink &to) : doc(s
     rest = size_t(((degree + 1) * (degree + 1) - 1) * 3);
     border = version == 3 ? 1 : uint32_t(std::min<uint64_t>(whole(*x, "border"), 64));
     texelOpacity = truthy(*info, "texelOpacity");
+    lattice = truthy(*info, "latticeTexels");
+    if (lattice != (version == 7)) throw error(" has cells of a constant size or not, but its version says otherwise");
 
-    // Atlas pages: one layer each of a texture array as large as the largest.
+    // Atlas pages: one layer each of a texture array as large as the largest. Version 7 has them by rows of cells.
+    const auto addLayer = [&](const Atlas &atlas, const Json &image, uint32_t page, uint64_t width, uint64_t height) {
+        const Json &all = need(doc, "images");
+        if (!image.IsUint() || image.GetUint() >= all.GetArray().Size()) throw error("'s atlases aren't laid out as expected");
+        const Json &own = all[image.GetUint()];
+        if (width > 16384 || height > 16384) throw error("'s atlas pages are too large for this viewer");
+        layers.push_back({atlas.cells, page, text(own, "uri"), text(own, "mimeType"), uint32_t(width), uint32_t(height)});
+    };
     for (const Json &a : need(*x, "atlases").GetArray()) {
         Atlas atlas;
+        if (lattice) {
+            const uint64_t tall = whole(a, "rows"), width = whole(a, "width"), perPage = whole(a, "shelvesPerPage");
+            const Json &images = need(a, "images");
+            atlas.first = layers.size();
+            atlas.pages = images.GetArray().Size();
+            atlas.shelves = whole(a, "shelves");
+            if (tall < 1 || tall > 255 || width < 1 || width > 16384 || perPage < 1 || perPage > 16384 || !atlas.pages || atlas.shelves > atlas.pages * perPage || atlas.shelves <= (atlas.pages - 1) * perPage)
+                throw error("'s atlases aren't laid out as expected");
+            atlas.cells = uint32_t(tall), atlas.width = uint32_t(width), atlas.shelvesPerPage = uint32_t(perPage);
+            for (uint32_t page = 0; page < atlas.pages; page++) addLayer(atlas, images[page], page, width, std::min(perPage, atlas.shelves - page * perPage) * (tall + 2 * border));
+            atlases[atlas.cells] = atlas;
+            continue;
+        }
         atlas.cells = uint32_t(whole(a, "cells"));
         atlas.tilesPerPage = uint32_t(whole(a, "tilesPerPage"));
         atlas.columns = uint32_t(whole(a, "columns"));
         atlas.tiles = whole(a, "tiles");
         atlas.first = layers.size();
-        const Json &images = need(a, "images"), &all = need(doc, "images");
+        const Json &images = need(a, "images");
         atlas.pages = images.GetArray().Size();
         if (atlas.cells < 1 || atlas.cells > 255 || !atlas.columns || !atlas.tilesPerPage || atlas.tiles <= (std::max<uint64_t>(1, atlas.pages) - 1) * atlas.tilesPerPage)
             throw error("'s atlases aren't laid out as expected");
         const uint64_t t = atlas.cells + 2 * border;
         for (uint32_t page = 0; page < atlas.pages; page++) {
             const uint64_t tiles = std::min<uint64_t>(atlas.tilesPerPage, atlas.tiles - uint64_t(page) * atlas.tilesPerPage);
-            if (!images[page].IsUint() || images[page].GetUint() >= all.GetArray().Size()) throw error("'s atlases aren't laid out as expected");
-            const Json &image = all[images[page].GetUint()];
-            const uint64_t width = atlas.columns * t, height = (tiles + atlas.columns - 1) / atlas.columns * t;
-            if (width > 16384 || height > 16384) throw error("'s atlas pages are too large for this viewer");
-            layers.push_back({atlas.cells, page, text(image, "uri"), text(image, "mimeType"), uint32_t(width), uint32_t(height)});
+            addLayer(atlas, images[page], page, atlas.columns * t, (tiles + atlas.columns - 1) / atlas.columns * t);
         }
         atlases[atlas.cells] = atlas;
     }
@@ -188,12 +214,13 @@ Reader::Reader(rapidjson::Document document, ByteSource &from, Sink &to) : doc(s
         perQuad = {{"centers", 12}, {"rotations", 8}, {"sizes", 4}, {"opacity", 1}, {"sideSizes", sides}, {"sideHarmonics", sides}};
         if (truthy(*info, "ownGrids")) perQuad.emplace_back("gridSides", 1);
         if (texelOpacity) perQuad.emplace_back("opacitySides", 1);
+        if (lattice) perQuad.insert(perQuad.end(), {{"sideRows", sides}, {"sideTexels", 2 * sides}, {"sideCenters", 4 * sides}});
     }
     for (const auto &[key, n] : perQuad) quadBytes += n;
     if (version >= 5) expect("springls", uint64_t(polygons) * quadBytes);
     else for (const auto &[key, n] : perQuad) expect(key, uint64_t(polygons) * n);
     expect("harmonics", (uint64_t(withHarmonics) * rest * harmonicsBits + 7) / 8);
-    if (texelOpacity != (version >= 6)) throw error(" has opacities for its texels or not, but its version says otherwise");
+    if (!lattice && texelOpacity != (version >= 6)) throw error(" has opacities for its texels or not, but its version says otherwise");
     if (texelOpacity) array("texelOpacities");
 
     // The scene, in the file's units: COLMAP's (world = scene / sceneScale + sceneTranslation) unless saved in scene units.
@@ -217,6 +244,7 @@ Reader::Reader(rapidjson::Document document, ByteSource &from, Sink &to) : doc(s
     s.exponent = exponent;
     s.j = fogMoments(exponent);
     s.poly.assign(polygons * 24, 0);
+    if (lattice) s.lattice.assign(polygons * 8, 0);
     s.centers.assign(polygons * 3, 0);
     s.layers = layers;
     for (const Layer &l : layers) s.atlasWidth = std::max(s.atlasWidth, l.width), s.atlasHeight = std::max(s.atlasHeight, l.height);
@@ -232,7 +260,7 @@ Reader::Reader(rapidjson::Document document, ByteSource &from, Sink &to) : doc(s
     if (source.total) s.rows.emplace_back("Size", megabytes(double(source.total)));
     s.rows.emplace_back("Format", format("version %d", int(version)));
     s.rows.emplace_back("Quads", grouped(polygons));
-    s.rows.emplace_back("Atlas pages", format("%zu (", layers.size()) + cells + " cells)");
+    s.rows.emplace_back("Atlas pages", format("%zu (", layers.size()) + cells + (lattice ? " rows)" : " cells)"));
     addPictureBlurRow(s.rows, s.pictureBlur);
     if (const Json *spread = member(*x, "centerSpread")) {
         if (!spread->IsArray() || spread->Size() != 3 || !numbers((*spread)[0], 3) || !numbers((*spread)[1], 3) || !numbers((*spread)[2], 3)) throw error("'s centerSpread isn't 3 points");
@@ -243,14 +271,29 @@ Reader::Reader(rapidjson::Document document, ByteSource &from, Sink &to) : doc(s
         s.bounds = b;
     }
     sideSizes.resize(allSides);
-    sideTiles.resize(allSides);
+    sideRows.resize(allSides);
+    places.resize(allSides);
     if (texelOpacity) opacitySides.resize(polygons);
     hasOpacities = !texelOpacity;
 }
 
 // A tile's layer, and the texel up and left of its first cell: its border's, if it has one.
-std::array<int32_t, 3> Reader::place(uint32_t n, uint64_t tile) const
+std::array<int32_t, 3> Reader::place(uint32_t n, uint32_t rows, uint64_t tile)
 {
+    if (lattice) {
+        // Side by side, in the order they come. One that doesn't fit begins the next shelf, or page.
+        const auto own = atlases.find(rows);
+        const uint32_t wide = n + 2 * border;
+        if (own == atlases.end() || wide > own->second.width) throw error(" has a side whose tile isn't in its atlas");
+        Atlas &a = own->second;
+        if (a.x + wide > a.width) {
+            a.x = 0;
+            if (++a.shelf == a.shelvesPerPage) a.shelf = 0, a.page++;
+        }
+        if (a.page * a.shelvesPerPage + a.shelf >= a.shelves) throw error(" has a side whose tile isn't in its atlas");
+        a.x += wide;
+        return {int32_t(a.first + a.page), int32_t(a.x - wide + border) - 1, int32_t(a.shelf * (rows + 2 * border) + border) - 1};
+    }
     const auto found = atlases.find(n);
     if (found == atlases.end() || tile >= found->second.tiles || tile / found->second.tilesPerPage >= found->second.pages) throw error(" has a side whose tile isn't in its atlas");
     const Atlas &a = found->second;
@@ -275,14 +318,14 @@ Quads Reader::version3()
     }
     for (size_t i = 0; i < q.offsets.size(); i++) q.offsets[i] = step * (small ? int(int8_t(offsets[i])) : int(int16_t(offsets[i * 2] | offsets[i * 2 + 1] << 8)));
     q.opacity = array("opacity").bytes.data();
-    q.sideSizes = array("sideSizes").bytes;
+    q.sideSizes = q.sideRows = array("sideSizes").bytes;
     q.sideHarmonics = array("sideHarmonics").bytes;
     q.sideTiles.resize(allSides);
     if (allSides) std::memcpy(q.sideTiles.data(), tiles, allSides * 4);
     return q;
 }
 
-// Versions 4 to 6's: sorted by place, in arrays whose bytes are in planes. Centers are differences of whole steps from the one before; a
+// Versions 4 to 7's: sorted by place, in arrays whose bytes are in planes. Centers are differences of whole steps from the one before; a
 // rectangle is a rotation and half its two sides' lengths. bytes(key) is an array's.
 Quads Reader::version4(size_t n, const std::function<const uint8_t *(const char *)> &bytes)
 {
@@ -325,10 +368,17 @@ Quads Reader::version4(size_t n, const std::function<const uint8_t *(const char 
     });
     q.opacity = bytes("opacity");
     q.opacitySides = texelOpacity ? bytes("opacitySides") : nullptr;
-    // Tiles count up for each cell size.
+    // Tiles count up for each cell size. Version 7's sides have rows too, and the sizes of their cells, in quarters of an octave from texelUnit with 0 for
+    // cells that divide the quad evenly, and where its center is among them, in 1024ths of a cell from -1.
     q.sideSizes = planes<uint8_t>(bytes("sideSizes"), n, sides);
     q.sideHarmonics = planes<uint8_t>(bytes("sideHarmonics"), n, sides);
     for (const uint8_t size : q.sideSizes) q.sideTiles.push_back(size > 0 ? tilesSoFar[size]++ : 0);
+    q.sideRows = lattice ? planes<uint8_t>(bytes("sideRows"), n, sides) : q.sideSizes;
+    if (lattice) {
+        const double unit = number(*x, "texelUnit");
+        for (const uint8_t code : planes<uint8_t>(bytes("sideTexels"), n, 2 * sides)) q.sideTexels.push_back(code ? unit * std::exp2((code - 128) / 4.0) : 0);
+        for (const uint16_t code : planes<uint16_t>(bytes("sideCenters"), n, 2 * sides)) q.sideCenters.push_back(code / 1024.0 - 1);
+    }
     return q;
 }
 
@@ -337,7 +387,8 @@ void Reader::addQuads(const Quads &q)
 {
     const size_t from = count;
     std::copy(q.sideSizes.begin(), q.sideSizes.end(), sideSizes.begin() + std::ptrdiff_t(from * sides));
-    std::copy(q.sideTiles.begin(), q.sideTiles.end(), sideTiles.begin() + std::ptrdiff_t(from * sides));
+    std::copy(q.sideRows.begin(), q.sideRows.end(), sideRows.begin() + std::ptrdiff_t(from * sides));
+    for (size_t j = 0; j < q.sideSizes.size(); j++) if (q.sideSizes[j] > 0) places[from * sides + j] = place(q.sideSizes[j], q.sideRows[j], q.sideTiles[j]);
     if (texelOpacity) std::copy_n(q.opacitySides, q.count, opacitySides.begin() + std::ptrdiff_t(from));
     for (size_t i = 0; i < q.count; i++) {
         const size_t p = from + i;
@@ -362,10 +413,16 @@ void Reader::addQuads(const Quads &q)
             // one-sided soups show theirs on both.
             size_t side = std::min(s, sides - 1);
             if (q.sideSizes[i * sides + side] == 0 && sides == 2) side = 1 - s;
-            const uint32_t n = q.sideSizes[i * sides + side];
+            const size_t j = i * sides + side;
+            const uint32_t n = q.sideSizes[j];
             if (n > 0) {
-                const auto at = place(n, q.sideTiles[i * sides + side]);
+                const auto &at = places[p * sides + side];
+                out[7 + s * 4] = float(q.sideRows[j]);
                 for (size_t k = 0; k < 4; k++) out[12 + s * 4 + k] = k ? float(at[k - 1]) : float(n);
+                if (lattice && q.sideTexels[j * 2] > 0) for (size_t a = 0; a < 2; a++) {
+                    scene->lattice[p * 8 + s * 4 + a] = float(q.sideTexels[j * 2 + a] * scale);
+                    scene->lattice[p * 8 + s * 4 + 2 + a] = float(q.sideCenters[j * 2 + a]);
+                }
             }
             out[20 + s] = float(own[std::min(s, sides - 1)]);
         }
@@ -550,9 +607,9 @@ void Reader::addOverflow()
     };
     advanceTo(0);
     for (size_t k = 0; k < allSides && left > 0; k++) {
-        const uint32_t n = sideSizes[k], cells = n * n;
+        const uint32_t n = sideSizes[k], cells = n * sideRows[k];
         if (next < cellIndex + cells) {
-            const auto [page, tx, ty] = place(n, sideTiles[k]);
+            const auto [page, tx, ty] = places[k];
             const size_t layer = size_t(page), width = layers[layer].width;
             std::vector<int16_t> &texels = over[layer];
             if (texels.empty()) texels.resize(width * layers[layer].height * 4);

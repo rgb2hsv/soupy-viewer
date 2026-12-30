@@ -149,8 +149,9 @@ class Viewer::Feed : public Sink
     }
     void quads(uint32_t from, uint32_t to) override
     {
-        send([this_ = &v, from, to, poly = v.gpu.staged(&soup->poly[size_t(from) * 24], size_t(to - from) * 96), centers = v.renderer.stageCenters(*soup, from, to)] {
-            this_->renderer.addQuads(*poly, *centers, from, to);
+        const BufferPtr lattice = soup->lattice.empty() ? nullptr : v.gpu.staged(&soup->lattice[size_t(from) * 8], size_t(to - from) * 32);
+        send([this_ = &v, from, to, lattice, poly = v.gpu.staged(&soup->poly[size_t(from) * 24], size_t(to - from) * 96), centers = v.renderer.stageCenters(*soup, from, to)] {
+            this_->renderer.addQuads(*poly, lattice.get(), *centers, from, to);
             this_->scene->count = to;
             this_->grown = true;
         });

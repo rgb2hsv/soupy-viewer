@@ -85,6 +85,7 @@ struct Renderer::Sort {
 struct Renderer::Uploaded {
     Kind kind;
     std::unique_ptr<Sort> sort;
+    uint32_t latticeAt = 0;           // how many quads a soup has room for, if after them come the sizes of their cells
     BufferPtr poly, sh, opacity;       // a soup's, or Gaussians' in poly and sh
     ImagePtr atlas, over;
     std::vector<ImagePtr> textures;    // a mesh's or model's, null for those that weren't found
@@ -192,6 +193,7 @@ Renderer::Staged Renderer::stage(const Scene &s) const
     if (s.kind == Kind::Soup || s.kind == Kind::Splats) out[s.centers.data()] = stageCenters(s, 0, s.count);
     if (s.kind == Kind::Soup) {
         out[s.poly.data()] = gpu.staged(s.poly.data(), VkDeviceSize(s.count) * 96);
+        if (!s.lattice.empty()) out[s.lattice.data()] = gpu.staged(s.lattice.data(), VkDeviceSize(s.count) * 32);
         add(s.sh, s.opacities, s.atlasHalf, s.over);
     } else if (s.kind == Kind::Splats) add(s.splat, s.shHalf);
     else if (s.kind == Kind::Points) add(s.centers, s.color, s.normal, s.radii);
@@ -261,8 +263,11 @@ void Renderer::upload(Scene *s, const Staged &given)
         if (s->count) gpu.copy(*staged.at(s->centers.data()), *next->sort->centers, 0, VkDeviceSize(s->count) * 16);
         next->sort->has = s->count;
         if (s->kind == Kind::Soup) {
-            next->poly = gpu.buffer(VkDeviceSize(s->capacity) * 96, InStorage);
+            // After all the quads, the sizes of their cells, if they have any.
+            next->latticeAt = s->lattice.empty() ? 0 : s->capacity;
+            next->poly = gpu.buffer(VkDeviceSize(s->capacity) * (next->latticeAt ? 128 : 96), InStorage);
             if (s->count) gpu.copy(*staged.at(s->poly.data()), *next->poly, 0, VkDeviceSize(s->count) * 96);
+            if (s->count && next->latticeAt) gpu.copy(*staged.at(s->lattice.data()), *next->poly, VkDeviceSize(s->capacity) * 96, VkDeviceSize(s->count) * 32);
             // What isn't in yet is 0: no harmonics, no colors, and quads that are solid.
             next->sh = gpu.buffer(VkDeviceSize(std::max(1u, s->withHarmonics)) * 240, InStorage);
             gpu.zero(*next->sh);
@@ -451,8 +456,9 @@ void Renderer::drawModel(const View &v)
     }
 }
 
-void Renderer::addQuads(const GpuBuffer &poly, const GpuBuffer &centers, uint32_t from, uint32_t to)
+void Renderer::addQuads(const GpuBuffer &poly, const GpuBuffer *lattice, const GpuBuffer &centers, uint32_t from, uint32_t to)
 {
+    if (lattice) gpu.copy(*lattice, *scene->poly, VkDeviceSize(scene->latticeAt) * 96 + VkDeviceSize(from) * 32, VkDeviceSize(to - from) * 32);
     gpu.copy(poly, *scene->poly, VkDeviceSize(from) * 96, VkDeviceSize(to - from) * 96);
     gpu.copy(centers, *scene->sort->centers, VkDeviceSize(from) * 16, VkDeviceSize(to - from) * 16);
     scene->sort->has = to;
@@ -539,7 +545,7 @@ void Renderer::draw(const View &v, std::function<void(double)> done)
         double(v.overflow), double(v.cells), double(v.outline), double(v.hasColors || v.partial), v.depthRange[0], v.depthRange[1], v.nearest, v.overStep});
     const uint32_t counts[4] = {sorts ? sorts->n : 0, sorts ? sorts->across : 0, v.shTexels, v.blend};
     std::memcpy(&f[44], counts, sizeof counts);
-    put(48, {v.lineWidth, v.pointRadius, double(v.pointShape), v.linePixels, v.meshletWidth, v.uvCells, double(v.opaque), scene && scene->model ? double(scene->model->environmentAt) : 0});
+    put(48, {v.lineWidth, v.pointRadius, double(v.pointShape), v.linePixels, v.meshletWidth, v.uvCells, double(v.opaque), scene && scene->model ? double(scene->model->environmentAt) : scene ? double(scene->latticeAt) : 0});
     put(56, {v.background[0], v.background[1], v.background[2], double(v.normalize), v.lineColor[0], v.lineColor[1], v.lineColor[2]});
     gpu.write(*viewBuffer, 0, f.data(), sizeof f);
     if (v.cut && scene && scene->version != v.cut->version) {

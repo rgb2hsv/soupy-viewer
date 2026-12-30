@@ -21,8 +21,8 @@ class Renderer
     // The scene to draw, in place of the one before it; null for none.
     void upload(Scene *s, const Staged &staged = {});
     // The rest of a soup that's still coming, into the room it has: quads and their centers, an atlas page, harmonics
-    // from a side's row on, its texels' opacities, and a page's colors past 0 to 1. All from Gpu::staged(), here and below.
-    void addQuads(const GpuBuffer &poly, const GpuBuffer &centers, uint32_t from, uint32_t to);
+    // from a side's row on, its texels' opacities, and a page's colors past 0 to 1. `lattice` is null if the scene has none. All from Gpu::staged(), here and below.
+    void addQuads(const GpuBuffer &poly, const GpuBuffer *lattice, const GpuBuffer &centers, uint32_t from, uint32_t to);
     void addPage(uint32_t layer, uint32_t width, uint32_t height, const GpuBuffer &pixels);
     void addHarmonics(uint32_t row, const GpuBuffer &data, size_t bytes);
     void addOpacities(const GpuBuffer &words, size_t bytes);

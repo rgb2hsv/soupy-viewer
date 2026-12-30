@@ -27,20 +27,26 @@ function loadSoupPly(buffer, header, t0) {
   // that stores nothing shows the other's cells, without harmonics (borrow[k] is the other's k, else -1).
   const allSides = polygons * sides, sideN = new Uint8Array(allSides), harmRow = new Int32Array(allSides).fill(-1);
   const borrow = new Int32Array(allSides).fill(-1);
+  // Version 15's cells keep a size of their own, so that a grid has rows (sideRows) and columns. lattice is as a .zsoup's (zsoup.js).
+  const sideRows = new Uint8Array(allSides), own = packed && t.has("texel_u_0"), lattice = own ? new Float32Array(polygons * 8) : null;
   let colorAt, restAt, storedCells = 0;
   if (packed) {
     const cellTable = tables.color_cell, harmTable = tables.harmonics;
     if (!cellTable) throw new Error(`${name} is packed but has no color_cell`);
     const cellStart = new Int32Array(allSides);
-    const stores = Array.from({ length: sides }, (_, s) => [col(`grid_side_${s}`), col(`rest_${s}`)]);
+    const stores = Array.from({ length: sides }, (_, s) => [col(`grid_side_${s}`), col(`rest_${s}`), own && col(`grid_rows_${s}`)]);
+    const sizes = own ? Array.from({ length: sides }, (_, s) => ["texel_u", "texel_v", "center_u", "center_v"].map(n => col(`${n}_${s}`))) : null;
     let cells = 0, rows = 0;
     for (let p = 0; p < polygons; p++) {
       for (let s = 0; s < sides; s++) {
         const k = p * sides + s, n = stores[s][0](p);
         if (!(n >= 0 && n <= grid)) throw new Error(`${name}'s polygon ${p} has a grid_side_${s} of ${n}`);
+        const down = own ? stores[s][2](p) : n;
+        if (!(down >= 0 && down <= grid) || (down > 0) !== (n > 0)) throw new Error(`${name}'s polygon ${p} has a grid_rows_${s} of ${down}`);
         sideN[k] = n;
+        sideRows[k] = down;
         cellStart[k] = cells;
-        cells += n * n;
+        cells += n * down;
         if (n > 0 && stores[s][1](p) && degree > 0) harmRow[k] = rows++;
       }
     }
@@ -52,7 +58,12 @@ function loadSoupPly(buffer, header, t0) {
       if (sideN[other] === 0) throw new Error(`${name}'s polygon ${Math.floor(k / sides)} stores no colors`);
       borrow[k] = other;
       sideN[k] = sideN[other];
+      sideRows[k] = sideRows[other];
       cellStart[k] = cellStart[other];
+    }
+    for (let p = 0; own && p < polygons; p++) for (let s = 0; s < 2; s++) {
+      const k = p * sides + Math.min(s, sides - 1), from = (borrow[k] >= 0 ? borrow[k] : k) % sides;
+      for (let a = 0; a < 4; a++) lattice[p * 8 + s * 4 + a] = sizes[from][a](p);
     }
     const decoder = (table, n) => {
       const c = table.col(n);
@@ -72,7 +83,7 @@ function loadSoupPly(buffer, header, t0) {
       const n = gridSide ? gridSide(p) : grid;
       if (!(n >= 1 && n <= grid)) throw new Error(`${name}'s polygon ${p} has a grid_side of ${n}`);
       for (let s = 0; s < sides; s++) {
-        sideN[p * sides + s] = n;
+        sideN[p * sides + s] = sideRows[p * sides + s] = n;
         if (degree > 0) harmRow[p * sides + s] = p * sides + s;
       }
       storedCells += n * n * sides;
@@ -105,7 +116,7 @@ function loadSoupPly(buffer, header, t0) {
     }
   }
 
-  // Every side's tile, (n + 2) texels square with a border, packed into rows of one size on layers of Page x Page. A side
+  // Every side's tile, of its cells with a border of one more, packed into rows of one height on layers of Page x Page. A side
   // that borrows the other's cells borrows its tile.
   const Page = 2048;
   let low = Infinity, high = -Infinity, sigmaSum = 0;
@@ -114,20 +125,20 @@ function loadSoupPly(buffer, header, t0) {
     const l = logSigma(p);
     low = Math.min(low, l); high = Math.max(high, l); sigmaSum += l;
   }
-  const order = Array.from(sideN.keys()).filter(k => borrow[k] < 0).sort((a, b) => sideN[a] - sideN[b] || a - b);
+  const order = Array.from(sideN.keys()).filter(k => borrow[k] < 0).sort((a, b) => sideRows[a] - sideRows[b] || a - b);
   const place = new Int32Array(allSides * 3);
   let x = 0, y = 0, layer = 0, rowN = 0, usedHeight = 0;
   for (const k of order) {
-    const size = sideN[k] + 2;
-    if (sideN[k] !== rowN || x + size > Page) {
+    const size = sideRows[k] + 2, across = sideN[k] + 2;
+    if (sideRows[k] !== rowN || x + across > Page) {
       if (rowN) y += rowN + 2;
       x = 0;
-      rowN = sideN[k];
+      rowN = sideRows[k];
     }
     if (y + size > Page) { layer++; y = 0; }
     place.set([layer, x, y], k * 3);
     usedHeight = layer ? Page : Math.max(usedHeight, y + size);
-    x += size;
+    x += across;
   }
   for (let k = 0; k < allSides; k++) if (borrow[k] >= 0) place.copyWithin(k * 3, borrow[k] * 3, borrow[k] * 3 + 3);
   const layers = layer + 1, atlasWidth = Page, atlasHeight = usedHeight;
@@ -156,13 +167,14 @@ function loadSoupPly(buffer, header, t0) {
     const v = logit(p);
     poly[o + 3] = v > 30 ? v : Math.log1p(Math.exp(v)); // the peak optical depth: -log(1 - sigmoid(v))
     for (let s = 0; s < 2; s++) {
-      const side = Math.min(s, sides - 1), k = p * sides + side, n = sideN[k], [l, tx, ty] = place.subarray(k * 3, k * 3 + 3);
+      const side = Math.min(s, sides - 1), k = p * sides + side, n = sideN[k], m = sideRows[k], [l, tx, ty] = place.subarray(k * 3, k * 3 + 3);
+      poly[o + 7 + s * 4] = m;
       poly.set([n, l, tx, ty], o + 12 + s * 4);
       poly[o + 20 + s] = harmRow[k];
       if (s !== side || borrow[k] >= 0) continue;
-      for (let ry = 0; ry < n + 2; ry++) {
+      for (let ry = 0; ry < m + 2; ry++) {
         for (let rx = 0; rx < n + 2; rx++) {
-          const cell = Math.min(Math.max(ry - 1, 0), n - 1) * n + Math.min(Math.max(rx - 1, 0), n - 1), inside = rx >= 1 && rx <= n && ry >= 1 && ry <= n;
+          const cell = Math.min(Math.max(ry - 1, 0), m - 1) * n + Math.min(Math.max(rx - 1, 0), n - 1), inside = rx >= 1 && rx <= n && ry >= 1 && ry <= m;
           const at = ((l * atlasHeight + ty + ry) * atlasWidth + tx + rx) * 4;
           let past = false;
           for (let ch = 0; ch < 3; ch++) {
@@ -185,11 +197,11 @@ function loadSoupPly(buffer, header, t0) {
   return {
     kind: "soup", name, bytes: buffer.byteLength, polygons, sides, withHarmonics, overflowCells, sigma, beyond: gridReach * sigma, blend: info.grid_blend === 1, pictureBlur: pictureBlurOf(info.picture_blur), exponent,
     j: fogMoments(exponent),
-    poly, polyRows, sh, shRows, dataWidth, centers, opacities, atlasHalf, atlasWidth, atlasHeight, over, overStep: 1 / OverSteps,
+    poly, lattice, polyRows, sh, shRows, dataWidth, centers, opacities, atlasHalf, atlasWidth, atlasHeight, over, overStep: 1 / OverSteps,
     layers: Array.from({ length: layers }, (_, page) => ({ cells: 0, page })),
     count: polygons, shDegree: degree, hasOpacities: opacitySides.some(n => n > 0), decodeMs: performance.now() - t0,
     rows: [["File", name], ["Size", mb(buffer.byteLength)], ["Format", packed ? "soup PLY, packed (not compressed)" : "soup PLY (not compressed)"], ["Quads", polygons.toLocaleString()],
-      ["Cells", `${storedCells.toLocaleString()}, up to ${grid} × ${grid} a side`],
+      ["Cells", `${storedCells.toLocaleString()}, up to ${grid} × ${grid} a side${own ? ", of a constant size" : ""}`],
       ["Harmonics", degree > 0 ? `degree ${degree}` : "none"], ["Colors past 0–1", `${overflowCells.toLocaleString()} cells`], ...(opacities ? [opacityRow(opacitySides)] : []),
       ["Sigma", sigma.toPrecision(3) + (high - low > 1e-4 ? " (mean: they differ)" : "")], ["Falloff", exponent === 0 ? "smoothstep" : `exponent ${exponent}`],
       ...pictureBlurRow(pictureBlurOf(info.picture_blur)), ["Units", fileUnits], ["Training step", (info.step | 0).toLocaleString()],

@@ -2,7 +2,7 @@
 "use strict";
 Shaders["gpu-soup"] = `
 @group(0) @binding(0) var<uniform> V: View;
-@group(0) @binding(1) var<storage, read> poly: array<vec4f>;  // 6 a springl, as in WebGL2's texture
+@group(0) @binding(1) var<storage, read> poly: array<vec4f>;  // 6 a springl, then 2 each if cells have sizes of their own, as in WebGL2's texture
 @group(0) @binding(2) var<storage, read> sh: array<vec4f>;    // 15 a side with harmonics
 @group(0) @binding(3) var<storage, read> order: array<u32>;   // far to near
 @group(0) @binding(4) var atlas: texture_2d_array<f32>;
@@ -23,8 +23,9 @@ struct Out {
   @location(9) @interpolate(flat) e1: vec3f,
   @location(10) @interpolate(flat) normal: vec3f,
   @location(11) @interpolate(flat) normalCamera: vec3f,
-  @location(12) @interpolate(flat) opacities: vec2u, // the cells along the grid of opacities, 0 for none, and its first word
+  @location(12) @interpolate(flat) opacities: vec3u, // the cells along the grid of opacities, 0 for none, and its first word; and the rows of cells of colors
   @location(13) @interpolate(flat) stores: vec3f, // whether each side has its own colors, whether the seen one's have harmonics, and the area's logarithm
+  @location(14) @interpolate(flat) grid: vec4f, // (u, v) across the widened rectangle, times xy, plus zw, is a place among the cells
 }
 
 @vertex
@@ -51,7 +52,18 @@ fn vertexMain(@builtin(vertex_index) vertex: u32, @builtin(instance_index) insta
   o.tile = select(poly[base + 3u], poly[base + 4u], back);
   let rows = poly[base + 5u];
   let row = select(rows.x, rows.y, back);
-  o.opacities = vec2u(rows.zw);
+  let down = select(poly[base + 1u].w, poly[base + 2u].w, back);
+  o.opacities = vec3u(vec2u(rows.zw), u32(down));
+  // Cells that divide the widened rectangle evenly, or have a size of their own, with the quad's center at a place among them.
+  o.grid = vec4f(max(o.tile.x, 1.0), max(down, 1.0), 0.0, 0.0);
+  let lattice = u32(V.meshlet.w);
+  if (lattice > 0u) {
+    let own = poly[lattice * 6u + order[instance] * 2u + select(0u, 1u, back)];
+    if (own.x > 0.0) {
+      let cells = (vec2f(length(w[1] - w[0]), length(w[3] - w[0])) + 2.0 * V.shape.z) / own.xy;
+      o.grid = vec4f(cells, own.zw - 0.5 * cells);
+    }
+  }
   o.stores = vec3f(select(0.0, 1.0, any(poly[base + 3u] != poly[base + 4u])), select(0.0, 1.0, row >= 0.0), log(max(2.0 * length(cross(o0, o1)), 1e-30)));
   let bases = u32(V.shape.w);
   o.harmonic = vec3f(0.0);
@@ -148,12 +160,12 @@ fn gridUV(i: Out, hit: vec3f, beyond: f32) -> vec2f {
 }
 
 // A cell's color, at least 0, as the trainer has it before it blends them. Past the grid it's the outer cell's.
-fn cellColor(tile: vec4f, harmonic: vec3f, cell: vec2i) -> vec3f {
-  let texel = vec2i(tile.zw) + 1 + clamp(cell, vec2i(0), vec2i(i32(tile.x) - 1));
-  let layer = i32(tile.y);
+fn cellColor(i: Out, n: vec2i, cell: vec2i) -> vec3f {
+  let texel = vec2i(i.tile.zw) + 1 + clamp(cell, vec2i(0), n - 1);
+  let layer = i32(i.tile.y);
   var color = textureLoad(atlas, texel, layer, 0).rgb;
   if (V.flags.x > 0.0) { color += vec3f(textureLoad(over, texel, layer, 0).rgb) * V.depth.w; }
-  return max(color + harmonic, vec3f(0.0));
+  return max(color + i.harmonic, vec3f(0.0));
 }
 
 // How much of the quad's opacity there is at (u, v) of its grid, blended between the centers of its cells.
@@ -177,7 +189,7 @@ fn scaleColor(x: f32) -> vec3f { return turbo((1.0 + 8.0 * clamp(x, 0.0, 1.0)) /
 fn quadView(i: Out, mode: u32, share: f32) -> vec3f {
   if (mode == 5u) { return select(vec3f(0.25, 0.45, 0.70), vec3f(0.95, 0.55, 0.15), i.stores.x > 0.0); }
   if (mode == 6u) { return select(vec3f(0.30, 0.35, 0.40), vec3f(0.95, 0.35, 0.55), i.stores.y > 0.0); }
-  if (mode == 7u) { return scaleColor(log2(max(i.tile.x, 1.0)) / 5.0); }
+  if (mode == 7u) { return scaleColor(log2(max(max(i.tile.x, f32(i.opacities.z)), 1.0)) / 5.0); }
   if (mode == 8u) {
     if (i.opacities.x == 0u) { return vec3f(0.20, 0.35, 0.50); }
     if (share < 0.5) { return mix(vec3f(0.85, 0.10, 0.10), vec3f(1.0, 0.85, 0.30), share * 2.0); }
@@ -189,10 +201,10 @@ fn quadView(i: Out, mode: u32, share: f32) -> vec3f {
 @fragment
 fn fragmentMain(i: Out) -> @location(0) vec4f {
   let p = i.position.xy - 0.5; // from the top left, whole numbers at pixel centers, as the trainer numbers them
-  let n = max(i32(i.tile.x), 1);
+  let n = max(vec2i(i32(i.tile.x), i32(i.opacities.z)), vec2i(1)); // columns and rows
   let hit = planeHit(i, vec3f((p.x - (V.lens.z - 0.5)) / V.lens.x, (p.y - (V.lens.w - 0.5)) / V.lens.y, 1.0));
   let across = gridUV(i, hit, V.shape.z);
-  let uv = across * f32(n);
+  let uv = across * i.grid.xy + i.grid.zw;
   let uvWidth = fwidth(uv);
   // The hit's world distance to the rectangle's edges, in its plane (before any discard, for the derivative).
   let o = hit - i.p0;
@@ -238,7 +250,7 @@ fn fragmentMain(i: Out) -> @location(0) vec4f {
     }
   }
   let mode = u32(V.j.w);
-  let share = texelOpacity(i.opacities, across);
+  let share = texelOpacity(i.opacities.xy, across);
   var alpha = -expm1(-tau) * select(share, 1.0, mode == 8u); // its view shows the texels that are clear too
 
   var color: vec3f;
@@ -251,21 +263,28 @@ fn fragmentMain(i: Out) -> @location(0) vec4f {
     // A page that isn't in yet is empty.
     else if (V.flags.w > 0.0 && textureLoad(atlas, vec2i(i.tile.zw) + 1, i32(i.tile.y), 0).a == 0.0) { color = matcap(normalize(i.normalCamera)); }
     else if (V.counts.w > 0u) {
-      let at = clamp(uv - 0.5, vec2f(0.0), vec2f(f32(n - 1)));
+      let at = clamp(uv - 0.5, vec2f(0.0), vec2f(n - 1));
       let low = floor(at);
       let cell = vec2i(low);
       let part = at - low;
-      color = mix(mix(cellColor(i.tile, i.harmonic, cell), cellColor(i.tile, i.harmonic, cell + vec2i(1, 0)), part.x),
-        mix(cellColor(i.tile, i.harmonic, cell + vec2i(0, 1)), cellColor(i.tile, i.harmonic, cell + vec2i(1, 1)), part.x), part.y);
-    } else { color = cellColor(i.tile, i.harmonic, vec2i(floor(uv))); }
+      color = mix(mix(cellColor(i, n, cell), cellColor(i, n, cell + vec2i(1, 0)), part.x),
+        mix(cellColor(i, n, cell + vec2i(0, 1)), cellColor(i, n, cell + vec2i(1, 1)), part.x), part.y);
+    } else { color = cellColor(i, n, vec2i(floor(uv))); }
   }
 #ifdef LAYER
   color = ShadeColor;
 #endif
   if (V.flags.y > 0.0 && i.tile.x > 0.0) {
     let f = fract(uv);
-    let toEdge = min(f, 1.0 - f) / max(uvWidth, vec2f(1e-6));
-    if (min(toEdge.x, toEdge.y) < 0.75 && all(uv > vec2f(0.0)) && all(uv < vec2f(f32(n)))) { color *= 0.35; }
+    var toEdge = min(f, 1.0 - f) / max(uvWidth, vec2f(1e-6));
+    var within = all(uv > vec2f(0.0)) && all(uv < vec2f(n));
+    // The outer ones of those with a size of their own go on to the quad's edges, so only the lines between cells are theirs.
+    if (any(i.grid.zw != vec2f(0.0))) {
+      let line = floor(uv + 0.5);
+      toEdge = select(vec2f(1e6), toEdge, (line > vec2f(0.0)) & (line < vec2f(n)));
+      within = true;
+    }
+    if (within && min(toEdge.x, toEdge.y) < 0.75) { color *= 0.35; }
   }
   if (V.flags.z > 0.0) {
     // A band the wireframe's width inside the rectangle's edges.

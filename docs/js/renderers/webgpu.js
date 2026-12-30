@@ -384,7 +384,10 @@ async function createGpuRenderer(software) {
             if (data) device.queue.writeBuffer(b, 0, data);
             return b;
           };
-          const poly = room((s.capacity || s.count) * 96, s.poly.subarray(0, s.count * 24)), sh = room(Math.max(1, s.withHarmonics) * 240, s.sh && s.sh.subarray(0, s.withHarmonics * 60));
+          const quads = s.capacity || s.count, poly = room(quads * (s.lattice ? 128 : 96), s.poly.subarray(0, s.count * 24)), sh = room(Math.max(1, s.withHarmonics) * 240, s.sh && s.sh.subarray(0, s.withHarmonics * 60));
+          // The cells' own sizes come after all of the springls.
+          next.lattice = s.lattice ? quads : 0;
+          if (s.lattice) device.queue.writeBuffer(poly, quads * 96, s.lattice.subarray(0, s.count * 8));
           // A .zsoup's pages, which come one by one, or a soup PLY's colors in half floats.
           const size = [s.atlasWidth, s.atlasHeight, s.layers.length], layout = { bytesPerRow: s.atlasWidth * 8, rowsPerImage: s.atlasHeight };
           const atlas = device.createTexture({ size, format: s.atlasHalf ? "rgba16float" : "rgba8unorm", usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST | GPUTextureUsage.RENDER_ATTACHMENT });
@@ -415,6 +418,7 @@ async function createGpuRenderer(software) {
     // from a side's row on, and a page's colors past 0 to 1.
     addSpringls(s, from, to) {
       device.queue.writeBuffer(scene.poly, from * 96, s.poly, from * 24, (to - from) * 24);
+      if (s.lattice) device.queue.writeBuffer(scene.poly, scene.lattice * 96 + from * 32, s.lattice, from * 8, (to - from) * 8);
       scene.sort.add(s.centers, from, to);
     },
     // All of the springls or Gaussians, by the leaves of the tree that `visible` in what's drawn is about.
@@ -471,6 +475,7 @@ async function createGpuRenderer(software) {
       f[52] = v.meshletWidth;
       f[53] = v.uvCells;
       f[54] = v.opaque ? 1 : 0;
+      f[55] = scene && scene.lattice || 0;
       f.set([...v.background, v.normalize ? 1 : 0, ...v.lineColor], 56);
       device.queue.writeBuffer(viewBuffer, 0, f);
       if (v.cut && scene.version !== v.cut.version) {

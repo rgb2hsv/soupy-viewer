@@ -1,7 +1,8 @@
 // Springls.
 "use strict";
 Shaders["gl-soup-vertex"] = `
-uniform sampler2D uPoly;   // 6 texels a springl: center and tau0; offsets 0 and 1; front and back tiles; harmonic rows, and the grid of opacities' side and first word
+uniform sampler2D uPoly;   // 6 texels a springl: center and tau0; offsets 0 and 1, and the rows of the front's and back's cells; front and back tiles; harmonic rows, and the grid of opacities' side and first word
+uniform int uLattice;      // over 0 if cells have sizes of their own: after so many springls, 2 texels each: the front's and back's cells' width and height (0: they divide the springl evenly), and where its center is among them
 uniform sampler2D uSh;     // 15 texels a side with harmonics: the rest of each basis (RGB)
 uniform int uDataWidth;
 uniform mat3 uR;           // world to camera (x right, y down, z forward)
@@ -10,7 +11,7 @@ uniform vec3 uEye;
 uniform vec4 uLens;        // fx, fy, cx, cy in pixels (pixel centers at +0.5)
 uniform float uNear;       // the overlay's near plane
 uniform vec2 uSize;
-uniform float uSigma, uExponent, uBlur, uOpacity;
+uniform float uSigma, uExponent, uBlur, uOpacity, uBeyond;
 uniform vec3 uJ;           // makeFogConst's j[0..2]
 uniform int uBases;        // 1 for none, 4, 9 or 16
 
@@ -18,9 +19,10 @@ in uint aId;
 
 flat out vec3 vCorner[4];  // pixel x, y and 1 / depth, turning with a positive area
 flat out vec2 vShape;      // peak, width (the falloff's width in pixels, times the depth)
-flat out vec4 vTile;       // cells along a side, layer, texel x and y of the tile's corner
+flat out vec4 vTile;       // columns of cells, layer, texel x and y of the tile's corner
 flat out vec3 vSh;         // the harmonics' part of the color
-flat out ivec2 vOpacity;   // the cells along the grid of opacities, 0 for none, and its first word
+flat out ivec3 vOpacity;   // the cells along the grid of opacities, 0 for none, and its first word; and the rows of cells of colors
+flat out vec4 vGrid;       // (u, v) across the widened rectangle, times xy, plus zw, is a place among the cells
 flat out vec3 vStores;     // whether each side has its own colors, whether the seen one's have harmonics, and the area's logarithm
 flat out vec3 vP0, vE0, vE1; // corner 0 and the edges to corners 1 and 3, in camera space
 flat out vec3 vNormal, vNormalCamera; // the seen side's normal, toward the eye: in the world and the camera's axes
@@ -51,7 +53,16 @@ void main() {
   vec4 rows = fetch(base + 5);
   float row = back ? rows.y : rows.x;
   vTile = tile;
-  vOpacity = ivec2(rows.zw);
+  vOpacity = ivec3(rows.zw, fetch(base + (back ? 2 : 1)).w);
+  // Cells that divide the widened rectangle evenly, or have a size of their own, with the quad's center at a place among them.
+  vGrid = vec4(max(tile.x, 1.0), max(fetch(base + (back ? 2 : 1)).w, 1.0), 0.0, 0.0);
+  if (uLattice > 0) {
+    vec4 own = fetch(uLattice * 6 + int(aId) * 2 + (back ? 1 : 0));
+    if (own.x > 0.0) {
+      vec2 cells = (vec2(length(w[1] - w[0]), length(w[3] - w[0])) + 2.0 * uBeyond) / own.xy;
+      vGrid = vec4(cells, own.zw - 0.5 * cells);
+    }
+  }
   vStores = vec3(fetch(base + 3) != fetch(base + 4), row >= 0.0, log(max(2.0 * length(cross(o0, o1)), 1e-30)));
   vSh = vec3(0.0);
   if (row >= 0.0 && uBases > 1) {
@@ -144,7 +155,8 @@ flat in vec3 vCorner[4];
 flat in vec2 vShape;
 flat in vec4 vTile;
 flat in vec3 vSh;
-flat in ivec2 vOpacity;
+flat in ivec3 vOpacity;
+flat in vec4 vGrid;
 flat in vec3 vStores;
 flat in vec3 vP0, vE0, vE1;
 flat in vec3 vNormal, vNormalCamera;
@@ -166,8 +178,8 @@ vec2 gridUV(vec3 hit, float beyond) {
 }
 
 // A cell's color, at least 0, as the trainer has it before it blends them. Past the grid it's the outer cell's.
-vec3 cellColor(ivec2 cell, int n) {
-  ivec3 texel = ivec3(ivec2(vTile.zw) + 1 + clamp(cell, ivec2(0), ivec2(n - 1)), int(vTile.y));
+vec3 cellColor(ivec2 cell, ivec2 n) {
+  ivec3 texel = ivec3(ivec2(vTile.zw) + 1 + clamp(cell, ivec2(0), n - 1), int(vTile.y));
   vec3 color = texelFetch(uAtlas, texel, 0).rgb;
   if (uOverflow) color += vec3(texelFetch(uOver, texel, 0).rgb) * uOverStep;
   return max(color + vSh, 0.0);
@@ -192,7 +204,7 @@ vec3 scaleColor(float x) { return turbo((1.0 + 8.0 * clamp(x, 0.0, 1.0)) / 9.0);
 vec3 quadView(float share) {
   if (uMode == 5) return vStores.x > 0.0 ? vec3(0.95, 0.55, 0.15) : vec3(0.25, 0.45, 0.70);
   if (uMode == 6) return vStores.y > 0.0 ? vec3(0.95, 0.35, 0.55) : vec3(0.30, 0.35, 0.40);
-  if (uMode == 7) return scaleColor(log2(max(vTile.x, 1.0)) / 5.0);
+  if (uMode == 7) return scaleColor(log2(max(max(vTile.x, float(vOpacity.z)), 1.0)) / 5.0);
   if (uMode == 8) {
     if (vOpacity.x == 0) return vec3(0.20, 0.35, 0.50);
     return share < 0.5 ? mix(vec3(0.85, 0.10, 0.10), vec3(1.0, 0.85, 0.30), share * 2.0) : mix(vec3(1.0, 0.85, 0.30), vec3(1.0), share * 2.0 - 1.0);
@@ -203,9 +215,9 @@ vec3 quadView(float share) {
 void main() {
   // Pixels as the trainer numbers them: from the top left, whole numbers at their centers.
   vec2 p = vec2(gl_FragCoord.x - 0.5, uSize.y - gl_FragCoord.y - 0.5);
-  int n = max(int(vTile.x), 1);
+  ivec2 n = max(ivec2(int(vTile.x), vOpacity.z), 1); // columns and rows
   vec3 hit = planeHit(vec3((p.x - (uLens.z - 0.5)) / uLens.x, (p.y - (uLens.w - 0.5)) / uLens.y, 1.0));
-  vec2 across = gridUV(hit, uBeyond), uv = across * float(n), uvWidth = fwidth(uv);
+  vec2 across = gridUV(hit, uBeyond), uv = across * vGrid.xy + vGrid.zw, uvWidth = fwidth(uv);
   // The hit's world distance to the rectangle's edges, in its plane (before any discard, for the derivative).
   vec3 o = hit - vP0;
   float l0 = length(vE0), l1 = length(vE1), s0 = dot(o, vE0) / l0, s1 = dot(o, vE1) / l1;
@@ -262,7 +274,14 @@ void main() {
 #endif
   if (uCells && vTile.x > 0.0) {
     vec2 f = fract(uv), toEdge = min(f, 1.0 - f) / max(uvWidth, vec2(1e-6));
-    if (min(toEdge.x, toEdge.y) < 0.75 && all(greaterThan(uv, vec2(0.0))) && all(lessThan(uv, vec2(n)))) color *= 0.35;
+    bool within = all(greaterThan(uv, vec2(0.0))) && all(lessThan(uv, vec2(n)));
+    // The outer ones of those with a size of their own go on to the quad's edges, so only the lines between cells are theirs.
+    if (vGrid.zw != vec2(0.0)) {
+      vec2 line = floor(uv + 0.5);
+      toEdge = mix(vec2(1e6), toEdge, vec2(greaterThan(line, vec2(0.0))) * vec2(lessThan(line, vec2(n))));
+      within = true;
+    }
+    if (within && min(toEdge.x, toEdge.y) < 0.75) color *= 0.35;
   }
   if (uOutline) {
     // A band uLineWidth wide inside the rectangle's edges.

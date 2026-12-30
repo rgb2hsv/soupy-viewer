@@ -62,9 +62,10 @@ struct Scene {
     std::optional<Bounds> bounds;
     double feature = 1e-3; // a typical quad's side, Gaussian's size, edge or spacing
 
-    // A soup's. poly is 6 texels of 4 floats a quad: center and optical depth, corners 0 and 1 from it, each side's cells, layer and texel, and each side's
-    // row of harmonics, then its grid of opacities: the cells along it, 0 for none, and its first word.
+    // A soup's. poly is 6 texels of 4 floats a quad: center and optical depth, corners 0 and 1 from it and the rows of each side's cells, each side's
+    // columns, layer and texel, and each side's row of harmonics, then its grid of opacities: the cells along it, 0 for none, and its first word.
     std::vector<float> poly, sh;
+    std::vector<float> lattice; // if cells keep a size of their own, 4 a side: their width and height, or 0 if they divide it evenly, and where its center is among them
     int sides = 1;
     uint32_t withHarmonics = 0;
     bool partial = false, blend = false, hasOpacities = false;

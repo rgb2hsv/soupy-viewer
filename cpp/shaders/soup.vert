@@ -3,21 +3,23 @@
 #extension GL_EXT_samplerless_texture_functions : require
 #include "common.glsl"
 // Quads.
-layout(std430, set = 0, binding = 1) readonly buffer Poly { vec4 poly[]; };   // 6 a quad: center and tau0; offsets 0 and 1; front and back tiles; harmonic rows, and the grid of opacities' side and first word
+layout(std430, set = 0, binding = 1) readonly buffer Poly { vec4 poly[]; };   // 6 a quad: center and tau0; offsets 0 and 1, and the rows of the front's and back's cells; front and back tiles; harmonic rows, and the grid of opacities' side and first word.
+// Then, after uLattice quads, 2 each if cells have sizes of their own: the front's and back's cells' width and height (0: they divide the quad evenly), and where its center is among them
 layout(std430, set = 0, binding = 2) readonly buffer Harmonics { vec4 sh[]; }; // 15 a side with harmonics: the rest of each basis (RGB)
 layout(std430, set = 0, binding = 3) readonly buffer Order { uint order[]; };
 
 layout(location = 0) flat out vec3 vCorner[4];  // pixel x, y and 1 / depth, turning with a positive area
 layout(location = 4) flat out vec2 vShape;      // peak, width (the falloff's width in pixels, times the depth)
-layout(location = 5) flat out vec4 vTile;       // cells along a side, layer, texel x and y of the tile's corner
+layout(location = 5) flat out vec4 vTile;       // columns of cells, layer, texel x and y of the tile's corner
 layout(location = 6) flat out vec3 vSh;         // the harmonics' part of the color
-layout(location = 7) flat out ivec2 vOpacity;   // the cells along the grid of opacities, 0 for none, and its first word
+layout(location = 7) flat out ivec3 vOpacity;   // the cells along the grid of opacities, 0 for none, and its first word; and the rows of cells of colors
 layout(location = 8) flat out vec3 vStores;     // whether each side has its own colors, whether the seen one's have harmonics, and the area's logarithm
 layout(location = 9) flat out vec3 vP0;
 layout(location = 10) flat out vec3 vE0;
 layout(location = 11) flat out vec3 vE1; // corner 0 and the edges to corners 1 and 3, in camera space
 layout(location = 12) flat out vec3 vNormal;
 layout(location = 13) flat out vec3 vNormalCamera; // the seen side's normal, toward the eye: in the world and the camera's axes
+layout(location = 14) flat out vec4 vGrid;      // (u, v) across the widened rectangle, times xy, plus zw, is a place among the cells
 
 vec4 fetch(int i) { return poly[i]; }
 vec3 rest(int row, int b) { return sh[row * 15 + b - 1].rgb; }
@@ -45,7 +47,16 @@ void main() {
   vec4 rows = fetch(base + 5);
   float row = back ? rows.y : rows.x;
   vTile = tile;
-  vOpacity = ivec2(rows.zw);
+  vOpacity = ivec3(rows.zw, fetch(base + (back ? 2 : 1)).w);
+  // Cells that divide the widened rectangle evenly, or have a size of their own, with the quad's center at a place among them.
+  vGrid = vec4(max(tile.x, 1.0), max(fetch(base + (back ? 2 : 1)).w, 1.0), 0.0, 0.0);
+  if (uLattice > 0) {
+    vec4 own = fetch(uLattice * 6 + int(order[gl_InstanceIndex]) * 2 + (back ? 1 : 0));
+    if (own.x > 0.0) {
+      vec2 cells = (vec2(length(w[1] - w[0]), length(w[3] - w[0])) + 2.0 * uBeyond) / own.xy;
+      vGrid = vec4(cells, own.zw - 0.5 * cells);
+    }
+  }
   vStores = vec3(fetch(base + 3) != fetch(base + 4), row >= 0.0, log(max(2.0 * length(cross(o0, o1)), 1e-30)));
   vSh = vec3(0.0);
   if (row >= 0.0 && uBases > 1) {

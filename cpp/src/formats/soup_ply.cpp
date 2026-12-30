@@ -55,6 +55,10 @@ std::shared_ptr<Scene> loadSoupPly(ByteSpan bytes, const PlyHeader &header, doub
     // that stores nothing shows the other's cells, without harmonics (borrow[k] is the other's k, else -1).
     const size_t allSides = polygons * sides;
     std::vector<uint8_t> sideN(allSides);
+    // Version 15's cells keep a size of their own, so that a grid has rows (sideRows) and columns.
+    std::vector<uint8_t> sideRows(allSides);
+    const bool own = packed && t.has("texel_u_0");
+    std::vector<float> lattice(own ? polygons * 8 : 0);
     std::vector<int64_t> harmRow(allSides, -1), borrow(allSides, -1);
     std::vector<uint64_t> cellStart(packed ? allSides : 0);
     std::vector<PlyColumn> dc, fr;
@@ -63,17 +67,26 @@ std::shared_ptr<Scene> loadSoupPly(ByteSpan bytes, const PlyHeader &header, doub
     if (packed) {
         const PlyTable *cellTable = tableOf("color_cell"), *harmTable = tableOf("harmonics");
         if (!cellTable) throw error(" is packed but has no color_cell");
-        PlyColumn size[2], has[2];
-        for (size_t s = 0; s < sides; s++) size[s] = col(format("grid_side_%d", int(s))), has[s] = col(format("rest_%d", int(s)));
+        PlyColumn size[2], has[2], tall[2], sizes[2][4];
+        for (size_t s = 0; s < sides; s++) {
+            size[s] = col(format("grid_side_%d", int(s))), has[s] = col(format("rest_%d", int(s)));
+            if (!own) continue;
+            tall[s] = col(format("grid_rows_%d", int(s)));
+            const char *names[4] = {"texel_u", "texel_v", "center_u", "center_v"};
+            for (size_t a = 0; a < 4; a++) sizes[s][a] = col(format("%s_%d", names[a], int(s)));
+        }
         uint64_t cells = 0;
         int64_t rows = 0;
         for (size_t p = 0; p < polygons; p++) for (size_t s = 0; s < sides; s++) {
             const size_t k = p * sides + s;
             const double n = size[s](p);
             if (!(n >= 0 && n <= double(grid))) throw error(format("'s polygon %zu has a grid_side_%d of ", p, int(s)) + shortest(n));
+            const double down = own ? tall[s](p) : n;
+            if (!(down >= 0 && down <= double(grid)) || (down > 0) != (n > 0)) throw error(format("'s polygon %zu has a grid_rows_%d of ", p, int(s)) + shortest(down));
             sideN[k] = uint8_t(n);
+            sideRows[k] = uint8_t(down);
             cellStart[k] = cells;
-            cells += uint64_t(sideN[k]) * sideN[k];
+            cells += uint64_t(sideN[k]) * sideRows[k];
             if (n > 0 && has[s](p) && degree > 0) harmRow[k] = rows++;
         }
         if (cells != cellTable->count) throw error("'s polygons store " + std::to_string(cells) + " cells, but its color_cell has " + std::to_string(cellTable->count));
@@ -85,7 +98,12 @@ std::shared_ptr<Scene> loadSoupPly(ByteSpan bytes, const PlyHeader &header, doub
             if (sideN[other] == 0) throw error(format("'s polygon %zu stores no colors", k / sides));
             borrow[k] = int64_t(other);
             sideN[k] = sideN[other];
+            sideRows[k] = sideRows[other];
             cellStart[k] = cellStart[other];
+        }
+        for (size_t p = 0; own && p < polygons; p++) for (size_t shown = 0; shown < 2; shown++) {
+            const size_t k = p * sides + std::min(shown, sides - 1), from = (borrow[k] >= 0 ? size_t(borrow[k]) : k) % sides;
+            for (size_t a = 0; a < 4; a++) lattice[p * 8 + shown * 4 + a] = float(sizes[from][a](p));
         }
         const auto columns = [&](const PlyTable &table, const char *of, const char *names, size_t n, std::vector<PlyColumn> &out) {
             for (size_t i = 0; i < n; i++) {
@@ -107,7 +125,7 @@ std::shared_ptr<Scene> loadSoupPly(ByteSpan bytes, const PlyHeader &header, doub
             const double n = gridSide ? gridSide(p) : double(grid);
             if (!(n >= 1 && n <= double(grid))) throw error(format("'s polygon %zu has a grid_side of ", p) + shortest(n));
             for (size_t s = 0; s < sides; s++) {
-                sideN[p * sides + s] = uint8_t(n);
+                sideN[p * sides + s] = sideRows[p * sides + s] = uint8_t(n);
                 if (degree > 0) harmRow[p * sides + s] = int64_t(p * sides + s);
             }
             storedCells += uint64_t(sideN[p * sides]) * sideN[p * sides] * sides;
@@ -155,7 +173,7 @@ std::shared_ptr<Scene> loadSoupPly(ByteSpan bytes, const PlyHeader &header, doub
         s.opacityRoom = words;
     }
 
-    // Every side's tile, (n + 2) texels square with a border, packed into rows of one size on layers of Page x Page. A side
+    // Every side's tile, of its cells with a border of one more, packed into rows of one height on layers of Page x Page. A side
     // that borrows the other's cells borrows its tile.
     constexpr uint32_t Page = 2048;
     double low = std::numeric_limits<double>::infinity(), high = -low, sigmaSum = 0;
@@ -168,20 +186,20 @@ std::shared_ptr<Scene> loadSoupPly(ByteSpan bytes, const PlyHeader &header, doub
     }
     std::vector<uint32_t> order;
     for (size_t k = 0; k < allSides; k++) if (borrow[k] < 0) order.push_back(uint32_t(k));
-    std::stable_sort(order.begin(), order.end(), [&](uint32_t a, uint32_t b) { return sideN[a] < sideN[b]; });
+    std::stable_sort(order.begin(), order.end(), [&](uint32_t a, uint32_t b) { return sideRows[a] < sideRows[b]; });
     std::vector<std::array<uint32_t, 3>> place(allSides);
     uint32_t x = 0, y = 0, layer = 0, rowN = 0, usedHeight = 0;
     for (const uint32_t k : order) {
-        const uint32_t size = sideN[k] + 2u;
-        if (sideN[k] != rowN || x + size > Page) {
+        const uint32_t size = sideRows[k] + 2u, across = sideN[k] + 2u;
+        if (sideRows[k] != rowN || x + across > Page) {
             if (rowN) y += rowN + 2;
             x = 0;
-            rowN = sideN[k];
+            rowN = sideRows[k];
         }
         if (y + size > Page) layer++, y = 0;
         place[k] = {layer, x, y};
         usedHeight = layer ? Page : std::max(usedHeight, y + size);
-        x += size;
+        x += across;
     }
     for (size_t k = 0; k < allSides; k++) if (borrow[k] >= 0) place[k] = place[size_t(borrow[k])];
     const uint32_t layers = layer + 1;
@@ -213,16 +231,17 @@ std::shared_ptr<Scene> loadSoupPly(ByteSpan bytes, const PlyHeader &header, doub
             const double v = logit(p);
             out[3] = float(v > 30 ? v : std::log1p(std::exp(v))); // the peak optical depth: -log(1 - sigmoid(v))
             for (size_t shown = 0; shown < 2; shown++) {
-                const size_t side = std::min(shown, sides - 1), k = p * sides + side, n = sideN[k];
+                const size_t side = std::min(shown, sides - 1), k = p * sides + side, n = sideN[k], m = sideRows[k];
                 const auto [l, tx, ty] = place[k];
                 const double tile[4] = {double(n), double(l), double(tx), double(ty)};
                 for (size_t i = 0; i < 4; i++) out[12 + shown * 4 + i] = float(tile[i]);
+                out[7 + shown * 4] = float(m);
                 out[20 + shown] = float(harmRow[k]);
                 if (shown != side || borrow[k] >= 0) continue;
-                for (size_t ry = 0; ry < n + 2; ry++) for (size_t rx = 0; rx < n + 2; rx++) {
-                    const auto within = [&](size_t r) { return std::clamp<size_t>(r, 1, n) - 1; };
-                    const size_t cell = within(ry) * n + within(rx), at = ((l * size_t(usedHeight) + ty + ry) * Page + tx + rx) * 4;
-                    const bool inside = rx >= 1 && rx <= n && ry >= 1 && ry <= n;
+                for (size_t ry = 0; ry < m + 2; ry++) for (size_t rx = 0; rx < n + 2; rx++) {
+                    const auto within = [](size_t r, size_t last) { return std::clamp<size_t>(r, 1, last) - 1; };
+                    const size_t cell = within(ry, m) * n + within(rx, n), at = ((l * size_t(usedHeight) + ty + ry) * Page + tx + rx) * 4;
+                    const bool inside = rx >= 1 && rx <= n && ry >= 1 && ry <= m;
                     bool past = false;
                     for (size_t ch = 0; ch < 3; ch++) {
                         const double value = 0.5 + C0 * colorAt(k, cell, ch), clamped = std::clamp(value, 0.0, 1.0);
@@ -242,6 +261,7 @@ std::shared_ptr<Scene> loadSoupPly(ByteSpan bytes, const PlyHeader &header, doub
     });
     const double sigma = std::exp(sigmaSum / double(polygons)), step = info("step", 0);
     s.name = name;
+    s.lattice = std::move(lattice);
     s.count = s.capacity = uint32_t(polygons);
     s.sides = int(sides);
     s.withHarmonics = uint32_t(withHarmonics);
@@ -254,7 +274,7 @@ std::shared_ptr<Scene> loadSoupPly(ByteSpan bytes, const PlyHeader &header, doub
     s.overStep = 1 / OverSteps;
     s.shDegree = degree;
     s.rows = {{"File", name}, {"Size", megabytes(double(bytes.size()))}, {"Format", packed ? "soup PLY, packed (not compressed)" : "soup PLY (not compressed)"}, {"Quads", grouped(polygons)},
-        {"Cells", grouped(storedCells) + format(", up to %zu × %zu a side", grid, grid)}, {"Harmonics", degree > 0 ? format("degree %d", degree) : "none"},
+        {"Cells", grouped(storedCells) + format(", up to %zu × %zu a side", grid, grid) + (own ? ", of a constant size" : "")}, {"Harmonics", degree > 0 ? format("degree %d", degree) : "none"},
         {"Colors past 0–1", grouped(overflowCells) + " cells"}};
     if (!opacitySides.empty()) s.rows.push_back(opacityRow(opacitySides));
     s.rows.emplace_back("Sigma", precise(sigma, 3) + (high - low > 1e-4 ? " (mean: they differ)" : ""));

@@ -49,6 +49,7 @@ class Collect : public Sink
         const Scene &s = *scene;
         if (s.kind != Kind::Meshlets) put("centers", 0, s.centers);
         put("poly", 0, s.poly);
+        put("lattice", 0, s.lattice);
         if (!s.sh.empty()) put("sh", 0, s.sh);
         if (!s.opacities.empty()) put("opacities", 0, s.opacities);
         put("atlasHalf", 0, s.atlasHalf);

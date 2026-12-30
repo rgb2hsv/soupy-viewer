@@ -178,7 +178,7 @@ static void volumes()
 
 int main()
 {
-    const std::vector<std::string> names = {"blended.zsoup", "zsoup/v3.zsoup", "zsoup/v4.zsoup", "zsoup/v4-mesh.zsoup", "zsoup/v5.zsoup", "texel-opacity/quads.zsoup", "texel-opacity/quads.ply", "spz/splats.ply", "spz/niantic_v2.spz", "spz/niantic_v3.spz",
+    const std::vector<std::string> names = {"blended.zsoup", "zsoup/v3.zsoup", "zsoup/v4.zsoup", "zsoup/v4-mesh.zsoup", "zsoup/v5.zsoup", "texel-opacity/quads.zsoup", "texel-opacity/quads.ply", "cells/quads.zsoup", "cells/quads.ply", "cells/opacities.zsoup", "cells/opacities.ply", "spz/splats.ply", "spz/niantic_v2.spz", "spz/niantic_v3.spz",
         "gltf/still.gltf", "gltf/meshopt.glb", "gltf/moving.glb", "gltf/ktx2.glb", "gltf/environment.glb"};
     std::vector<std::pair<std::string, Bytes>> files;
     for (const std::string &n : names) files.push_back({n, fileBytes(fixture(n))});
@@ -211,7 +211,7 @@ int main()
     check(atEdge && right, "tiles without borders start a texel before their first");
 
     // However it's cut up.
-    for (const std::string name : {"zsoup/v3.zsoup", "zsoup/v5.zsoup", "texel-opacity/quads.zsoup"}) for (const size_t size : {1, 7, 1000}) {
+    for (const std::string name : {"zsoup/v3.zsoup", "zsoup/v5.zsoup", "texel-opacity/quads.zsoup", "cells/quads.zsoup", "cells/opacities.zsoup"}) for (const size_t size : {1, 7, 1000}) {
         Collect c;
         Pieces source(fileBytes(fixture(name)), size);
         const std::string error = errorOf([&] { loadFile(source, c); });
@@ -229,6 +229,27 @@ int main()
             within &= side == 0 || size_t(poly[i + 23]) + (side * side + 15) / 16 <= words;
         }
         check(grids > 0 && within, name + "'s quads have grids of opacities");
+    }
+
+    // Cells of a constant size: as many columns and rows, as large, with the quad's center at the same place among them, in the .zsoup as in the PLY. The
+    // quads can be in another order: x says which one it is.
+    for (const std::string name : {"cells/quads", "cells/opacities"}) {
+        const Collect &exactly = whole[name + ".ply"], &compressed = whole[name + ".zsoup"];
+        std::map<int, std::vector<double>> sides[2];
+        for (size_t f = 0; f < 2; f++) {
+            const auto poly = values<float>(f ? compressed : exactly, "poly"), lattice = values<float>(f ? compressed : exactly, "lattice");
+            check(poly.size() == 5 * 24 && lattice.size() == 5 * 8, name + " has 5 quads, with their cells' sizes");
+            for (size_t p = 0; p < std::min(poly.size() / 24, lattice.size() / 8); p++) {
+                std::vector<double> &own = sides[f][int(std::lround(poly[p * 24]))];
+                for (const size_t k : {12, 7, 16, 11}) own.push_back(poly[p * 24 + k]);
+                own.insert(own.end(), lattice.begin() + std::ptrdiff_t(p * 8), lattice.begin() + std::ptrdiff_t(p * 8 + 8));
+            }
+        }
+        double off = sides[0].size() == 5 && sides[1].size() == 5 ? 0 : 1e9;
+        for (const auto &[at, own] : sides[0]) for (size_t k = 0; k < own.size() && sides[1][at].size() == own.size(); k++) off = std::max(off, std::abs(own[k] - sides[1][at][k]));
+        check(off <= 0.5 / 1024 + 1e-6, name + "'s cells are the same in both", format("%g off", off));
+        const std::vector<double> second = {5, 3, 2, 8, 0.25, 0.5, 2.25, 1.375, 0.5, 0.125, 1, 4};
+        check(sides[0][-1] == second, name + " has columns and rows, sizes and centers");
     }
 
     // SPZ rounds what the PLY has, by so much at most.

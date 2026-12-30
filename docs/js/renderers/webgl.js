@@ -193,6 +193,7 @@ function createGlRenderer() {
     set("uHasColor", "uniform1i", v.hasColors ? 1 : 0);
     set("uLinePixels", "uniform1f", v.linePixels);
     set("uDataWidth", "uniform1i", scene && scene.dataWidth || 1);
+    set("uLattice", "uniform1i", scene && scene.lattice || 0);
     set("uShTexels", "uniform1i", v.shTexels);
     set("uBackground", "uniform3fv", v.background);
     set("uWireColor", "uniform3fv", v.lineColor);
@@ -439,8 +440,11 @@ function createGlRenderer() {
       } else {
         if (s.kind === "soup") {
           const width = s.dataWidth, rowsFor = texels => Math.max(1, Math.ceil(texels / width));
-          const poly = texture(null, width, rowsFor((s.capacity || s.count) * 6), gl.RGBA32F, gl.RGBA, gl.FLOAT), sh = texture(null, width, rowsFor(s.withHarmonics * 15), gl.RGBA32F, gl.RGBA, gl.FLOAT);
+          const quads = s.capacity || s.count, poly = texture(null, width, rowsFor(quads * (s.lattice ? 8 : 6)), gl.RGBA32F, gl.RGBA, gl.FLOAT), sh = texture(null, width, rowsFor(s.withHarmonics * 15), gl.RGBA32F, gl.RGBA, gl.FLOAT);
           writeTexels(poly, width, 0, s.poly.subarray(0, s.count * 24));
+          // The cells' own sizes come after all of the springls.
+          next.lattice = s.lattice ? quads : 0;
+          if (s.lattice) writeTexels(poly, width, quads * 6, s.lattice.subarray(0, s.count * 8));
           if (s.sh) writeTexels(sh, width, 0, s.sh.subarray(0, s.withHarmonics * 60));
           // A .zsoup's pages, which come one by one, or a soup PLY's colors in half floats.
           const size = [s.atlasWidth, s.atlasHeight], layers = [gl.TEXTURE_2D_ARRAY, s.layers.length];
@@ -470,6 +474,7 @@ function createGlRenderer() {
     // from a side's row on, and a page's colors past 0 to 1.
     addSpringls(s, from, to) {
       writeTexels(scene.poly, scene.dataWidth, from * 6, s.poly.subarray(from * 24, to * 24));
+      if (s.lattice) writeTexels(scene.poly, scene.dataWidth, scene.lattice * 6 + from * 2, s.lattice.subarray(from * 8, to * 8));
       scene.n = to;
     },
     // All of the springls or Gaussians, by the leaves of the tree that `visible` in what's drawn is about.
