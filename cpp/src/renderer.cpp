@@ -19,7 +19,7 @@ std::vector<Binding> withMean(std::vector<Binding> b)
     b[7] = Sampled;
     return b;
 }
-const VertexInput Position{12, {{VK_FORMAT_R32G32B32_SFLOAT, 0}}}, Color{4, {{VK_FORMAT_R8G8B8A8_UNORM, 0}}}, Normal{4, {{VK_FORMAT_R8G8B8A8_SNORM, 0}}}, Uv{8, {{VK_FORMAT_R32G32_SFLOAT, 0}}};
+const VertexInput Position{12, {{VK_FORMAT_R32G32B32_SFLOAT, 0}}}, Color{4, {{VK_FORMAT_R8G8B8A8_UNORM, 0}}}, Normal{4, {{VK_FORMAT_R8G8B8A8_SNORM, 0}}}, Uv{8, {{VK_FORMAT_R32G32_SFLOAT, 0}}}, Radius{4, {{VK_FORMAT_R32_SFLOAT, 0}}}, OneRadius{0, {{VK_FORMAT_R32_SFLOAT, 0}}}; // one for all the points
 // What's drawn is blended in 16-bit floats, which every card can. The trainer composites in 32-bit ones, but Gaussians take about
 // twice as long to draw with those, for pictures that differ by a step or two of 255.
 const VertexInput Corner{CornerBytes, {{VK_FORMAT_R32G32B32_SFLOAT, 0}, {VK_FORMAT_R16G16B16A16_SNORM, 12}, {VK_FORMAT_R16G16B16A16_SNORM, 20}, {VK_FORMAT_R32G32B32A32_SFLOAT, 28}, {VK_FORMAT_R16G16B16A16_UNORM, 44}}},
@@ -37,7 +37,7 @@ constexpr VkBufferUsageFlags InStorage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, InV
 struct Renderer::Pipelines {
     Pipeline soup, splats, soupOpaque, splatsOpaque;
     std::array<Pipeline, 3> soupLayers, splatLayers; // the normals that Matcap and Normals blend
-    Pipeline shade, mesh, textured, meshlets, points, overlay, resolve, filled, around;
+    Pipeline shade, mesh, textured, meshlets, points, sizedPoints, overlay, resolve, filled, around;
     std::map<uint32_t, Pipeline> models; // made as they're needed: one that deforms or not, of triangles, lines or points, solid or see-through
     Pipeline volume, slice;
     Pipeline keys, count, scan, scatter, seed, grow, shrink, blur;
@@ -89,7 +89,8 @@ struct Renderer::Uploaded {
     ImagePtr atlas, over;
     std::vector<ImagePtr> textures;    // a mesh's or model's, null for those that weren't found
     std::vector<Part> parts;
-    std::vector<BufferPtr> vertices;   // position, color, normal, texture coordinates
+    std::vector<BufferPtr> vertices;   // position, color, normal, texture coordinates or radius
+    bool sized = false;                // each point has a radius of its own
     BufferPtr indices;
     uint32_t version = 0, corners = 0, count = 0;
     // A model's: its corners are in vertices.
@@ -131,7 +132,8 @@ Renderer::Renderer(Gpu &g) : gpu(g), pipes(std::make_unique<Pipelines>())
     // Meshlets: a mesh's corners with texture coordinates, drawn through the chosen meshlets' indices.
     p.meshlets = gpu.graphics({kMeshletVert, kMeshletFrag, {Uniform}, TargetFormat, false, false, true, {Position, Color, Normal, Uv}, false});
     // Points: one square each (an instance), opaque and depth-tested as meshes are.
-    p.points = gpu.graphics({kPointsVert, kPointsFrag, {Uniform}, TargetFormat, true, false, true, {Position, Color, Normal}, true});
+    p.points = gpu.graphics({kPointsVert, kPointsFrag, {Uniform}, TargetFormat, true, false, true, {Position, Color, Normal, OneRadius}, true});
+    p.sizedPoints = gpu.graphics({kPointsVert, kPointsFrag, {Uniform}, TargetFormat, true, false, true, {Position, Color, Normal, Radius}, true});
     // The capture's cameras: a line or a ball each instance, opaque, drawn first, so what's in front of them covers them.
     p.overlay = gpu.graphics({kOverlayVert, kOverlayFrag, {Uniform}, TargetFormat, true, false, true,
         {{OverlayFloats * 4, {{VK_FORMAT_R32G32B32A32_SFLOAT, 0}, {VK_FORMAT_R32G32B32_SFLOAT, 16}, {VK_FORMAT_R32G32B32_SFLOAT, 28}}}}, true});
@@ -192,7 +194,7 @@ Renderer::Staged Renderer::stage(const Scene &s) const
         out[s.poly.data()] = gpu.staged(s.poly.data(), VkDeviceSize(s.count) * 96);
         add(s.sh, s.opacities, s.atlasHalf, s.over);
     } else if (s.kind == Kind::Splats) add(s.splat, s.shHalf);
-    else if (s.kind == Kind::Points) add(s.centers, s.color, s.normal);
+    else if (s.kind == Kind::Points) add(s.centers, s.color, s.normal, s.radii);
     else if (s.kind == Kind::Volume) {
         checkRoom(s.volume->grid());
         add(s.volume->grid().words);
@@ -251,8 +253,8 @@ void Renderer::upload(Scene *s, const Staged &given)
         }
         for (Texture &t : s->textures) t.pixels = {};
     } else if (s->kind == Kind::Model) uploadModel(*s->model, *next, staged);
+    else if (s->kind == Kind::Points) next->vertices = {made(s->centers, InVertices), made(s->color, InVertices), made(s->normal, InVertices), made(s->radii, InVertices)}, next->sized = s->radius > 0;
     else if (s->kind == Kind::Volume) next->volume = made(s->volume->grid().words, InStorage);
-    else if (s->kind == Kind::Points) next->vertices = {made(s->centers, InVertices), made(s->color, InVertices), made(s->normal, InVertices)};
     else {
         // A soup that's still coming has room for all of itself.
         next->sort = std::make_unique<Sort>(gpu, s->capacity);
@@ -598,7 +600,7 @@ void Renderer::draw(const View &v, std::function<void(double)> done)
             vkCmdDrawIndexed(gpu.cmd(), v.cut ? uint32_t(v.cut->corners) : 0, 1, 0, 0, 0);
             break;
         case Kind::Points:
-            gpu.bind(pipes->points, {viewBuffer});
+            gpu.bind(scene->sized ? pipes->sizedPoints : pipes->points, {viewBuffer});
             vertices();
             vkCmdDraw(gpu.cmd(), 4, scene->count, 0, 0);
             break;

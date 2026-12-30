@@ -7,6 +7,7 @@
 
 #include <cstring>
 #include <limits>
+#include <utility>
 
 namespace soupy
 {
@@ -470,6 +471,7 @@ void Viewer::place(const std::shared_ptr<Scene> &s, const Renderer::Staged &stag
         std::erase_if(replaced, [](const Replaced &r) { return r.name == "mode"; }); // it starts over, so it doesn't go back to what it was
         setMode(modesOf(s.get())[0]);
     }
+    if (!kept("pointShape")) startShape(*s);
     camera.fixed.reset();
     camera.given.reset();
     // A capture's cameras stay for the next scene, which may be another of the same capture. A scene with metadata has its own,
@@ -485,6 +487,19 @@ void Viewer::place(const std::shared_ptr<Scene> &s, const Renderer::Staged &stag
     startPlaying();
     if (cameras) showCapture();
     if (!colmap.empty()) useColmap(colmap);
+}
+
+// Surfels are drawn as such when they open.
+void Viewer::startShape(const Scene &s)
+{
+    constexpr int Surfel = 3;
+    if (s.surfels) {
+        std::erase_if(replaced, [](const Replaced &r) { return r.name == "pointShape"; });
+        if (settings.pointShape != Surfel) shapeBefore = std::exchange(settings.pointShape, Surfel);
+    } else if (shapeBefore) {
+        if (settings.pointShape == Surfel) settings.pointShape = *shapeBefore;
+        shapeBefore.reset();
+    }
 }
 
 void Viewer::gotCameras(const std::shared_ptr<Metadata> &m, const Job &job)
@@ -697,7 +712,7 @@ void Viewer::addControls()
     range("lineWidth", -2, 0.5, 0.05, s.lineWidth);
     check("cells", s.cells);
     check("meshletOutline", s.meshletOutline);
-    static const std::vector<std::string> Shapes = {"disc", "cone", "sphere"};
+    static const std::vector<std::string> Shapes = {"disc", "cone", "sphere", "surfel"};
     menu("pointShape", Shapes, [&s] { return Shapes[size_t(s.pointShape)]; }, [&s](const std::string &v) { s.pointShape = int(std::find(Shapes.begin(), Shapes.end(), v) - Shapes.begin()); });
     range("pointSize", -1, 1, 0.05, s.pointSize);
     check("harmonics", s.harmonics);

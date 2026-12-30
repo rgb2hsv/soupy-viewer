@@ -34,6 +34,17 @@ function showNoInfo() {
   showModes(null);
   setMode(0);
 }
+// Surfels are drawn as such when they open; the next scene without any has the shape from before them.
+let shapeBefore = null;
+function startShape(s) {
+  const e = $("pointShape"), set = value => { e.value = value; e.dispatchEvent(new Event("input")); };
+  if (s.surfels) {
+    if (e.value !== "surfel") { shapeBefore = e.value; set("surfel"); }
+  } else if (shapeBefore) {
+    if (e.value === "surfel") set(shapeBefore);
+    shapeBefore = null;
+  }
+}
 function showLod() {
   const s = scene, auto = settings.lodAuto;
   document.querySelectorAll("[data-lod]").forEach(e => { e.style.display = s.levels > 1 && (!e.dataset.lod || e.dataset.lod === (auto ? "auto" : "fixed")) ? "" : "none"; });

@@ -33,7 +33,7 @@ function createGlRenderer() {
     mesh: link("gl-mesh-vertex", "gl-mesh-fragment", ["aPosition", "aColor", "aNormal"]),
     textured: link("gl-mesh-vertex", "gl-mesh-fragment", ["aPosition", "aColor", "aNormal", "aUv"], ["TEXTURED"]),
     meshlets: link("gl-mesh-vertex", "gl-mesh-fragment", ["aPosition", "aColor", "aNormal", "aUv"], ["MESHLETS"]),
-    points: link("gl-points-vertex", "gl-points-fragment", ["aPosition", "aColor", "aNormal"]),
+    points: link("gl-points-vertex", "gl-points-fragment", ["aPosition", "aColor", "aNormal", "aRadius"]),
   };
   // Both again, in any order, dithered, as opaque things are: for while the camera moves.
   const opaquePrograms = { soup: link("gl-soup-vertex", "gl-soup-fragment", ["aId"], ["OPAQUE"]), splats: link("gl-splat-vertex", "gl-splat-fragment", ["aId"], ["OPAQUE"]) };
@@ -410,7 +410,7 @@ function createGlRenderer() {
         const vao = gl.createVertexArray(), points = s.kind === "points";
         gl.bindVertexArray(vao);
         [[points ? s.centers : s.position, 3, gl.FLOAT, false], [s.color, 4, gl.UNSIGNED_BYTE, true], [s.normal, 4, gl.BYTE, true],
-          ...(s.uv ? [[s.uv, 2, gl.FLOAT, false]] : [])].forEach(([data, size, type, normalized], k) => {
+          ...(s.uv ? [[s.uv, 2, gl.FLOAT, false]] : []), ...(s.radii ? [[s.radii, 1, gl.FLOAT, false]] : [])].forEach(([data, size, type, normalized], k) => {
           const b = gl.createBuffer();
           gl.bindBuffer(gl.ARRAY_BUFFER, b);
           gl.bufferData(gl.ARRAY_BUFFER, data, gl.STATIC_DRAW);
@@ -564,6 +564,7 @@ function createGlRenderer() {
           gl.enable(gl.DEPTH_TEST);
           gl.depthFunc(gl.LESS);
           gl.bindVertexArray(scene.vao);
+          gl.vertexAttrib1f(3, 1); // the radius of points without their own
           gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, scene.n);
           gl.disable(gl.DEPTH_TEST);
         } else {

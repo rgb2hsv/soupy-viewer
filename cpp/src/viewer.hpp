@@ -212,8 +212,8 @@ class Viewer
     double wheeledAt = -1e9;
 
     double lineWidth() const { return scene ? scene->feature * std::pow(10, settings.lineWidth) : 0; }
-    // A point's radius in world units: half the points' spacing, times the slider's power of 10.
-    double pointRadius() const { return scene && scene->kind == Kind::Points ? 0.5 * scene->feature * std::pow(10, settings.pointSize) : 0; }
+    // A typical point's radius in world units: the file's, or half the points' spacing, times the slider's power of 10.
+    double pointRadius() const { return scene && scene->kind == Kind::Points ? (scene->radius > 0 ? scene->radius : 0.5 * scene->feature) * std::pow(10, settings.pointSize) : 0; }
     double frustumDepth() const;
     bool frozen = false; // the camera the meshlets are chosen for
     void setLevel(uint32_t level);
@@ -235,6 +235,8 @@ class Viewer
     bool hasUpY() const;
     void startPlaying();
     void resetAdapter();
+    std::optional<int> shapeBefore; // the points' shape from before surfels, which the next scene without any has
+    void startShape(const Scene &s);
     void hideProgress() { progress.shown = false; }
     void orbitCapture(std::optional<Vec3> eye = {});
     void startView();

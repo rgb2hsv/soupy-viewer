@@ -16,7 +16,9 @@ void main() {
   // A cone's surface is as far behind its tip as it is out from its axis (45°): where cones meet, the nearer wins. A
   // sphere's front is in front of its center: spheres meet where they intersect.
   float z = vCenter.z + (uShape == 1 ? r * vRadius : uShape == 2 ? -sqrt(max(0.0, 1.0 - r2)) * vRadius : 0.0);
-  gl_FragDepth = 1.0 - uNear / z;  // as the vertex shader's projection has it at the disc
+  // As the vertex shader's projection has it at the disc. A surfel's sinks a little toward its edge, so of those that overlap in
+  // one surface the one with the nearest center shows, whatever their order.
+  gl_FragDepth = 1.0 - uNear / (uShape == 3 ? z + 0.1 * r2 * vRadius : z);
   // As the camera sees it: the file's normal, turned toward the eye, else a sphere's or the cone's.
   vec3 n;
   if (dot(vNormal, vNormal) > 0.25) { n = normalize(uR * vNormal); if (dot(n, vCenter) > 0.0) n = -n; }

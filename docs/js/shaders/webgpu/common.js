@@ -11,7 +11,7 @@ struct View {
   flags: vec4f,                              // colors past 0 to 1, outline cells, wireframe, the mesh has colors (or some of a soup's pages aren't in yet)
   depth: vec4f,                              // the range the depth (or area) shading spans, the mesh's near plane, the step of over
   counts: vec4u,                             // springls or Gaussians, workgroups across, harmonics texels a Gaussian, whether springls' colors blend between cells
-  line: vec4f,                               // the wireframe's width in world units, a point's radius, its shape (0 disc, 1 cone, 2 sphere), the overlay's lines' width in pixels
+  line: vec4f,                               // the wireframe's width in world units, a point's radius, its shape (0 disc, 1 cone, 2 sphere, 3 surfel), the overlay's lines' width in pixels
   meshlet: vec4f,                            // the meshlets' outlines' width, the UV grid's cells a unit (each 0: off), whether a model's see-through parts are dithered
   background: vec4f,                         // and whether springls' colors are divided by how much they cover
   wire: vec4f,                               // the wireframe's color

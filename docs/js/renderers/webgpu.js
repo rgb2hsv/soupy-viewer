@@ -102,16 +102,17 @@ async function createGpuRenderer(software) {
   });
   // Points: one square each (an instance), opaque and depth-tested as meshes are.
   const pointModule = module(Shaders["gpu-points"]);
-  const pointPipeline = device.createRenderPipeline({
+  const [pointPipeline, sizedPointPipeline] = [0, 4].map(stride => device.createRenderPipeline({
     layout: "auto",
     vertex: { module: pointModule, entryPoint: "vertexMain", buffers: [
       { arrayStride: 12, stepMode: "instance", attributes: [{ shaderLocation: 0, offset: 0, format: "float32x3" }] },
       { arrayStride: 4, stepMode: "instance", attributes: [{ shaderLocation: 1, offset: 0, format: "unorm8x4" }] },
-      { arrayStride: 4, stepMode: "instance", attributes: [{ shaderLocation: 2, offset: 0, format: "snorm8x4" }] }] },
+      { arrayStride: 4, stepMode: "instance", attributes: [{ shaderLocation: 2, offset: 0, format: "snorm8x4" }] },
+      { arrayStride: stride, stepMode: "instance", attributes: [{ shaderLocation: 3, offset: 0, format: "float32" }] }] }, // stride 0: one for all of them
     fragment: { module: pointModule, entryPoint: "fragmentMain", targets: [{ format: targetFormat }] },
     primitive: { topology: "triangle-strip" },
     depthStencil: { format: depthFormat, depthWriteEnabled: true, depthCompare: "less" },
-  });
+  }));
   // The capture's cameras: a line or a ball each instance, opaque, drawn first, so what's in front of them covers them.
   const overlayModule = module(Shaders["gpu-overlay"]);
   const overlayPipeline = device.createRenderPipeline({
@@ -368,9 +369,10 @@ async function createGpuRenderer(software) {
         next.drawGroup = group(meshletPipeline, [viewBuffer]);
       } else if (s.kind === "points") {
         next.count = s.count;
-        next.vertexBuffers = [buffer(s.centers, GPUBufferUsage.VERTEX), buffer(s.color, GPUBufferUsage.VERTEX), buffer(s.normal, GPUBufferUsage.VERTEX)];
+        next.vertexBuffers = [buffer(s.centers, GPUBufferUsage.VERTEX), buffer(s.color, GPUBufferUsage.VERTEX), buffer(s.normal, GPUBufferUsage.VERTEX), buffer(s.radii || new Float32Array([1]), GPUBufferUsage.VERTEX)];
         owned.push(...next.vertexBuffers);
-        next.drawGroup = group(pointPipeline, [viewBuffer]);
+        next.pipeline = s.radii ? sizedPointPipeline : pointPipeline;
+        next.drawGroup = group(next.pipeline, [viewBuffer]);
       } else {
         // A soup that's still coming has room for all of itself.
         next.centers = s.centers;
@@ -527,7 +529,7 @@ async function createGpuRenderer(software) {
           pass.setIndexBuffer(scene.indexBuffer, "uint32");
           pass.drawIndexed(v.cut.corners);
         } else if (scene.kind === "points") {
-          pass.setPipeline(pointPipeline);
+          pass.setPipeline(scene.pipeline);
           pass.setBindGroup(0, scene.drawGroup);
           scene.vertexBuffers.forEach((vb, k) => pass.setVertexBuffer(k, vb));
           pass.draw(4, scene.count);

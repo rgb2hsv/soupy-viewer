@@ -8,6 +8,7 @@ struct In {
   @location(0) position: vec3f,  // a point's, one each instance
   @location(1) color: vec4f,
   @location(2) normal: vec4f,    // 0 where the file has none
+  @location(3) radius: f32,      // over the typical one, which is line.y
 }
 struct Out {
   @builtin(position) position: vec4f,
@@ -22,15 +23,21 @@ struct Out {
 fn vertexMain(v: In) -> Out {
   var o: Out;
   let t = toCamera(v.position);
-  // A square facing the camera, at least 1.5 pixels across.
-  let radius = max(V.line.y, 0.75 * t.z / V.lens.x);
+  // A square facing the camera, or across a surfel's normal, at least 1.5 pixels across.
+  let radius = max(V.line.y * v.radius, 0.75 * t.z / V.lens.x);
   let corner = vec2f(f32(v.vertex & 1u), f32(v.vertex >> 1u)) * 2.0 - 1.0;
   o.uv = corner;
   o.color = v.color.rgb;
   o.normal = v.normal.xyz;
   o.center = t;
   o.radius = radius;
-  let c = vec3f(t.xy + corner * radius, t.z);
+  var c = vec3f(t.xy + corner * radius, t.z);
+  if (u32(V.line.z) == 3u && dot(v.normal.xyz, v.normal.xyz) > 0.25) {
+    let n = normalize(turn(v.normal.xyz));
+    let a = normalize(cross(n, select(vec3f(1.0, 0.0, 0.0), vec3f(0.0, 0.0, 1.0), abs(n.z) < 0.9)));
+    c = t + radius * (corner.x * a + corner.y * cross(n, a));
+    o.center = c;  // where on the surfel the pixel is
+  }
   let pixel = V.lens.xy * c.xy + V.lens.zw * c.z;
   o.position = vec4f(pixel.x / V.size.x * 2.0 - c.z, c.z - pixel.y / V.size.y * 2.0, c.z - V.depth.z, c.z);
   return o;
@@ -49,7 +56,7 @@ fn fragmentMain(i: Out) -> Fragment {
   if (r2 > 1.0) { discard; }
   // line.z: 0 a disc, at its point's depth; 1 a right cone under each point (its tip the point, toward the camera's
   // plane), as far behind its tip as it is out from its axis (45°), so where cones meet the nearer wins; 2 a sphere,
-  // its front in front of its center, so spheres meet where they intersect.
+  // its front in front of its center, so spheres meet where they intersect; 3 a surfel.
   let shape = u32(V.line.z);
   let cone = shape == 1u;
   var z = i.center.z;
@@ -71,7 +78,9 @@ fn fragmentMain(i: Out) -> Fragment {
   if (V.flags.z > 0.0) { color = mix(color, V.wire.rgb, lineCover((1.0 - r) * i.radius, pixel, V.line.x)); }
   var o: Fragment;
   o.color = vec4f(color, 1.0);
-  o.depth = 1.0 - V.depth.z / z;  // as the vertex shader's projection has it at the disc
+  // As the vertex shader's projection has it at the disc. A surfel's sinks a little toward its edge, so of those that overlap in
+  // one surface the one with the nearest center shows, whatever their order.
+  o.depth = 1.0 - V.depth.z / select(z, z + 0.1 * r2 * i.radius, shape == 3u);
   return o;
 }
 `;

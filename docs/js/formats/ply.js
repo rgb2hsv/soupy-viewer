@@ -106,8 +106,8 @@ async function loadPly(buffer, name, find = null) {
   return loadPoints(buffer, header, t0);
 }
 
-// A point cloud: vertices with no faces and none of a Gaussian's fields (COLMAP's fused.ply, a scan), with their colors
-// and normals if the file has them.
+// A point cloud: vertices with no faces and none of a Gaussian's fields (COLMAP's fused.ply, a scan), with their colors,
+// normals and radii if the file has them. Those with both normals and radii are surfels, as ElasticFusion writes them.
 function loadPoints(buffer, header, t0) {
   const v = plyBody(buffer, header, skipList).vertex, n = v.count;
   const need = c => { const f = v.col(c); if (!f) throw new Error(`${header.name}'s vertices have no ${c}`); return f; };
@@ -128,9 +128,22 @@ function loadPoints(buffer, header, t0) {
       withNormals++;
     }
   }
+  // The radii are kept as multiples of a typical one, their median, which a point without one has.
+  const radius = ["radius", "scalar_radius", "scalar_Radius"].map(c => v.col(c)).find(f => f), isRadius = r => r > 0 && Number.isFinite(r);
+  let typical = 0, radii = null, withRadii = 0;
+  if (radius) {
+    const some = [];
+    for (let i = 0, every = Math.max(1, Math.floor(n / 200000)); i < n; i += every) if (isRadius(radius(i))) some.push(radius(i));
+    typical = Float64Array.from(some).sort()[Math.floor(some.length / 2)] || 0;
+  }
+  if (typical) {
+    radii = new Float32Array(n).fill(1);
+    for (let i = 0; i < n; i++) if (isRadius(radius(i))) { radii[i] = radius(i) / typical; withRadii++; }
+  }
   const rows = [["File", header.name], ["Size", mb(buffer.byteLength)], ["Points", n.toLocaleString()],
     ["Colors", colors ? "on points" : "none (matcap)"],
-    ["Normals", withNormals === n ? "the file's" : withNormals > 0 ? `the file's (${withNormals.toLocaleString()}; spheres elsewhere)` : "none: shaded as spheres"]];
-  return { kind: "points", name: header.name, count: n, centers: positions, color, normal, hasColors: !!colors, shDegree: 0,
+    ["Normals", withNormals === n ? "the file's" : withNormals > 0 ? `the file's (${withNormals.toLocaleString()}; spheres elsewhere)` : "none: shaded as spheres"],
+    ...(radii ? [["Radii", `the file's${withRadii < n ? ` (${withRadii.toLocaleString()})` : ""}, typically ${typical.toPrecision(3)}`]] : [])];
+  return { kind: "points", name: header.name, count: n, centers: positions, color, normal, radii, radius: typical, surfels: !!radii && withNormals > 0, hasColors: !!colors, shDegree: 0,
     rows, decodeMs: performance.now() - t0 };
 }
