@@ -26,7 +26,11 @@ struct Image {
 void savePng(const std::string &path, const Image &image); // paths are in UTF-8, here and below
 
 // The values of the setting `mode`. What a scene has something to show for is in SceneInfo.
-enum class Shading { Color = 0, Matcap = 1, Normals = 2, Depth = 3, Triangles = 4, DoubleSided = 5, ViewDependent = 6, GridSize = 7, TexelOpacity = 8, QuadArea = 9 };
+enum class Shading {
+    Color = 0, Matcap = 1, Normals = 2, Depth = 3, Triangles = 4,
+    DoubleSided = 5, ViewDependent = 6, GridSize = 7, TexelOpacity = 8, QuadArea = 9, // a qsoup's quads
+    BaseColor = 10, Metallic = 11, Roughness = 12, Specular = 13, Occlusion = 14, Emissive = 15, Opacity = 16, NormalMap = 17, Uvs = 18 // a glTF's materials
+};
 
 // A setting's value: true or false, a number, or text: one of a menu's options, or a color as #rrggbb.
 struct Value : std::variant<bool, double, std::string> {

@@ -120,7 +120,18 @@ With a qsoup, Shading also shows what its quads store, with a legend under the p
 - Opacity, for soups with grids of them: each texel's share of its quad's opacity, on every quad that has a grid. Texels that are clear show too.
 - Quad area: from the 2nd to the 98th percentile of the scene's quads, on a logarithmic scale.
 
-`node tests/texel-opacity.mjs` and `node tests/shadings.mjs` check these.
+With a glTF, it shows what its materials have, of these what they do have. Numbers are gray, from 0 in black to 1 in white, with a legend:
+
+- Base color, with its texture and the vertices' colors, before any light.
+- Metallic and Roughness, times their textures. A specular-glossiness material's roughness is what its glossiness leaves.
+- Specular: the color that's reflected straight on, a dark gray for what isn't metal.
+- Occlusion: how much of the light from around gets there, for models with a texture for it.
+- Emissive: the light that it gives off. What's brighter than white keeps its hue.
+- Opacity, for models with parts that are see-through or cut out. Texels that are clear show too.
+- Normal map: the texture itself. Normals has the surface's normals with it.
+- UVs: the first texture coordinates, u in red and v in green, starting over at every whole number.
+
+`node tests/texel-opacity.mjs`, `node tests/shadings.mjs` and `node tests/gltf.mjs` check these.
 
 A soup that was trained with its picture blurred is drawn that way, as gsoup-viewer draws it: by a Gaussian of as many of the
 canvas's pixels as its file says (`picture_blur` in a PLY's `soup_info`, `pictureBlur` in a .zsoup), at most 4. Files that don't say

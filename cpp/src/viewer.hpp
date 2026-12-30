@@ -22,6 +22,11 @@ namespace QuadViews
 {
 enum { DoubleSided = 5, ViewDependent = 6, GridSize = 7, TexelOpacity = 8, Area = 9 };
 }
+// Those that show what a glTF's materials have.
+namespace ModelViews
+{
+enum { BaseColor = 10, Metallic, Roughness, Specular, Occlusion, Emissive, Opacity, NormalMap, Uvs };
+}
 const char *modeName(int mode, const Scene *s);
 // The modes that a scene has something to show in, the one it starts with first: Color, unless it has none. 4 is the meshlets' triangles.
 std::vector<int> modesOf(const Scene *s);

@@ -181,7 +181,7 @@ fn fragmentMain(i: Out, @builtin(front_facing) front: bool) -> @location(0) vec4
 
   let mode = u32(V.j.w);
   let alphaMode = u32(M.row[3].z + 0.5);
-  if ((alphaMode == 1u && base.a < M.row[1].w) || (alphaMode == 2u && mode != 0u && base.a < 0.05)) { discard; }
+  if (mode != 16u && ((alphaMode == 1u && base.a < M.row[1].w) || (alphaMode == 2u && mode != 0u && base.a < 0.05))) { discard; }
   var alpha = 1.0;
   if (alphaMode == 2u && mode == 0u) { alpha = clamp(base.a, 0.0, 1.0); }
 
@@ -215,25 +215,40 @@ fn fragmentMain(i: Out, @builtin(front_facing) front: bool) -> @location(0) vec4
     if (!front) { n = -n; }
   }
 
+  // The material here. An unlit one has only its color.
+  let unlit = M.row[3].x > 0.5;
+  var zero: vec3f; // what's reflected straight on
+  var diffuse: vec3f;
+  var rough: f32;
+  var metal = 0.0;
+  if (M.row[3].y > 0.5) {
+    zero = M.row[4].rgb * surface.rgb;
+    rough = 1.0 - M.row[2].y * surface.a;
+    diffuse = base.rgb * (1.0 - max(zero.r, max(zero.g, zero.b)));
+  } else {
+    metal = clamp(M.row[2].x * surface.b, 0.0, 1.0);
+    rough = M.row[2].y * surface.g;
+    zero = mix(vec3f(0.04), base.rgb, metal);
+    diffuse = base.rgb * (1.0 - metal);
+  }
+  if (unlit) { metal = 0.0; rough = 1.0; occlusion = 1.0; zero = vec3f(0.0); own = vec3f(0.0); }
+
   var color: vec3f;
   if (mode == 1u) { color = matcap(normalize(turn(n))); }
   else if (mode == 2u) { color = 0.5 + 0.5 * n; }
   else if (mode == 3u) { color = depthColor(i.depth); }
-  else if (M.row[3].x > 0.5) { color = encode(clamp(base.rgb, vec3f(0.0), vec3f(1.0))); }
+  // What the material has (ModelViews), as it is: numbers from black to white, and colors as they're shown, however bright.
+  else if (mode == 10u) { color = encode(clamp(base.rgb, vec3f(0.0), vec3f(1.0))); }
+  else if (mode == 11u) { color = vec3f(metal); }
+  else if (mode == 12u) { color = vec3f(clamp(rough, 0.0, 1.0)); }
+  else if (mode == 13u) { color = encode(clamp(zero, vec3f(0.0), vec3f(1.0))); }
+  else if (mode == 14u) { color = vec3f(clamp(occlusion, 0.0, 1.0)); }
+  else if (mode == 15u) { color = encode(max(own, vec3f(0.0)) / max(1.0, max(own.r, max(own.g, own.b)))); }
+  else if (mode == 16u) { color = vec3f(select(clamp(base.a, 0.0, 1.0), 1.0, alphaMode == 0u)); }
+  else if (mode == 17u) { color = bump; }
+  else if (mode == 18u) { color = vec3f(fract(i.uv.xy), 0.0); }
+  else if (unlit) { color = encode(clamp(base.rgb, vec3f(0.0), vec3f(1.0))); }
   else {
-    var zero: vec3f; // what's reflected straight on
-    var diffuse: vec3f;
-    var rough: f32;
-    if (M.row[3].y > 0.5) {
-      zero = M.row[4].rgb * surface.rgb;
-      rough = 1.0 - M.row[2].y * surface.a;
-      diffuse = base.rgb * (1.0 - max(zero.r, max(zero.g, zero.b)));
-    } else {
-      let metal = clamp(M.row[2].x * surface.b, 0.0, 1.0);
-      rough = M.row[2].y * surface.g;
-      zero = mix(vec3f(0.04), base.rgb, metal);
-      diffuse = base.rgb * (1.0 - metal);
-    }
     rough = clamp(rough, 0.045, 1.0);
     let a = rough * rough;
     let facing = clamp(dot(n, toEye), 0.001, 1.0);

@@ -195,6 +195,43 @@ if (existsSync(here("uastc.ktx2"))) {
   expected["ktx2.glb"] = [{ off: 12, points }]; // it's lossy
 }
 
+// What materials have, one of each kind to a square, in each shading that shows it.
+{
+  const b = builder(), { json } = b, linear = v => v / 255 <= 0.04045 ? v / 255 / 12.92 : ((v / 255 + 0.055) / 1.055) ** 2.4;
+  const position = b.accessor(Square, "VEC3"), normal = b.accessor(Square.map(() => [0, 0, 1]), "VEC3"), uv = b.accessor(Uvs, "VEC2"), indices = b.accessor(Faces, "SCALAR", 5123);
+  const base = [100, 150, 200, 128], surface = [64, 128, 192, 255];
+  json.images = [base, surface].map(c => ({ mimeType: "image/png", bufferView: b.view(png(2, 2, [c, c, c, c].flat())) }));
+  json.textures = [{ source: 0 }, { source: 1 }];
+  json.extensionsUsed = ["KHR_materials_pbrSpecularGlossiness", "KHR_materials_unlit", "KHR_materials_emissive_strength"];
+  json.materials = [
+    { pbrMetallicRoughness: { baseColorFactor: [0.5, 0.25, 1, 0.3], metallicFactor: 0.25, roughnessFactor: 0.6 }, emissiveFactor: [0.2, 0.4, 0] },
+    { pbrMetallicRoughness: { baseColorTexture: { index: 0 }, metallicRoughnessTexture: { index: 1 }, metallicFactor: 0.5, roughnessFactor: 0.75 }, alphaMode: "BLEND", occlusionTexture: { index: 1, strength: 0.5 },
+      normalTexture: { index: 1 }, emissiveTexture: { index: 0 }, emissiveFactor: [1, 0.5, 1], extensions: { KHR_materials_emissive_strength: { emissiveStrength: 4 } } },
+    { extensions: { KHR_materials_pbrSpecularGlossiness: { diffuseFactor: [0.2, 0.4, 0.6, 1], specularFactor: [0.5, 0.25, 0.75], glossinessFactor: 0.7 } } },
+    { pbrMetallicRoughness: { baseColorFactor: [1, 1, 1, 0.2] }, alphaMode: "MASK" },
+    { pbrMetallicRoughness: { baseColorFactor: [1, 0.5, 0.25, 1] }, emissiveFactor: [1, 1, 1], extensions: { KHR_materials_unlit: {} } },
+    { pbrMetallicRoughness: { baseColorFactor: [1, 1, 1, 0.02] }, alphaMode: "BLEND" },
+  ];
+  json.materials.forEach((_, k) => b.node({ translation: [1.5 * (k % 3), -1.5 * Math.floor(k / 3), 0], mesh: b.mesh({ attributes: { POSITION: position, NORMAL: normal, ...(k === 1 ? { TEXCOORD_0: uv } : {}) }, indices, material: k }) }));
+  json.buffers = [{ byteLength: b.bin().length }];
+  writeFileSync(here("materials.glb"), glb(b));
+  const color = c => c.map(encode), gray = v => Array(3).fill(Math.round(255 * v)), none = [0, 0, 0], own = base.slice(0, 3).map(linear), metal = 0.5 * 192 / 255;
+  const zero = (c, m) => color(c.map(v => 0.04 * (1 - m) + v * m)), given = own.map((v, a) => 4 * v * [1, 0.5, 1][a]);
+  // A square's colors each, in the materials' order. The fourth and the last are too clear to be there, but for Opacity.
+  const modes = {
+    10: [color([0.5, 0.25, 1]), base.slice(0, 3), color([0.2, 0.4, 0.6]), none, color([1, 0.5, 0.25]), none],
+    11: [gray(0.25), gray(metal), none, none, none, none],
+    12: [gray(0.6), gray(0.75 * 128 / 255), gray(0.3), none, gray(1), none],
+    13: [zero([0.5, 0.25, 1], 0.25), zero(own, metal), color([0.5, 0.25, 0.75]), none, none, none],
+    14: [gray(1), gray(1 + 0.5 * (64 / 255 - 1)), gray(1), none, gray(1), none],
+    15: [color([0.2, 0.4, 0]), color(given.map(v => v / Math.max(1, ...given))), none, none, none, none],
+    16: [gray(1), gray(128 / 255), gray(1), gray(0.2), gray(1), gray(0.02)],
+    17: [[128, 128, 255], surface.slice(0, 3), [128, 128, 255], none, [128, 128, 255], none],
+  };
+  expected["materials.glb"] = Object.entries(modes).map(([mode, colors]) => ({ mode: Number(mode), points: colors.map((c, k) => [1.5 * (k % 3) + 0.2, -1.5 * Math.floor(k / 3) - 0.1, 0, c]) }));
+  expected["materials.glb"].push({ mode: 18, points: [[1.25, 0.25, 0, [64, 64, 0]], [1.75, 0.25, 0, [191, 64, 0]], [1.75, -0.25, 0, [191, 191, 0]]] });
+}
+
 // An environment map a quarter turn around y, with colors past 1, that lights smoother metal, rough metal and a matte square: what the shaders' formulas give.
 {
   const b = builder(), { json } = b, position = b.accessor(Square, "VEC3"), normal = b.accessor(Square.map(() => [0, 0, 1]), "VEC3"), indices = b.accessor(Faces, "SCALAR", 5123);

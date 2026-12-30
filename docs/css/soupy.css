@@ -123,8 +123,10 @@ body.dragging #drop { color: var(--text); }
 #legend b { font-weight: 600; }
 #legend span { display: inline-flex; align-items: center; gap: 6px; }
 #legend i { width: 12px; height: 12px; border-radius: 3px; }
-#legend .bar { width: 180px; height: 8px; }
-#legend .marks { flex-basis: 100%; justify-content: space-between; color: var(--dim); font-variant-numeric: tabular-nums; }
+#legend b, #legend .scale { align-self: flex-start; }
+#legend .scale { flex-direction: column; align-items: stretch; gap: 4px; }
+#legend .bar { width: 180px; height: 8px; margin-top: 5px; }
+#legend .marks { justify-content: space-between; color: var(--dim); font-variant-numeric: tabular-nums; }
 #error { color: var(--fail); white-space: pre-wrap; }
 #open { display: inline-flex; align-items: center; gap: 6px; }
 #examples { margin-top: 12px; }
@@ -159,7 +161,8 @@ body.dragging #drop { color: var(--text); }
   .tool svg, #reset svg { width: 17px; height: 17px; flex: none; }
   .pick { padding: 0 2px; }
   /* under 16px, iOS zooms the page in on it */
-  #tools select { max-width: 92px; height: 40px; font-size: 16px; }
+  #tools > .pick { flex: 0 1 auto; min-width: 0; } /* as wide as there's room for */
+  #tools select { min-width: 0; max-width: 130px; height: 40px; font-size: 16px; }
   /* Closed, it's hidden by its visibility, which an error inside it can undo: that shows at the bottom of the screen. */
   #panel, body.hidden-panel #panel { display: block; visibility: hidden; position: fixed; z-index: 5; top: 56px; left: 8px; width: min(360px, calc(100vw - 16px)); max-height: calc(100dvh - 64px); }
   body.menu-open #panel { visibility: visible; }

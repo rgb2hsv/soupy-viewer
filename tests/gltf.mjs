@@ -2,7 +2,7 @@
 import { readFileSync } from "node:fs";
 import { runChecks } from "./chrome.mjs";
 
-const read = name => readFileSync(new URL(`gltf/${name}`, import.meta.url)), files = Object.fromEntries(["still.gltf", "still.bin", "colors of four.png", "meshopt.glb", "moving.glb", "ktx2.glb", "environment.glb", "etc1s.ktx2"].map(n => [n, read(n).toString("base64")]));
+const read = name => readFileSync(new URL(`gltf/${name}`, import.meta.url)), files = Object.fromEntries(["still.gltf", "still.bin", "colors of four.png", "meshopt.glb", "moving.glb", "ktx2.glb", "environment.glb", "materials.glb", "etc1s.ktx2"].map(n => [n, read(n).toString("base64")]));
 const mesh = `ply\nformat ascii 1.0\nelement vertex 3\nproperty float x\nproperty float y\nproperty float z\nelement face 1\nproperty list uchar int vertex_indices\nend_header\n0 0 0\n1 0 0\n0 1 0\n3 0 1 2\n`;
 
 // Runs in the page.
@@ -20,10 +20,11 @@ async function checks(webgl, files, expected, mesh) {
   } }; };
   const pause = () => { playback.playing = false; };
   const matches = (name, list) => {
-    for (const { clip = 0, time = 0, off = 3, points } of list) {
+    for (const { clip = 0, time = 0, off = 3, mode = null, points } of list) {
+      if (mode !== null) setMode(mode);
       Object.assign(playback, { clip, time, playing: false });
       const { at } = picture(), wrong = points.filter(p => at(p).some((v, k) => Math.abs(v - p[3][k]) > off)).map(p => [...p, "is", at(p)]);
-      check(`${name}, clip ${clip} at ${time} s, has its colors where they belong`, !wrong.length, wrong);
+      check(`${name}, ${mode === null ? `clip ${clip} at ${time} s` : modeOptions[mode].textContent}, has its colors where they belong`, !wrong.length, wrong);
     }
   };
 
@@ -137,6 +138,24 @@ async function checks(webgl, files, expected, mesh) {
     await openFiles([file(name)]);
     if (check(`${name} opens`, !say(), say())) matches(name, expected[name]);
   }
+
+  // What its materials have.
+  const shadings = () => modesOf(scene).slice(4).join(), legend = () => $("legend").hidden ? "" : $("legend").textContent;
+  await openFiles([file("materials.glb")]);
+  check("Shading has all that materials have", !say() && shadings() === "10,11,12,13,14,15,16,17,18" && $("mode").options.length === 13, [say(), shadings()]);
+  matches("materials.glb", expected["materials.glb"]);
+  check("UVs says which color is which", legend().includes("v, from 0 to 1"), legend());
+  setMode(ModelViews.roughness);
+  picture();
+  const [bar, marks] = ["bar", "marks"].map(c => $("legend").querySelector(`.${c}`).getBoundingClientRect());
+  check("Roughness has a legend, with its numbers under the bar", legend().includes("a mirror") && marks.top >= bar.bottom && Math.abs(marks.left - bar.left) < 1 && Math.abs(marks.right - bar.right) < 1, [legend(), bar, marks]);
+  setMode(ModelViews.specular);
+  picture();
+  check("Specular's colors are its own", legend() === "", legend());
+  await openFiles([file("environment.glb")]);
+  check("a model without textures has no more than it has", shadings() === "10,11,12,13", shadings());
+  await openFiles([file("still.gltf"), file("still.bin"), file("colors of four.png")]);
+  check("an unlit model has only its color, opacity and UVs, and starts with Color", shadings() === "10,16,18" && settings.mode === 0, [shadings(), settings.mode]);
 
   // The environment map behind the model, and the color once it's off or there's none.
   const shows = id => $(id).style.display !== "none", corner = () => [...picture().pixels.data.slice(0, 3)], put = (id, value) => { const e = $(id); e[e.type === "checkbox" ? "checked" : "value"] = value; e.dispatchEvent(new Event("input")); };

@@ -27,7 +27,8 @@ const char *modeName(int mode, const Scene *s)
 {
     // Meshlets' own colors are their levels'.
     if (mode == 0 && s && s->kind == Kind::Meshlets) return "LOD levels";
-    static constexpr const char *Names[] = {"Color", "Matcap", "Normals", "Depth", "Triangles", "Double-sided", "View-dependent", "Grid size", "Opacity", "Quad area"};
+    static constexpr const char *Names[] = {"Color", "Matcap", "Normals", "Depth", "Triangles", "Double-sided", "View-dependent", "Grid size", "Opacity", "Quad area",
+        "Base color", "Metallic", "Roughness", "Specular", "Occlusion", "Emissive", "Opacity", "Normal map", "UVs"};
     return Names[mode];
 }
 
@@ -42,6 +43,23 @@ std::vector<int> modesOf(const Scene *s)
         modes.push_back(QuadViews::GridSize);
         if (s->hasOpacities) modes.push_back(QuadViews::TexelOpacity);
         modes.push_back(QuadViews::Area);
+    }
+    if (s && s->model) {
+        // In the materials' data, as formats/gltf.cpp has it: 4 to 6 the light given off, 8 how metallic, 12 whether it's unlit, 13 whether it's specular-glossiness.
+        const auto any = [&](const std::function<bool(const Model::Material &)> &is) {
+            return std::any_of(s->model->draws.begin(), s->model->draws.end(), [&](const Model::Draw &d) { return is(s->model->materials[d.material]); });
+        };
+        const auto add = [&](int mode, const std::function<bool(const Model::Material &)> &is) { if (any(is)) modes.push_back(mode); };
+        const auto lit = [](const Model::Material &m) { return m.data[12] == 0; };
+        modes.push_back(ModelViews::BaseColor);
+        add(ModelViews::Metallic, [&](const auto &m) { return lit(m) && m.data[13] == 0 && m.data[8] > 0; });
+        add(ModelViews::Roughness, lit);
+        add(ModelViews::Specular, lit);
+        add(ModelViews::Occlusion, [&](const auto &m) { return lit(m) && m.textures[3] >= 0; });
+        add(ModelViews::Emissive, [&](const auto &m) { return lit(m) && (m.data[4] > 0 || m.data[5] > 0 || m.data[6] > 0); });
+        add(ModelViews::Opacity, [](const auto &m) { return m.mode != 0; });
+        add(ModelViews::NormalMap, [](const auto &m) { return m.textures[2] >= 0; });
+        add(ModelViews::Uvs, [](const auto &m) { return std::any_of(m.textures.begin(), m.textures.end(), [](int t) { return t >= 0; }); });
     }
     return modes;
 }

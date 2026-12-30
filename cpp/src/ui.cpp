@@ -656,11 +656,11 @@ float Ui::attribution(ImVec2 at, ImVec2 size)
     return line * float(lines.size());
 }
 
-// What the colors of a qsoup's views mean, at the bottom of the picture. They're the shaders' (quadView).
+// What the colors of a qsoup's views (the shaders' quadView) or a glTF's mean, at the bottom of the picture.
 void Ui::legend(ImVec2 at, ImVec2 size)
 {
     Scene *s = viewer.scene.get();
-    const int mode = s && s->kind == Kind::Soup ? viewer.settings.mode : 0;
+    const int mode = s && (s->kind == Kind::Soup || s->kind == Kind::Model) ? viewer.settings.mode : 0;
     if (mode < 5) return;
     static const std::vector<uint32_t> Turbo = {0x4662d7, 0x36aaf9, 0x1ae4b6, 0x72fe5e, 0xc8ef34, 0xfaba39, 0xf66b19, 0xca2a04, 0x7a0403};
     std::vector<std::pair<uint32_t, std::string>> swatches;
@@ -681,11 +681,21 @@ void Ui::legend(ImVec2 at, ImVec2 size)
         marks = {"0", "½", "1"};
         swatches = {{0x335980, "No opacity grid"}};
         break;
+    case ModelViews::Metallic: title = "Metallic", marks = {"0", "1"}; break;
+    case ModelViews::Roughness: title = "Roughness", marks = {"0, a mirror", "1"}; break;
+    case ModelViews::Occlusion: title = "Light from around that gets there", marks = {"0", "1"}; break;
+    case ModelViews::Opacity: title = "Opacity", marks = {"0", "1"}; break;
+    case ModelViews::Uvs: swatches = {{0xff0000, "u, from 0 to 1"}, {0x00ff00, "v, from 0 to 1"}}; break;
+    case ModelViews::BaseColor:
+    case ModelViews::Specular:
+    case ModelViews::Emissive:
+    case ModelViews::NormalMap: return; // they show the colors themselves
     default:
         title = "Quad area, in square scene units";
         bar = Turbo;
         for (const double a : areaRange(*s)) marks.push_back(format("%.1e", std::exp(a)));
     }
+    if (bar.empty()) bar = {0x000000, 0xffffff};
     ImGui::PushFont(nullptr, 12);
     // Next to each other, and on more lines where there's no room for that.
     struct Part {

@@ -148,7 +148,7 @@ void main() {
   if (has(0)) base *= texture(uBase, uvOf(0));
   int alphaMode = int(uMaterial[3].z + 0.5);
   bool glossy = uMaterial[3].y > 0.5, unlit = uMaterial[3].x > 0.5;
-  if (alphaMode == 1 && base.a < uMaterial[1].w || alphaMode == 2 && uMode != 0 && base.a < 0.05) discard;
+  if (uMode != 16 && (alphaMode == 1 && base.a < uMaterial[1].w || alphaMode == 2 && uMode != 0 && base.a < 0.05)) discard;
   float alpha = alphaMode == 2 && uMode == 0 ? clamp(base.a, 0.0, 1.0) : 1.0;
 
   vec3 wx = dFdx(vWorld), wy = dFdy(vWorld), toEye = normalize(uEye - vWorld), n = vNormal;
@@ -180,25 +180,39 @@ void main() {
     if (!gl_FrontFacing) n = -n;
   }
 
+  // The material here. An unlit one has only its color.
+  vec4 surface = has(1) ? texture(uSurface, uvOf(1)) : vec4(1.0);
+  vec3 zero, diffuse, own = uMaterial[1].rgb; // what's reflected straight on, the matte color, and the light it gives off
+  float rough, metal = 0.0, occlusion = has(3) ? 1.0 + uMaterial[2].w * (texture(uOcclusion, uvOf(3)).r - 1.0) : 1.0;
+  if (has(4)) own *= texture(uEmissive, uvOf(4)).rgb;
+  if (glossy) {
+    zero = uMaterial[4].rgb * surface.rgb;
+    rough = 1.0 - uMaterial[2].y * surface.a;
+    diffuse = base.rgb * (1.0 - max(zero.r, max(zero.g, zero.b)));
+  } else {
+    metal = clamp(uMaterial[2].x * surface.b, 0.0, 1.0);
+    rough = uMaterial[2].y * surface.g;
+    zero = mix(vec3(0.04), base.rgb, metal);
+    diffuse = base.rgb * (1.0 - metal);
+  }
+  if (unlit) { metal = 0.0; rough = occlusion = 1.0; zero = own = vec3(0.0); }
+
   vec3 color;
   if (uMode == 1) color = matcap(normalize(uR * n));
   else if (uMode == 2) color = 0.5 + 0.5 * n;
   else if (uMode == 3) color = turbo(1.0 - (vDepth - uDepthRange.x) / max(uDepthRange.y - uDepthRange.x, 1e-9));
+  // What the material has (ModelViews), as it is: numbers from black to white, and colors as they're shown, however bright.
+  else if (uMode == 10) color = encode(clamp(base.rgb, 0.0, 1.0));
+  else if (uMode == 11) color = vec3(metal);
+  else if (uMode == 12) color = vec3(clamp(rough, 0.0, 1.0));
+  else if (uMode == 13) color = encode(clamp(zero, 0.0, 1.0));
+  else if (uMode == 14) color = vec3(clamp(occlusion, 0.0, 1.0));
+  else if (uMode == 15) color = encode(max(own, 0.0) / max(1.0, max(own.r, max(own.g, own.b))));
+  else if (uMode == 16) color = vec3(alphaMode == 0 ? 1.0 : clamp(base.a, 0.0, 1.0));
+  else if (uMode == 17) color = has(2) ? texture(uNormalMap, uvOf(2)).xyz : vec3(0.5, 0.5, 1.0);
+  else if (uMode == 18) color = vec3(fract(vUv.xy), 0.0);
   else if (unlit) color = encode(clamp(base.rgb, 0.0, 1.0));
   else {
-    vec4 surface = has(1) ? texture(uSurface, uvOf(1)) : vec4(1.0);
-    vec3 zero, diffuse; // what's reflected straight on, and the matte color
-    float rough;
-    if (glossy) {
-      zero = uMaterial[4].rgb * surface.rgb;
-      rough = 1.0 - uMaterial[2].y * surface.a;
-      diffuse = base.rgb * (1.0 - max(zero.r, max(zero.g, zero.b)));
-    } else {
-      float metal = clamp(uMaterial[2].x * surface.b, 0.0, 1.0);
-      rough = uMaterial[2].y * surface.g;
-      zero = mix(vec3(0.04), base.rgb, metal);
-      diffuse = base.rgb * (1.0 - metal);
-    }
     rough = clamp(rough, 0.045, 1.0);
     float a = rough * rough, facing = clamp(dot(n, toEye), 0.001, 1.0);
     // Karis's fit of how much of a rough mirror's light comes back, and what bounces more than once (Fdez-Aguera).
@@ -210,7 +224,7 @@ void main() {
     vec3 more = single * mean * rest / (1.0 - mean * rest);
     vec3 mirrored = reflect(-toEye, n), shown = uEnvironmentAt > 0 ? environmentToward(mirrored, rough) : studioSpecular(mirrored, a), around = uEnvironmentAt > 0 ? environmentDiffuse(n) : studioDiffuse(n);
     vec3 light = single * shown + (more + diffuse * max(1.0 - single - more, 0.0)) * around;
-    if (has(3)) light *= 1.0 + uMaterial[2].w * (texture(uOcclusion, uvOf(3)).r - 1.0);
+    light *= occlusion;
     // The file's own lights.
     for (int k = 0; k < uLights; k++) {
       int at = uLightsAt + 4 * k;
@@ -232,8 +246,6 @@ void main() {
       float smith = 0.5 / max(nl * sqrt(facing * facing * (1.0 - aa) + aa) + facing * sqrt(nl * nl * (1.0 - aa) + aa), 1e-6);
       light += nl * shine * (f * (smith * aa / (Pi * e * e)) + (1.0 - f) * diffuse / Pi);
     }
-    vec3 own = uMaterial[1].rgb;
-    if (has(4)) own *= texture(uEmissive, uvOf(4)).rgb;
     color = encode(clamp(toneMap(light + own), 0.0, 1.0));
   }
   if (uOutline && uTopology == 0) {

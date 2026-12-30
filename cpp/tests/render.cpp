@@ -378,6 +378,7 @@ void models(Gpu &gpu, const Folder &folder)
         for (const Json &e : expected[name.c_str()].GetArray()) {
             v.setClip(int(number(e, "clip", 0)));
             v.setTime(number(e, "time", 0));
+            if (e.HasMember("mode")) v.setMode(e["mode"].GetInt());
             const Image i = v.snapshot();
             std::string wrong;
             size_t seen = 0;
@@ -390,12 +391,18 @@ void models(Gpu &gpu, const Folder &folder)
                     break;
                 }
             }
-            check(wrong.empty(), name + format(", clip %.0f at %g s, has its colors where they belong", number(e, "clip", 0), number(e, "time", 0)), wrong);
+            check(wrong.empty(), name + (e.HasMember("mode") ? std::string(", ") + modeName(v.settings.mode, nullptr) : format(", clip %.0f at %g s", number(e, "clip", 0), number(e, "time", 0))) + ", has its colors where they belong", wrong);
         }
     };
+    const auto shadings = [&] { return v.scene ? modesOf(v.scene.get()) : std::vector<int>{}; };
+    if (check(opened(v, gpu, fixture("gltf/materials.glb")).empty(), "materials.glb opens", v.error)) {
+        check(shadings() == std::vector<int>{0, 1, 2, 3, 10, 11, 12, 13, 14, 15, 16, 17, 18}, "Shading has all that materials have");
+        matches("materials.glb");
+    }
+    check(opened(v, gpu, fixture("gltf/environment.glb")).empty() && shadings() == std::vector<int>{0, 1, 2, 3, 10, 11, 12, 13} && v.settings.mode == 0, "a model without textures has no more than it has, and starts with Color");
     for (const std::string name : {"meshopt.glb", "ktx2.glb", "moving.glb", "still.gltf"}) if (check(opened(v, gpu, fixture("gltf/" + name)).empty(), name + " opens", v.error)) matches(name);
     if (!v.scene) return;
-    check(v.settings.up == "y" && v.camera.up[1] == 1 && !v.clip() && modesOf(v.scene.get()) == std::vector<int>{0, 1, 2, 3}, "a glTF's up is +y");
+    check(v.settings.up == "y" && v.camera.up[1] == 1 && !v.clip() && shadings() == std::vector<int>{0, 1, 2, 3, 10, 16, 18}, "a glTF's up is +y, and an unlit one has only its color, opacity and UVs to show");
     const std::string cameras = folder.write("around.json", R"([{"img_name":"a","width":100,"height":100,"position":[0,0,9],"rotation":[[1,0,0],[0,-1,0],[0,0,-1]],"fx":100,"fy":100},{"img_name":"b","width":100,"height":100,"position":[3,0,9],"rotation":[[1,0,0],[0,-1,0],[0,0,-1]],"fx":100,"fy":100}])");
     check(opened(v, gpu, cameras).empty() && v.cameras, "cameras open over it", v.error);
     v.setUp("capture");
