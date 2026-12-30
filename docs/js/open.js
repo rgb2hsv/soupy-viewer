@@ -146,6 +146,13 @@ let opening = 0;
 const Superseded = new Error("another file was opened");
 const CamerasName = /\.(json|ya?ml)$/i;
 
+// The tree that what's in view is found by, once all of the quads or Gaussians are in.
+function makeTree(s) {
+  if (s.kind !== "soup" && s.kind !== "splats" || s.capacity && s.count < s.capacity) return;
+  s.bvh = s.bvh || buildBvh(s);
+  renderer.setLeaves(s.bvh.items);
+}
+
 // Opens a file's bytes: an ArrayBuffer, or a function that gives a ByteSource; with its URL if it has one, and the metadata that
 // goes with it (or a promise of that).
 async function open(from, name, { url = null, example = false, alone = false, metadata = null, encoding = null } = {}) {
@@ -162,6 +169,8 @@ async function open(from, name, { url = null, example = false, alone = false, me
     if (first) Object.assign(s, { bounds: first.bounds, feature: first.feature });
     else { s.bounds = s.bounds || bounds(s); s.feature = featureSize(s); }
     renderer.upload(s);
+    if (first && first.bvh && first.centers === s.centers) s.bvh = first.bvh;
+    makeTree(s);
     s.example = example;
     s.metadata = own;
     s.url = url;
@@ -213,7 +222,7 @@ async function open(from, name, { url = null, example = false, alone = false, me
   // A .zsoup's parts, as they come.
   const out = {
     begin(s) { current(); place(s); },
-    springls(from, to) { current(); renderer.addSpringls(scene, from, to); grown = true; },
+    springls(from, to) { current(); renderer.addSpringls(scene, from, to); makeTree(scene); grown = true; },
     page(layer, bitmap) { current(); renderer.addPage(layer, bitmap); bitmap.close(); grown = true; },
     harmonics(row, data) { current(); renderer.addHarmonics(row, data); grown = true; },
     opacities(words) { current(); renderer.addOpacities(words); grown = true; },

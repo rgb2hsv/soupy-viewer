@@ -31,11 +31,7 @@ vec3 rest(int row, int b) { int i = row * 15 + b - 1; return texelFetch(uSh, ive
 void cull() { gl_Position = vec4(2.0, 2.0, 2.0, 1.0); }
 
 void main() {
-#ifdef OPAQUE
-  int base = gl_InstanceID * 6; // in any order
-#else
   int base = int(aId) * 6;
-#endif
   vec4 t0 = fetch(base);
   vec3 center = t0.xyz, o0 = fetch(base + 1).xyz, o1 = fetch(base + 2).xyz;
   float tau0 = t0.w * uOpacity;

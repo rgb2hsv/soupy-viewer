@@ -95,6 +95,15 @@ targets.
 
 `node tests/fill-gaps.mjs`, `node tests/blend-texels.mjs`, `node tests/picture-blur.mjs` and `node tests/blend-normals.mjs` check these in Chrome, with WebGL2 and WebGPU (Node 22 or later).
 
+## Culling
+
+Quads and gsplats that are out of view are neither sorted nor drawn. Once a scene is loaded, they're put in a tree of boxes (a BVH), split
+in half by place or by size down to leaves of 256, as many as the sort takes in a block. Each draw walks the tree on the CPU, and gives the
+renderer the leaves that have anything in view. The picture is the same without the rest. "Drawn", under Stats, says how many were left.
+`docs/js/bvh.js` has it, and `node tests/culling.mjs` checks it in Chrome.
+
+It helps most from inside a scene. With all of it in view, there's nothing to leave out.
+
 ## Slow graphics cards
 
 If a scene takes longer than 1/30 of a second to draw while the camera moves, less is drawn, a step at a time, for as long as it moves:

@@ -133,10 +133,8 @@ async function createGpuRenderer(software) {
     return b;
   };
   const storage = data => buffer(data, GPUBufferUsage.STORAGE);
-  // By their place in the list; null for one that the shader doesn't use.
-  const entries = list => list.map((resource, binding) => ({ binding, resource: resource instanceof GPUTextureView ? resource : { buffer: resource } })).filter((_, binding) => list[binding]);
+  const entries = list => list.map((resource, binding) => ({ binding, resource: resource instanceof GPUTextureView ? resource : { buffer: resource } }));
   const group = (pipeline, list, index = 0) => device.createBindGroup({ layout: pipeline.getBindGroupLayout(index), entries: entries(list) });
-  const unordered = (pipeline, list) => group(pipeline, list.map((b, k) => k === 3 ? null : b)); // without the order they're drawn in
   const overlayGroup = group(overlayPipeline, [viewBuffer]);
   // The gaps' fill for a target: two textures to go back and forth between, made the first time it's needed.
   const makePair = (width, height) => [0, 1].map(() => device.createTexture({ size: [width, height], format: "rgba16float", usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.STORAGE_BINDING }));
@@ -163,14 +161,17 @@ async function createGpuRenderer(software) {
   let overlay = null;
 
   // A radix sort of the depths of up to `room` centers: its passes, and where the order ends up (values[0], after 8 passes). add() gives
-  // it centers[from] to centers[to], and from then on it sorts all those before `to`.
+  // it centers[from] to centers[to], and from then on it has all those before `to`; reorder() puts them in the order of a tree's leaves,
+  // and choose() picks the leaves to sort, or all of them.
   const makeSort = (room, owned) => {
     const made = (size, usage) => { const b = device.createBuffer({ size: Math.max(16, size), usage }); owned.push(b); return b; };
     const centerBuffer = made(room * 16, GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST);
     const keys = [0, 1].map(() => made(room * 4, GPUBufferUsage.STORAGE));
     const values = [0, 1].map(() => made(room * 4, GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC));
     const counts = made(Math.ceil(room / 256) * 16 * 4, GPUBufferUsage.STORAGE);
-    const params = [], passes = [];
+    const leafBuffer = made(Math.ceil(room / 256) * 4, GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST);
+    const params = [], passes = [], every = Uint32Array.from({ length: Math.ceil(room / 256) }, (_, k) => k);
+    let has = 0, chosen = null; // how many centers there are, and the leaves it was last given
     for (let pass = 0; pass < 8; pass++) {
       params.push(made(16, GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST));
       const from = pass % 2, to = 1 - from;
@@ -181,16 +182,32 @@ async function createGpuRenderer(software) {
       });
     }
     return {
-      n: 0, across: 1, down: 0, passes, sorted: values[0], keysGroup: group(keysPipeline, [viewBuffer, centerBuffer, keys[0], values[0]]),
+      n: 0, across: 1, down: 0, passes, sorted: values[0], keysGroup: group(keysPipeline, [viewBuffer, centerBuffer, keys[0], values[0], leafBuffer]),
       add(centers, from, to) {
-        const four = new Float32Array((to - from) * 4);
-        for (let i = from; i < to; i++) for (let a = 0; a < 3; a++) four[(i - from) * 4 + a] = centers[i * 3 + a];
+        this.write(centers, from, to, i => i);
+        has = to;
+      },
+      reorder(centers, items) { this.write(centers, 0, items.length, i => items[i]); },
+      write(centers, from, to, itemAt) {
+        const four = new Float32Array((to - from) * 4), own = new Uint32Array(four.buffer);
+        for (let i = from, o = 0; i < to; i++, o += 4) {
+          const p = itemAt(i);
+          for (let a = 0; a < 3; a++) four[o + a] = centers[p * 3 + a];
+          own[o + 3] = p;
+        }
         device.queue.writeBuffer(centerBuffer, from * 16, four);
-        const blocks = Math.ceil(to / 256);
-        this.n = to;
+      },
+      choose(visible) {
+        const leaves = visible ? visible.leaves : every, blocks = visible ? visible.blocks : Math.ceil(has / 256), n = visible ? visible.count : has;
+        if (!chosen || chosen.length !== blocks || chosen.some((leaf, k) => leaf !== leaves[k])) {
+          chosen = leaves.slice(0, blocks);
+          if (blocks) device.queue.writeBuffer(leafBuffer, 0, chosen);
+        }
+        if (n === this.n) return;
+        this.n = n;
         this.across = Math.max(1, Math.min(blocks, 65535));
         this.down = Math.ceil(blocks / this.across);
-        params.forEach((b, pass) => device.queue.writeBuffer(b, 0, new Uint32Array([to, pass * 4, blocks, this.across])));
+        params.forEach((b, pass) => device.queue.writeBuffer(b, 0, new Uint32Array([n, pass * 4, blocks, this.across])));
       },
     };
   };
@@ -230,6 +247,7 @@ async function createGpuRenderer(software) {
         next.drawGroup = group(pointPipeline, [viewBuffer]);
       } else {
         // A soup that's still coming has room for all of itself.
+        next.centers = s.centers;
         next.sort = makeSort(s.capacity || s.count, owned);
         next.sort.add(s.centers, 0, s.count);
         if (s.kind === "soup") {
@@ -252,14 +270,14 @@ async function createGpuRenderer(software) {
           Object.assign(next, { poly, sh, atlas, over, opacity });
           const list = [viewBuffer, poly, sh, next.sort.sorted, atlas.createView({ dimension: "2d-array" }), over.createView({ dimension: "2d-array" }), opacity];
           next.drawGroup = group(soupPipeline, list);
-          next.opaqueGroup = unordered(opaquePipelines.soup, list);
+          next.opaqueGroup = group(opaquePipelines.soup, list);
           next.layerGroups = layerPipelines.soup.map(p => group(p, list));
         } else {
           const splat = storage(s.splat.subarray(0, s.count * 16)), sh = storage(s.sh.subarray(0, s.count * s.shTexels * 4));
           owned.push(splat, sh);
           const list = [viewBuffer, splat, sh, next.sort.sorted];
           next.drawGroup = group(splatPipeline, list);
-          next.opaqueGroup = unordered(opaquePipelines.splats, list);
+          next.opaqueGroup = group(opaquePipelines.splats, list);
           next.layerGroups = layerPipelines.splats.map(p => group(p, list));
         }
       }
@@ -271,6 +289,8 @@ async function createGpuRenderer(software) {
       device.queue.writeBuffer(scene.poly, from * 96, s.poly, from * 24, (to - from) * 24);
       scene.sort.add(s.centers, from, to);
     },
+    // All of the springls or Gaussians, by the leaves of the tree that `visible` in what's drawn is about.
+    setLeaves(items) { scene.sort.reorder(scene.centers, items); },
     addPage(layer, bitmap) {
       device.queue.copyExternalImageToTexture({ source: bitmap }, { texture: scene.atlas, origin: [0, 0, layer], premultipliedAlpha: false }, [bitmap.width, bitmap.height]);
     },
@@ -287,6 +307,7 @@ async function createGpuRenderer(software) {
     // The last draw's order, far to near (for checking the sort).
     async order() {
       if (!scene || !scene.sort) return null;
+      if (!scene.sort.n) return new Uint32Array(0);
       const n = scene.sort.n, b = device.createBuffer({ size: n * 4, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST });
       const e = device.createCommandEncoder();
       e.copyBufferToBuffer(scene.sort.sorted, 0, b, 0, n * 4);
@@ -309,6 +330,7 @@ async function createGpuRenderer(software) {
         target = { width: v.W, height: v.H, texture, depth, view: texture.createView(), depthView: depth.createView(),
           group: group(resolvePipeline, [viewBuffer, texture.createView()]) };
       }
+      if (scene && scene.sort) scene.sort.choose(v.visible);
       const f = new Float32Array(60), u = new Uint32Array(f.buffer);
       f.set([v.R[0], v.R[1], v.R[2], 0, v.R[3], v.R[4], v.R[5], 0, v.R[6], v.R[7], v.R[8], 0, ...v.T, 0, ...v.eye, 0, ...v.lens,
         v.W, v.H, v.sigma, v.exponent, v.blur, v.opacity, v.beyond, v.bases, ...v.j, v.mode,
@@ -327,13 +349,13 @@ async function createGpuRenderer(software) {
         scene.version = v.cut.version;
       }
       const encoder = device.createCommandEncoder();
-      const sort = scene && !v.opaque && scene.sort;
-      if (sort) {
-        const p = encoder.beginComputePass(timing ? { timestampWrites: { querySet, beginningOfPassWriteIndex: 0, endOfPassWriteIndex: 1 } } : {});
+      const listed = scene && scene.sort && scene.sort.n ? scene.sort : null, sort = v.opaque ? null : listed;
+      if (listed) {
+        const p = encoder.beginComputePass(timing && sort ? { timestampWrites: { querySet, beginningOfPassWriteIndex: 0, endOfPassWriteIndex: 1 } } : {});
         p.setPipeline(keysPipeline);
-        p.setBindGroup(0, sort.keysGroup);
-        p.dispatchWorkgroups(sort.across, sort.down);
-        for (const q of sort.passes) {
+        p.setBindGroup(0, listed.keysGroup);
+        p.dispatchWorkgroups(listed.across, listed.down);
+        if (sort) for (const q of sort.passes) { // unsorted, the keys' own order will do
           p.setPipeline(countPipeline);
           p.setBindGroup(0, q.count);
           p.dispatchWorkgroups(sort.across, sort.down);
@@ -375,10 +397,11 @@ async function createGpuRenderer(software) {
           pass.setBindGroup(0, scene.drawGroup);
           scene.vertexBuffers.forEach((vb, k) => pass.setVertexBuffer(k, vb));
           pass.draw(4, scene.count);
+        } else if (!listed) { // none in view
         } else if (v.opaque) {
           pass.setPipeline(opaquePipelines[scene.kind]);
           pass.setBindGroup(0, scene.opaqueGroup);
-          pass.draw(4, scene.sort.n);
+          pass.draw(4, listed.n);
         } else if (!shaded) {
           pass.setPipeline(scene.kind === "soup" ? soupPipeline : splatPipeline);
           pass.setBindGroup(0, scene.drawGroup);

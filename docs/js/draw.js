@@ -1,7 +1,7 @@
 // Drawing: what each frame is drawn with, and when there is something new to draw.
 "use strict";
 
-const settings = { mode: 0, outline: false, lineWidth: -1, pointSize: 0, pointShape: 0, spin: false, spinSpeed: 5, normalize: true, fill: 4, frustums: true, depthFrustums: false, frustumSize: 0, orbitPath: false, cells: false, harmonics: true, degree: 3, overflow: true, opacity: 1, blur: 0.3, background: [0, 0, 0], scale: 1, adapt: true,
+const settings = { mode: 0, outline: false, lineWidth: -1, pointSize: 0, pointShape: 0, spin: false, spinSpeed: 5, normalize: true, fill: 4, frustums: true, depthFrustums: false, frustumSize: 0, orbitPath: false, cells: false, harmonics: true, degree: 3, overflow: true, opacity: 1, blur: 0.3, background: [0, 0, 0], scale: 1, adapt: true, cull: true,
   meshletOutline: true, uvGrid: false, uvCells: 16, lodAuto: true, lodError: 1, lodLevel: 0, lodSweep: false };
 // `dirty` when the view has to be drawn again now, `grown` when it's only that more of its file has come.
 let renderer = null, scene = null, dirty = true, grown = false, frames = [];
@@ -33,6 +33,7 @@ function projection() {
 }
 
 // Gaps fill once the view has been the same for this long, in milliseconds, unless they fill in every frame.
+let inView = null; // how many quads or Gaussians the last draw had left, of those that a tree was made for
 function draw(quality = FullQuality) {
   if (!renderer) return;
   resize(quality.scale);
@@ -52,7 +53,7 @@ function draw(quality = FullQuality) {
   showLegend();
   const dithers = quality.opaque && s && (soup || s.kind === "splats");
   const blurs = soup && renderer.keepsCoverage && mode === 0 && !settings.outline && !settings.cells;
-  renderer.draw({
+  const view = {
     normalize: soup && settings.normalize,
     opaque: dithers,
     pictureBlur: dithers && renderer.keepsCoverage && !settings.outline && !settings.cells ? Math.max(blurs ? s.pictureBlur : 0, 0.5) : blurs ? s.pictureBlur * quality.scale : 0, // dithering needs some
@@ -66,7 +67,10 @@ function draw(quality = FullQuality) {
     depthRange: s && mode === 3 ? depthRange(s, R, T) : soup && mode === QuadViews.area ? areaRange(s) : [0, 1],
     linePixels: 2 * W / (canvas.clientWidth || W), // 2 of the page's pixels
     near: s ? s.bounds.size * 1e-3 : capture ? capture.size * 1e-3 : 0.01, lineWidth: lineWidthOf(s), pointRadius: pointRadiusOf(s), pointShape: settings.pointShape, hasColors: !!(s && s.hasColors), overStep: s && s.overStep || 1 / 255,
-  });
+  };
+  view.visible = settings.cull && s && s.bvh ? visibleLeaves(s, view, view.opaque) : null; // null: all
+  inView = view.visible ? view.visible.count : null;
+  renderer.draw(view);
 }
 
 // The camera the meshlets are chosen for: the view's, until it's frozen.

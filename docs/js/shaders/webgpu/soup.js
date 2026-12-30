@@ -31,12 +31,7 @@ struct Out {
 fn vertexMain(@builtin(vertex_index) vertex: u32, @builtin(instance_index) instance: u32) -> Out {
   var o: Out;
   o.position = vec4f(2.0, 2.0, 2.0, 1.0); // culled until it's known to show
-#ifdef OPAQUE
-  let base = instance * 6u; // in any order
-#endif
-#ifndef OPAQUE
   let base = order[instance] * 6u;
-#endif
   let t0 = poly[base];
   let center = t0.xyz;
   let o0 = poly[base + 1u].xyz;

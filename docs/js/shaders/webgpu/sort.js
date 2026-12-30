@@ -1,19 +1,23 @@
 // The depth sort: its keys, then a radix sort of them.
 "use strict";
 Shaders["gpu-keys"] = `
-// Each springl's or Gaussian's sort key: its center's camera depth, as bits that sort far to near.
+// Each springl's or Gaussian's sort key: its center's camera depth, as bits that sort far to near. Those of the leaves in view, a
+// workgroup each: 256 centers from 256 times the leaf's number, with their own numbers, as bits, in w.
 @group(0) @binding(0) var<uniform> V: View;
 @group(0) @binding(1) var<storage, read> centers: array<vec4f>;
 @group(0) @binding(2) var<storage, read_write> keys: array<u32>;
 @group(0) @binding(3) var<storage, read_write> values: array<u32>;
+@group(0) @binding(4) var<storage, read> leaves: array<u32>;
 @compute @workgroup_size(256)
 fn main(@builtin(workgroup_id) group: vec3u, @builtin(local_invocation_index) t: u32) {
-  let i = (group.y * V.counts.y + group.x) * 256u + t;
+  let block = group.y * V.counts.y + group.x;
+  let i = block * 256u + t;
   if (i >= V.counts.x) { return; }
-  let bits = bitcast<u32>(dot(V.r2.xyz, centers[i].xyz) + V.t.z);
+  let center = centers[leaves[block] * 256u + t];
+  let bits = bitcast<u32>(dot(V.r2.xyz, center.xyz) + V.t.z);
   let ordered = select(bits | 0x80000000u, ~bits, (bits & 0x80000000u) != 0u); // ascending like the floats
   keys[i] = ~ordered;                                                         // so ascending keys go far to near
-  values[i] = i;
+  values[i] = bitcast<u32>(center.w);
 }
 `;
 Shaders["gpu-radix"] = `

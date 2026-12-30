@@ -27,11 +27,9 @@ uvec4 fetchSh(int i) { return texelFetch(uShHalf, ivec2(i % uDataWidth, i / uDat
 void cull() { gl_Position = vec4(2.0, 2.0, 2.0, 1.0); }
 
 void main() {
+  int id = int(aId), base = id * 4; // dithered, in any order: each is tested at its center's depth
 #ifdef OPAQUE
-  int id = gl_InstanceID, base = id * 4; // in any order: each is tested at its center's depth, which they're otherwise sorted by
   vOwn = float(id & 4095);
-#else
-  int id = int(aId), base = id * 4;
 #endif
   vec4 a0 = fetch(base), a1 = fetch(base + 1), a2 = fetch(base + 2), a3 = fetch(base + 3);
   vec3 t = uR * a0.xyz + uT;

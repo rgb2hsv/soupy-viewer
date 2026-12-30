@@ -51,6 +51,6 @@ function showStats() {
   const ms = v => v == null ? "—" : `${v.toFixed(2)} ms`, gpu = renderer.name === "WebGPU";
   const rows = [["Renderer", renderer.name], ["Depth sort", renderer.sorting], ["Blending", renderer.blending], ["Canvas", `${canvas.width} × ${canvas.height}`],
     [gpu ? "Sort (GPU)" : "Sort (CPU)", ms(renderer.stats.sortMs)], ["Draw (GPU)", ms(renderer.stats.drawMs)],
-    ["Redraws", `${fps.toFixed(0)} /s`], ...(scene ? [["Drawn with", drawnWith.says]] : [])];
+    ["Redraws", `${fps.toFixed(0)} /s`], ...(scene && inView != null ? [["Drawn", `${inView.toLocaleString()} of ${scene.count.toLocaleString()}`]] : []), ...(scene ? [["Drawn with", drawnWith.says]] : [])];
   $("stats").innerHTML = rows.map(([k, v]) => `<dt title="${k}">${k}</dt><dd title="${v}">${v}</dd>`).join("");
 }

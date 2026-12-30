@@ -21,12 +21,7 @@ struct Out {
 fn vertexMain(@builtin(vertex_index) vertex: u32, @builtin(instance_index) instance: u32) -> Out {
   var o: Out;
   o.position = vec4f(2.0, 2.0, 2.0, 1.0);
-#ifdef OPAQUE
-  let id = instance; // in any order: each is tested at its center's depth, which they're otherwise sorted by
-#endif
-#ifndef OPAQUE
-  let id = order[instance];
-#endif
+  let id = order[instance]; // dithered, in any order: each is tested at its center's depth
   o.own = f32(id & 4095u);
   let base = id * 4u;
   let a0 = splat[base];

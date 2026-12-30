@@ -100,15 +100,34 @@ function createGlRenderer() {
   };
 
   // Far to near: a radix sort of the camera depths (the trainer sorts by its corners' mean depth: the center's).
+  // The scene's springls or Gaussians that are in view, into its order: those of the leaves, or all.
+  const listVisible = visible => {
+    const { order, items } = scene;
+    if (!visible) {
+      for (let p = 0; p < scene.n; p++) order[p] = p;
+      scene.shown = scene.n;
+      return;
+    }
+    let to = 0;
+    for (let k = 0; k < visible.blocks; k++) {
+      const from = visible.leaves[k] * LeafSize, end = Math.min(items.length, from + LeafSize);
+      for (let i = from; i < end; i++) order[to++] = items[i];
+    }
+    scene.shown = to;
+  };
+  const giveOrder = () => {
+    gl.bindBuffer(gl.ARRAY_BUFFER, idBuffer);
+    gl.bufferSubData(gl.ARRAY_BUFFER, 0, scene.order, 0, scene.shown);
+  };
   const sortByDepth = (R, T) => {
-    const t0 = performance.now(), n = scene.n, c = scene.centers, keys = scene.keys, f = new Float32Array(1), u = new Uint32Array(f.buffer);
-    for (let p = 0; p < n; p++) {
+    const t0 = performance.now(), n = scene.shown, c = scene.centers, keys = scene.keys, f = new Float32Array(1), u = new Uint32Array(f.buffer);
+    let from = scene.order, to = scene.scratch;
+    for (let i = 0; i < n; i++) {
+      const p = from[i];
       f[0] = R[6] * c[p * 3] + R[7] * c[p * 3 + 1] + R[8] * c[p * 3 + 2] + T[2];
       const b = u[0];
       keys[p] = ~(b & 0x80000000 ? ~b : b | 0x80000000) >>> 0;
     }
-    let from = scene.order, to = scene.scratch;
-    for (let p = 0; p < n; p++) from[p] = p;
     const count = new Uint32Array(2048);
     for (let shift = 0; shift < 32; shift += 11) {
       count.fill(0);
@@ -118,8 +137,7 @@ function createGlRenderer() {
       [from, to] = [to, from];
     }
     if (from !== scene.order) { scene.scratch = scene.order; scene.order = from; }
-    gl.bindBuffer(gl.ARRAY_BUFFER, idBuffer);
-    gl.bufferSubData(gl.ARRAY_BUFFER, 0, scene.order);
+    giveOrder();
     return performance.now() - t0;
   };
   // Every uniform a program has, from the view; those it doesn't use are left out.
@@ -202,7 +220,7 @@ function createGlRenderer() {
     gl.enable(gl.BLEND);
     gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA); // far to near: "over", premultiplied
     gl.bindVertexArray(instances);
-    gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, scene.n);
+    gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, scene.shown);
     gl.disable(gl.BLEND);
     gl.disable(gl.DEPTH_TEST);
   };
@@ -316,6 +334,8 @@ function createGlRenderer() {
       writeTexels(scene.poly, scene.dataWidth, from * 6, s.poly.subarray(from * 24, to * 24));
       scene.n = to;
     },
+    // All of the springls or Gaussians, by the leaves of the tree that `visible` in what's drawn is about.
+    setLeaves(items) { scene.items = items; },
     addPage(layer, bitmap) {
       unpackPlainly();
       gl.bindTexture(gl.TEXTURE_2D_ARRAY, scene.atlas);
@@ -367,8 +387,8 @@ function createGlRenderer() {
       }
       if (scene) {
         const program = programs[scene.kind];
-        if (v.opaque) stats.sortMs = null;
-        else if (scene.kind === "soup" || scene.kind === "splats") stats.sortMs = sortByDepth(v.R, v.T); // the draw's own time isn't known without timer queries
+        if (scene.order) listVisible(v.visible);
+        if (v.opaque) { giveOrder(); stats.sortMs = null; } else if (scene.order) stats.sortMs = sortByDepth(v.R, v.T); // the draw's own time isn't known without timer queries
         if (scene.kind === "mesh" || scene.kind === "meshlets" || scene.kind === "points") {
           gl.useProgram(program.program);
           setUniforms(program, v);
@@ -402,7 +422,7 @@ function createGlRenderer() {
             gl.enable(gl.DEPTH_TEST);
             gl.depthFunc(gl.LESS);
             gl.bindVertexArray(instances);
-            gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, scene.n);
+            gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, scene.shown);
             gl.disable(gl.DEPTH_TEST);
           } else if (floatTarget && (v.mode === 1 || v.mode === 2)) drawShaded(v); else drawBlended(program, v);
         }
