@@ -4,7 +4,10 @@
 #include "capture.hpp"
 #include "check.hpp"
 #include "collect.hpp"
+#include "json.hpp"
 #include "pool.hpp"
+
+#include <random>
 
 using namespace soupy;
 
@@ -130,6 +133,22 @@ static void words()
     check(has(errorOf([&] { fromDisk(folder.path("gone.ply"), "gone.ply"); }), "gone.ply") && has(errorOf([&] { fromDisk(folder.path(""), ""); }), "folder"), "a file that isn't there, or is a folder");
 }
 
+// 17 digits say exactly which double it is, so reading them must give that one.
+static void jsonNumbers()
+{
+    std::mt19937_64 random(1);
+    size_t wrong = 0;
+    std::string first;
+    for (int k = 0; k < 20000; k++) {
+        const double v = (double(random() >> 11) / 9007199254740992.0 - 0.5) * std::pow(10., k % 40 - 20);
+        const std::string text = format("[%.17g]", v);
+        const rapidjson::Document read = parseJson(bytesOf(text), "n.json");
+        const double got = read[0].GetDouble();
+        if (got != v && !wrong++) first = text + " gave " + format("%.17g", got);
+    }
+    check(!wrong, "JSON's numbers are read exactly", format("%zu wrong: ", wrong) + first);
+}
+
 static std::shared_ptr<Metadata> metadata(const std::string &text, const std::string &name = "m.json")
 {
     Collect c;
@@ -219,6 +238,7 @@ int main()
     trees();
     adapting();
     words();
+    jsonNumbers();
     cameras();
     return report("logic");
 }

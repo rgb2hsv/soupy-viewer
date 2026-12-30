@@ -15,7 +15,7 @@ cmake -S cpp -B cpp/build
 cmake --build cpp/build --config Release --parallel
 ```
 
-It's built and tested on Linux with GCC 15 and Clang 21, and on Windows with MSVC 2022, whose programs are in `cpp/build/Release`; there, `ctest` needs `-C Release`.
+It's built and tested on Linux with GCC 15 and Clang 21, and on Windows with MSVC 2022 and 2026, whose programs are in `cpp/build/Release`; there, `ctest` needs `-C Release`.
 
 ## Using it
 

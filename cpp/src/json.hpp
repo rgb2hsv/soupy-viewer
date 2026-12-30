@@ -6,6 +6,17 @@
 #define CEREAL_RAPIDJSON_ASSERT(x) ((x) ? static_cast<void>(0) : throw std::runtime_error("The JSON isn't laid out as expected"))
 #define CEREAL_RAPIDJSON_ASSERT_THROWS 1
 #define CEREAL_RAPIDJSON_HAS_STDSTRING 1
+// Visual Studio 2026's compiler (19.50) leaves out a shift when it optimizes StrtodDiyFp, and most numbers of 17 digits are then read wrong:
+// 1.0000000000000002 as 1.5. So those functions aren't optimized there. The test `logic` reads such numbers.
+#if defined(_MSC_VER) && _MSC_VER >= 1950 && !defined(__clang__)
+#include <cereal/external/rapidjson/rapidjson.h>
+#include <climits>
+#include <intrin.h>
+#include <limits>
+#pragma optimize("", off)
+#include <cereal/external/rapidjson/internal/strtod.h>
+#pragma optimize("", on)
+#endif
 #include <cereal/external/rapidjson/document.h>
 #include <cereal/external/rapidjson/error/en.h>
 #include <cereal/external/rapidjson/stringbuffer.h>
