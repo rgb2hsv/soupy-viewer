@@ -272,7 +272,5 @@ The qsoups, `*-soup-small.zsoup`, were compacted to about 40 MB each by antsy-li
   opens it at eye level, from a photo that shows the room's corner, with the floor level.
 - Dr Johnson, 263 photos of the Deep Blending scene: 438,396 quads (39 MB), 271,574 gsplats (9 MB) and a mesh (1.8 MB). Its metadata opens it at
   eye level, with the floor level.
-- Kids room, 188 rendered photos: 303,448 quads (39 MB), 86,017 gsplats (2.6 MB) and a mesh (14 MB). Its metadata opens it from its open side and turns
-  Fill gaps off. It isn't in the box; open it by its URL: <http://localhost:8000/?file=examples/kids_room-metadata.json>.
 - `metasphere.mlod` isn't in the box; open it by its URL: <http://localhost:8000/?file=examples/metasphere.mlod>. meshlet-viewer's `metasphere.ply` (132,524
   triangles) in 11 levels of detail, built by `meshlet-optimizer metasphere.ply -o metasphere.mlod`.
