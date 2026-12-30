@@ -1,7 +1,8 @@
 # soupy-viewer
 
-Soupy Viewer is a page with no dependencies, [`docs/index.html`](docs/index.html), that draws gsoup's scenes in a
-browser: `.zsoup` files, soup PLYs, gsplats (Gaussian splats), meshes, point clouds and meshlet hierarchies (`.mlod`). It uses WebGPU
+Soupy Viewer is a page that needs nothing else, [`docs/index.html`](docs/index.html), that draws gsoup's scenes in a
+browser: `.zsoup` files, soup PLYs, gsplats (Gaussian splats), meshes, point clouds and meshlet hierarchies (`.mlod`), and models in glTF
+2.0 (`.glb` and `.gltf`). It uses WebGPU
 when the browser has it, and WebGL2 otherwise (or with `?renderer=webgl`).
 
 ![The viewer with the garden example's qsoup open and the panel beside it, here as the desktop program](screenshot.jpg)
@@ -55,6 +56,26 @@ is within a number of pixels, or those of one level. The Level of detail section
 freezes the choice to look at it from elsewhere.
 
 antsy-library has this repo as a submodule, `external/soupy-viewer`.
+
+## glTF
+
+A `.glb` or `.gltf` opens with its materials, textures, lights, skins, morph targets and animations. A `.gltf`'s other files are found by
+its URL; from a disk, drop them with it, or drop their folder. The first of its animations starts playing, and the Animation section picks
+another, pauses it, sets its speed and goes to a time in it. Up is +y while one is open.
+
+- Without lights of its own, and with them too, a model is lit by a studio: a sky, a ground and three soft lamps. If the file has an environment map
+  (`EXT_lights_image_based`), that lights it instead, and is the background, unless Environment map is off. Its faces have to be PNG or JPEG.
+- See-through parts are blended far to near by their centers, each part as a whole, so those that go through one another may be in the wrong order.
+- These extensions are read: `KHR_lights_punctual`, `KHR_materials_emissive_strength`, `KHR_materials_pbrSpecularGlossiness`,
+  `KHR_materials_unlit`, `KHR_mesh_quantization`, `KHR_texture_basisu` (KTX2), `KHR_texture_transform`, `EXT_lights_image_based`,
+  `EXT_meshopt_compression`, `KHR_meshopt_compression` and `EXT_texture_webp`.
+- A file that requires another one, such as Draco's `KHR_draco_mesh_compression`, doesn't open, and the page says which. One that only uses it opens
+  without it: clearcoat and transmission, for example, don't show. Neither do a file's own cameras and material variants.
+
+Two decoders in `docs/js/vendor` run only for files that need them: [meshoptimizer](https://github.com/zeux/meshoptimizer)'s (MIT) and
+[Basis Universal](https://github.com/BinomialLLC/basis_universal)'s transcoder (Apache 2.0), for KTX2.
+
+`node tests/gltf.mjs` checks this in Chrome, with WebGL2 and WebGPU. `tests/gltf/make.mjs` makes its files.
 
 ## On the desktop
 
@@ -112,18 +133,18 @@ It helps most from inside a scene. With all of it in view, there's nothing to le
 
 ## Slow graphics cards
 
-If a scene takes longer than 1/30 of a second to draw while the camera moves, less is drawn, a step at a time, for as long as it moves:
+If a scene takes longer than 1/30 of a second to draw while the camera moves or a glTF plays, less is drawn, a step at a time, for as long as it moves:
 
-1. Quads and gsplats aren't sorted. The depth buffer decides what's in front, and what's see-through is dithered, and
+1. Quads, gsplats and the see-through parts of a glTF aren't sorted. The depth buffer decides what's in front, and what's see-through is dithered, and
    blurred by a pixel to even that out. There are no harmonics.
 2. Fewer pixels: 75%, then 50% of the width and height.
 3. For quads, no blending between their cells and no colors past 0 to 1.
 4. 35% of the width and height.
 
-Meshes, points and meshlets are opaque to begin with, so for them it's only fewer pixels.
+Meshes, points, meshlets and glTFs without see-through parts are opaque to begin with, so for them it's only fewer pixels.
 
-A step that doesn't make it faster is taken back, and so is one there's time for again. Once the camera stops (the drag ends or is held still, the
-keys are let go, Orbit is turned off), everything is drawn. So are saved images. "Drawn with", under Stats, says what's in use, and "Adapt while
+A step that doesn't make it faster is taken back, and so is one there's time for again. Once nothing plays and the camera stops (the drag ends or is held
+still, the keys are let go, Orbit is turned off), everything is drawn. So are saved images. "Drawn with", under Stats, says what's in use, and "Adapt while
 moving" turns it off. `node tests/adapt.mjs` checks it in Chrome.
 
 WebGPU that runs on the CPU, for want of a graphics card it can use, is passed over for WebGL2, unless the URL has `?renderer=webgpu`.
@@ -176,7 +197,7 @@ A `metadata.json` says how to open a scene, as antsy-library's `gsoup.SceneMetad
 
 - `cameras` is a `cameras.json`'s array, with at least one camera. The rest may be left out. So may `cameras`, in a file with only
   `scene` or `encodings`.
-- `scene` is the `.zsoup`, `.ply`, `.zply`, `.spz` or `.mlod` to open, by its path from the metadata's folder.
+- `scene` is the `.zsoup`, `.ply`, `.zply`, `.spz`, `.mlod`, `.glb` or `.gltf` to open, by its path from the metadata's folder.
 - `encodings` names all the files of the same scene, by what each has it as. The names are yours to pick. Without `scene`, the first
   is what opens. The examples' buttons pick from these.
 - `web` names other files for some of the `encodings`, which this page opens in their place: `{"qsoup": "garden-soup-small.zsoup"}` for one
@@ -188,9 +209,9 @@ A `metadata.json` says how to open a scene, as antsy-library's `gsoup.SceneMetad
   Reset view goes back there. For scenes with a side to see them from, such as a room with an open one. Without it, a scene with
   a pose opens from the first camera's side, at the distance and pitch that Orbit has.
 - `settings` sets the panel's controls, by their names: `{"fill": 0}` turns Fill gaps off. They last as long as the cameras do,
-  and then go back to what they were, unless you changed them. The names are `mode`, `outline`, `lineWidth`, `cells`,
-  `meshletOutline`, `pointShape`, `pointSize`, `harmonics`, `overflow`, `opacity`, `blur`, `normalize`, `fill`, `background` (as
-  `"#rrggbb"`), `depthFrustums`, `frustumSize`, `orbitPath`, `fov`, `spin` and `spinSpeed`; the values are the controls' own
+  and then go back to what they were, unless you changed them. The names are `mode`, `outline`, `lineWidth`, `lineColor`, `cells`,
+  `meshletOutline`, `pointShape`, `pointSize`, `harmonics`, `overflow`, `opacity`, `blur`, `normalize`, `fill`, `background` (it and
+  `lineColor` as `"#rrggbb"`), `depthFrustums`, `frustumSize`, `orbitPath`, `fov`, `spin` and `spinSpeed`; the values are the controls' own
   (`docs/index.html`), so `lineWidth`, `pointSize` and `frustumSize` are powers of 10.
 
 The cameras' frustums start hidden; the Cameras button shows them. `node tests/metadata.mjs` checks all this in Chrome.

@@ -60,10 +60,11 @@ std::shared_ptr<Metadata> loadFile(ByteSource &source, Sink &sink)
         sink.finished(through.rows, decoded, -1);
         return nullptr;
     } else if (start.size() == 5 && (start.substr(1) == "MLOD" || start.substr(1) == "DOLM")) scene = loadMlod(bytes, name); // after a byte for the byte order
+    else if (isGltf(bytes, name)) scene = loadGltf(bytes, source, sink);
     else if (first != std::string::npos && (text[first] == '[' || text[first] == '{')) return loadCameras(bytes, name);
     else if (text.starts_with("%YAM") || endsWith(lower(name), ".yml") || endsWith(lower(name), ".yaml")) return loadCalibration(bytes, name);
     else if (startOf(bytes, 40).starts_with("version https://git-lfs.github.com/spec/")) throw std::runtime_error(name + " is Git LFS's pointer to the file, not the file: git lfs pull gets it");
-    else throw std::runtime_error(name + " isn't a .zsoup or .zply (a zip), a .ply, an .spz, a .mlod, a cameras.json or an OpenCV calibration .yml");
+    else throw std::runtime_error(name + " isn't a .zsoup or .zply (a zip), a .ply, an .spz, a .mlod, a .glb or .gltf, a cameras.json or an OpenCV calibration .yml");
     if (zply) for (auto &[key, value] : scene->rows) if (key == "Size") value = megabytes(double(source.got)) + ", " + megabytes(double(size)) + " unzipped";
     sink.check();
     sink.stage("Uploading to the GPU", -1);

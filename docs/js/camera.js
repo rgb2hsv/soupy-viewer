@@ -30,7 +30,7 @@ function pose() {
 // For points, the spacing they'd have spread over a surface as wide as the scene (its box's diagonal over the root of
 // their number): finding neighbors would take longer than the rest of the load.
 function featureSize(s) {
-  if (s.kind === "meshlets") return s.edge || 1e-3;
+  if (s.kind === "meshlets" || s.kind === "model") return s.edge || 1e-3;
   if (s.kind === "points") return s.bounds.size / Math.sqrt(Math.max(1, s.count)) || 1e-3;
   const n = s.kind === "mesh" ? s.corners / 3 : s.count, every = Math.max(1, Math.floor(n / 20000)), v = [];
   for (let i = 0; i < n; i += every) {
@@ -72,7 +72,7 @@ function frame() {
   const b = scene ? scene.bounds : { mid: capture.center, size: 2 * capture.size };
   camera.target = b.mid;
   camera.distance = framed(b.size);
-  camera.yaw = -Math.PI / 2;
+  camera.yaw = scene && scene.kind === "model" && $("up").value === "y" ? Math.PI : -Math.PI / 2; // a glTF faces +z
   camera.pitch = 0.15;
 }
 // A COLMAP camera from the URL: its pose becomes the orbit's, around a point ahead of it.

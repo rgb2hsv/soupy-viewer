@@ -5,6 +5,14 @@ void main() { vec2 p = vec2(float((gl_VertexID << 1) & 2), float(gl_VertexID & 2
 `;
 Shaders["gl-resolve-fragment"] = `
 uniform sampler2D uImage;
+#ifdef ENVIRONMENT
+uniform sampler2D uPose;
+uniform mat3 uR;
+uniform vec4 uLens;
+uniform vec2 uSize;
+vec4 pose(int texel) { return texelFetch(uPose, ivec2(texel & 1023, texel >> 10), 0); }
+` + Shaders["gl-environment"] + `
+#endif
 uniform vec3 uBackground;
 uniform bool uNormalize;
 #ifdef FILL
@@ -14,7 +22,12 @@ out vec4 outColor;
 void main() {
   // Alpha is how much of the pixel is covered, and above 1 where the capture's cameras show.
   vec4 c = texelFetch(uImage, ivec2(gl_FragCoord.xy), 0);
-  vec3 color = c.rgb + max(1.0 - c.a, 0.0) * uBackground;
+  vec3 behind = uBackground;
+#ifdef ENVIRONMENT
+  vec2 at = vec2(gl_FragCoord.x, uSize.y - gl_FragCoord.y);
+  behind = encode(clamp(toneMap(environmentToward(transpose(uR) * vec3((at - uLens.zw) / uLens.xy, 1.0), 0.0)), 0.0, 1.0));
+#endif
+  vec3 color = c.rgb + max(1.0 - c.a, 0.0) * behind;
   if (uNormalize && c.a >= Covered && c.a < 1.0) color = c.rgb / c.a;
 #ifdef FILL
   vec4 fill = texelFetch(uFill, ivec2(gl_FragCoord.xy), 0);
@@ -38,7 +51,7 @@ void main() {
   float angle = length(t);
   if (angle > 1e-6) n = normalize(cos(angle) * n + sin(angle) / angle * t);
   vec2 parts = uCells || uOutline ? texelFetch(uParts, p, 0).xy : vec2(sum.a, 0.0);
-  outColor = vec4((uMode == 1 ? matcap(uR * n) : 0.5 + 0.5 * n) * parts.x + WireColor * parts.y, sum.a);
+  outColor = vec4((uMode == 1 ? matcap(uR * n) : 0.5 + 0.5 * n) * parts.x + uWireColor * parts.y, sum.a);
 }
 `;
 Shaders["gl-blur-fragment"] = `

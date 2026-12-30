@@ -1,17 +1,31 @@
 // Opening files: from the menu, a disk or a URL, with how far they are.
 "use strict";
 
-// Everything but a zip (a .zsoup or .zply), by its first bytes, once it's all here: a .ply, an .spz, a .mlod or cameras. An .spz calls show(scene, what's
-// next, fraction) with what it has so far, before it's done.
-async function load(buffer, name, show) {
+// Everything but a zip (a .zsoup or .zply), by its first bytes, once it's all here: a .ply, an .spz, a .mlod, a glTF or cameras. An .spz calls show(scene, what's
+// next, fraction) with what it has so far, before it's done. `beside(uri)` gives a file that goes with it.
+async function load(buffer, name, show, beside) {
   const head = new TextDecoder("latin1").decode(new Uint8Array(buffer, 0, Math.min(5, buffer.byteLength)));
   if (head.startsWith("ply")) return loadPly(buffer, name);
   const [b0, b1] = new Uint8Array(buffer, 0, Math.min(2, buffer.byteLength));
   if ((b0 === 0x1f && b1 === 0x8b) || head.startsWith("NGSP")) return loadSpz(buffer, name, show); // gzip, or unzipped already (or version 4)
   if (head.slice(1) === "MLOD" || head.slice(1) === "DOLM") return loadMlod(buffer, name); // after a byte for the byte order
+  const gltf = gltfOf(buffer, name);
+  if (gltf) return loadGltf(gltf, name, buffer.byteLength, uri => besideOf(uri, name, beside));
   if (/^\s*[[{]/.test(head.replace("\u00ef\u00bb\u00bf", ""))) return loadCameras(buffer, name); // after a byte order mark, if any
   if (head.replace("\u00ef\u00bb\u00bf", "").startsWith("%YAM") || /\.ya?ml$/i.test(name)) return loadCalibration(buffer, name);
-  throw new Error(`${name} isn't a .zsoup or .zply (a zip), a .ply, an .spz, a .mlod, a cameras.json or an OpenCV calibration .yml`);
+  throw new Error(`${name} isn't a .zsoup or .zply (a zip), a .ply, an .spz, a .mlod, a .glb or .gltf, a cameras.json or an OpenCV calibration .yml`);
+}
+
+// The bytes that a glTF's URI stands for: those in it, or a file's beside it.
+async function besideOf(uri, name, beside) {
+  const own = /^data:[^,]*?(;base64)?,/i.exec(uri);
+  if (own) {
+    const text = decodeURIComponent(uri.slice(own[0].length));
+    return own[1] ? Uint8Array.from(atob(text), c => c.charCodeAt(0)).buffer : Uint8Array.from(text, c => c.charCodeAt(0)).buffer;
+  }
+  const bytes = beside && await beside(uri);
+  if (!bytes) throw new Error(`${name} needs ${decodeURIComponent(uri)}: open them together, or drop their folder`);
+  return bytes;
 }
 
 // name, then the stage; fraction 0..1, or null for a stage that can't say how far it is (the bar slides).
@@ -47,14 +61,50 @@ function showComing(source) {
   showProgress(source.name, `${source.verb} ${source.soFar()}`, source.total > 0 ? source.got / source.total : null);
 }
 
-// Several files at once: a scene and its capture's cameras.
+// Several files at once: a scene and its capture's cameras, or a glTF and the files that go with it.
 async function openFiles(files) {
+  const model = files.find(f => ModelName.test(f.name));
+  if (model) { await openFile(model, besideIn(files, model)); return; }
   const cameras = files.filter(f => CamerasName.test(f.name)), scenes = files.filter(f => !cameras.includes(f));
   if (scenes.length) await openFile(scenes[0]);
   if (cameras.length && !(scenes.length && $("error").textContent)) await openFile(cameras[0]);
 }
 
-const openFile = f => open(() => new ByteSource(f.stream(), { name: f.name, total: f.size }), f.name);
+const openFile = (f, beside = null) => open(() => new ByteSource(f.stream(), { name: f.name, total: f.size }), f.name, { beside });
+// Where a file was in the folder it was dropped or picked with.
+const pathOf = f => f.path_ || f.webkitRelativePath || f.name;
+// Finds what a glTF names among the files it came with: by where that is from the glTF, or, as a page isn't always told, by name.
+const besideIn = (files, model) => async uri => {
+  const path = [];
+  for (const part of [...pathOf(model).split("/").slice(0, -1), ...decodeURIComponent(uri).split("/")]) { if (part === "..") path.pop(); else if (part && part !== ".") path.push(part); }
+  const found = files.find(f => pathOf(f) === path.join("/")) || files.find(f => f.name === path[path.length - 1]);
+  return found ? found.arrayBuffer() : null;
+};
+// The files of a drop, with those in the folders that were dropped.
+async function droppedFiles(data, onDisk = location.protocol === "file:") {
+  // All now: later they're gone. For a page from a disk, Chrome reads folders only by their handles; it refuses those of more places, so
+  // other pages go by the entries.
+  const items = [...data.items], files = [...data.files], entries = items.map(i => i.webkitGetAsEntry && i.webkitGetAsEntry());
+  if (!entries.some(e => e && e.isDirectory)) return files;
+  const all = [], from = f => new Promise((resolve, reject) => f(resolve, reject));
+  if (onDisk && items[0].getAsFileSystemHandle) {
+    const walk = async (handle, path) => {
+      if (all.length >= 4096) return; // not all of a disk
+      if (handle.kind === "file") all.push(Object.assign(await handle.getFile(), { path_: path + handle.name }));
+      else for await (const h of handle.values()) await walk(h, `${path}${handle.name}/`);
+    };
+    for (const h of await Promise.all(items.map(i => i.getAsFileSystemHandle()))) if (h) await walk(h, "");
+    return all;
+  }
+  const walk = async (entry, path) => {
+    if (all.length >= 4096) return; // not all of a disk
+    if (entry.isFile) { all.push(Object.assign(await from((y, n) => entry.file(y, n)), { path_: path + entry.name })); return; }
+    const reader = entry.createReader();
+    for (let some; (some = await from((y, n) => reader.readEntries(y, n))).length;) for (const e of some) await walk(e, `${path}${entry.name}/`);
+  };
+  for (const e of entries) if (e) await walk(e, "");
+  return all;
+}
 
 // `own`: the scene's metadata, if it's what named the file. Metadata opens the scene it names, or the one it has as `encoding`,
 // unless `alone`.
@@ -65,7 +115,11 @@ async function openUrl(url, own = null, alone = false, encoding = null) {
     const r = await fetch(example ? exampleSource(name) : url);
     if (!r.ok) throw new Error(`${url}: ${r.status} ${r.statusText}`);
     return new ByteSource(r.body, { name, total: Number(r.headers.get("Content-Length")) || 0, verb: "Downloading" });
-  }, name, { url: at, example, alone, encoding, metadata: own || (example && !CamerasName.test(name) ? exampleMetadata(name) : null) }); // at the same time
+  }, name, { url: at, example, alone, encoding, beside: async uri => {
+    const r = await fetch(new URL(uri, at));
+    if (!r.ok) throw new Error(`${uri}, which ${name} needs: ${r.status} ${r.statusText}`);
+    return r.arrayBuffer();
+  }, metadata: own || (example && !CamerasName.test(name) ? exampleMetadata(name) : null) }); // at the same time
 }
 
 const exampleUrl = file => new URL(`examples/${encodeURIComponent(file)}`, location.href).href;
@@ -143,7 +197,14 @@ function showExample(coming = null) {
 // don't stop one that's still coming, unless they're to open another.
 let opening = 0;
 const Superseded = new Error("another file was opened");
-const CamerasName = /\.(json|ya?ml)$/i;
+const CamerasName = /\.(json|ya?ml)$/i, ModelName = /\.(gltf|glb)$/i;
+// A glTF's up is +y. What the menu said before one was opened comes back with the next file that isn't, unless it was changed since.
+let upBefore = null;
+function setUpFor(s) {
+  const up = $("up");
+  if (s && s.kind === "model") { if (upBefore === null && up.value !== "y" && up.value !== "capture") { upBefore = up.value; up.value = "y"; } }
+  else if (upBefore !== null) { if (up.value !== "capture") up.value = upBefore; upBefore = null; }
+}
 
 // The tree that what's in view is found by, once all of the quads or Gaussians are in.
 function makeTree(s) {
@@ -153,8 +214,8 @@ function makeTree(s) {
 }
 
 // Opens a file's bytes: an ArrayBuffer, or a function that gives a ByteSource; with its URL if it has one, and the metadata that
-// goes with it (or a promise of that).
-async function open(from, name, { url = null, example = false, alone = false, metadata = null, encoding = null } = {}) {
+// goes with it (or a promise of that). `beside(uri)` gives a file that it names.
+async function open(from, name, { url = null, example = false, alone = false, metadata = null, encoding = null, beside = null } = {}) {
   const ticket = CamerasName.test(name) && !encoding ? opening : ++opening, current = () => { if (ticket !== opening) throw Superseded; };
   let source = null, own = null; // own: the metadata
   $("error").textContent = "";
@@ -168,6 +229,7 @@ async function open(from, name, { url = null, example = false, alone = false, me
     if (first) Object.assign(s, { bounds: first.bounds, feature: first.feature });
     else { s.bounds = s.bounds || bounds(s); s.feature = featureSize(s); }
     renderer.upload(s);
+    if (s.model) for (const t of s.model.textures) if (t.image) { if (t.image.bitmap) t.image.bitmap.close(); t.image = null; } // the graphics card has them
     if (first && first.bvh && first.centers === s.centers) s.bvh = first.bvh;
     makeTree(s);
     s.example = example;
@@ -177,7 +239,7 @@ async function open(from, name, { url = null, example = false, alone = false, me
     showModes(s);
     if (!first) {
       first = s;
-      adapter.reset(s.kind);
+      adapter.reset(adaptsAs(s));
       showExample();
     }
     if (opens && !swaps) {
@@ -193,8 +255,10 @@ async function open(from, name, { url = null, example = false, alone = false, me
         if (cameras && !same) showFrustums(false, true);
         if (cameras || capture) setCapture(cameras);
       }
+      setUpFor(s);
       camera.up = upOf($("up").value);
       frame();
+      startPlaying(s);
       if (capture) showCapture();
       const params = new URLSearchParams(location.search);
       if (params.has("camera")) {
@@ -247,7 +311,7 @@ async function open(from, name, { url = null, example = false, alone = false, me
     current();
     showProgress(name, `Decoding ${mb(buffer.byteLength)}`, null);
     await painted();
-    const s = await (zply ? loadPly(buffer, name) : load(buffer, name, show));
+    const s = await (zply ? loadPly(buffer, name) : load(buffer, name, show, beside));
     if (zply) s.rows = s.rows.map(([k, v]) => k === "Size" ? [k, `${mb(source.got)}, ${mb(buffer.byteLength)} unzipped`] : [k, v]);
     current();
     if (s.kind === "cameras" || s.kind === "metadata") {
@@ -293,6 +357,8 @@ function clearScene() {
   scene = null;
   setSpin(false);
   if (capture) setCapture(null);
+  setUpFor(null);
+  startPlaying(null);
   camera.fixed = null;
   $("error").textContent = "";
   showExample();

@@ -28,3 +28,6 @@
 [submodule "cpp/external/zlib"]
 	path = cpp/external/zlib
 	url = https://github.com/madler/zlib.git
+[submodule "cpp/external/meshoptimizer"]
+	path = cpp/external/meshoptimizer
+	url = https://github.com/zeux/meshoptimizer.git

@@ -2,7 +2,7 @@
 "use strict";
 
 const settings = { mode: 0, outline: false, lineWidth: -1, pointSize: 0, pointShape: 0, spin: false, spinSpeed: 5, normalize: true, fill: 4, frustums: true, depthFrustums: false, frustumSize: 0, orbitPath: false, cells: false, harmonics: true, degree: 3, overflow: true, opacity: 1, blur: 0.3, background: [0, 0, 0], scale: 1, adapt: true, cull: true,
-  meshletOutline: true, uvGrid: false, uvCells: 16, lodAuto: true, lodError: 1, lodLevel: 0, lodSweep: false };
+  lineColor: null, environment: true, meshletOutline: true, uvGrid: false, uvCells: 16, lodAuto: true, lodError: 1, lodLevel: 0, lodSweep: false };
 // `dirty` when the view has to be drawn again now, `grown` when it's only that more of its file has come.
 let renderer = null, scene = null, dirty = true, grown = false, frames = [];
 
@@ -32,6 +32,16 @@ function projection() {
   return { ...pose(), lens: [f, f, 0.5 * W, 0.5 * H] };
 }
 
+// The wireframe's color until one is picked: black on meshlets, whose triangles have colors of their own.
+const lineColorAtFirst = s => s && s.kind === "meshlets" ? [0, 0, 0] : [0.35, 0.85, 1];
+const showLineColor = () => { $("lineColor").value = `#${(settings.lineColor || lineColorAtFirst(scene)).map(v => Math.round(v * 255).toString(16).padStart(2, "0")).join("")}`; };
+// Whether there's an environment map to show in place of the background's color, which needs what the scene covers to be known at the end.
+const hasEnvironment = s => !!(s && s.kind === "model" && s.model.environment && renderer.keepsCoverage);
+function showBackground() {
+  $("environmentRow").style.display = hasEnvironment(scene) ? "" : "none";
+  $("background").disabled = settings.environment && hasEnvironment(scene);
+}
+
 const DitherBlur = 1; // the least blur of a dithered picture, in the canvas's pixels: less leaves more grain, and more loses more detail than grain
 // Gaps fill once the view has been the same for this long, in milliseconds, unless they fill in every frame.
 let inView = null; // how many quads or Gaussians the last draw had left, of those that a tree was made for
@@ -52,7 +62,7 @@ function draw(quality = FullQuality) {
   // pixels, as it was in the photos'.
   const mode = settings.mode;
   showLegend();
-  const dithers = quality.opaque && s && (soup || s.kind === "splats");
+  const dithers = quality.opaque && s && (soup || s.kind === "splats" || mode === 0 && seesThrough(s));
   const blurs = soup && renderer.keepsCoverage && mode === 0 && !settings.outline && !settings.cells;
   const view = {
     normalize: soup && settings.normalize,
@@ -67,8 +77,10 @@ function draw(quality = FullQuality) {
     bases: s && settings.harmonics && !quality.opaque && !quality.plain ? (Math.min(settings.degree, s.shDegree) + 1) ** 2 : 1, shTexels: s && s.shTexels || 0,
     depthRange: s && mode === 3 ? depthRange(s, R, T) : soup && mode === QuadViews.area ? areaRange(s) : [0, 1],
     linePixels: 2 * W / (canvas.clientWidth || W), // 2 of the page's pixels
+    lineColor: settings.lineColor || lineColorAtFirst(s), environment: settings.environment && hasEnvironment(s),
     near: s ? s.bounds.size * 1e-3 : capture ? capture.size * 1e-3 : 0.01, lineWidth: lineWidthOf(s), pointRadius: pointRadiusOf(s), pointShape: settings.pointShape, hasColors: !!(s && s.hasColors), overStep: s && s.overStep || 1 / 255,
   };
+  if (s && s.kind === "model") poseIfMoved(s.model, clipOf(s), playback.time);
   view.visible = settings.cull && s && s.bvh ? visibleLeaves(s, view, view.opaque) : null; // null: all
   inView = view.visible ? view.visible.count : null;
   renderer.draw(view);
@@ -99,6 +111,7 @@ function loop(now) {
   }
   move(dt);
   sweep(dt);
+  play(dt);
   // More of a file that's still coming shows every 100 ms, or once the GPU has been free twice as long as the last draw took, so that
   // a slow one doesn't hold up the file.
   if (renderer.busy) busyAt = now;

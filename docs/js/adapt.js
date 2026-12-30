@@ -1,4 +1,4 @@
-// Adapting: while the camera moves, a scene that takes too long to draw is drawn with less, and in full again once it stops.
+// Adapting: while the camera moves or a model plays, a scene that takes too long to draw is drawn with less, and in full again once it stops.
 "use strict";
 
 const Budget = 1000 / 30; // what a frame may take, in milliseconds, while the camera moves
@@ -6,7 +6,7 @@ const Settled = 150;      // the camera has stopped if it hasn't moved for this 
 // What can be left out, in this order, each on top of those before it: sorting (the depth buffer decides what's in front, and
 // what's see-through is dithered) and the harmonics, then pixels, then the blend between texels and the colors past 0 to 1. `of`
 // says which kinds of scene have it; the others are opaque already, so for them it's only pixels.
-const Savings = [{ opaque: true, of: ["soup", "splats"], says: "depth buffer, no harmonics" }, { scale: 0.75 }, { scale: 0.5 }, { plain: true, of: ["soup"], says: "plain colors" }, { scale: 0.35 }];
+const Savings = [{ opaque: true, of: ["soup", "splats"], says: "depth buffer, no harmonics" }, { opaque: true, of: ["see-through model"], says: "depth buffer" }, { scale: 0.75 }, { scale: 0.5 }, { plain: true, of: ["soup"], says: "plain colors" }, { scale: 0.35 }];
 const FullQuality = { opaque: false, plain: false, scale: 1, says: "full" };
 
 // Decides from what frames take, given to took(), what `quality` the next one is drawn with.
@@ -58,6 +58,9 @@ function createAdapter(kind = "soup") {
   };
 }
 const adapter = createAdapter();
+// What a scene counts as there: a model without see-through materials has nothing to dither.
+const seesThrough = s => s.kind === "model" && s.model.draws.some(d => s.model.materials[d.material].mode === 2);
+const adaptsAs = s => s && (seesThrough(s) ? "see-through model" : s.kind);
 
 // Whether the camera is on the move: something moves it (a drag, keys, Orbit or the wheel), and it isn't just being held still.
 const motion = { was: "", movedAt: -Infinity, wheeledAt: -Infinity };
@@ -67,4 +70,7 @@ function cameraMoves(now) {
   const driven = drag || held.size || settings.spin && (scene || capture) || now - motion.wheeledAt < Settled;
   return !!driven && now - motion.movedAt < Settled;
 }
-const adapts = now => settings.adapt && scene && cameraMoves(now);
+const adapts = now => {
+  const moves = cameraMoves(now);
+  return settings.adapt && scene && (moves || plays());
+};

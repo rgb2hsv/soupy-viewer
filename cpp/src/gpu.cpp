@@ -40,6 +40,7 @@ Pipeline &Pipeline::operator=(Pipeline &&o) noexcept
     std::swap(layout, o.layout);
     std::swap(set, o.set);
     std::swap(point, o.point);
+    std::swap(stages, o.stages);
     std::swap(bindings, o.bindings);
     return *this;
 }
@@ -103,6 +104,7 @@ Gpu::~Gpu()
             vkDestroyCommandPool(device, b->pool, nullptr);
         }
         for (const VkSemaphore s : semaphores) vkDestroySemaphore(device, s, nullptr);
+        for (const auto &[how, s] : samplers) vkDestroySampler(device, s, nullptr);
         destroyViews();
         if (swapchain.handle) vkDestroySwapchainKHR(device, swapchain.handle, nullptr);
         vkDestroyDevice(device, nullptr);
@@ -182,7 +184,13 @@ void Gpu::createDevice()
     q.queueFamilyIndex = family;
     q.queueCount = 1;
     q.pQueuePriorities = &priority;
+    // What makes textures look better or take less, where there is any.
+    VkPhysicalDeviceFeatures has{}, uses{};
+    vkGetPhysicalDeviceFeatures(physical, &has);
+    uses.samplerAnisotropy = anisotropic = has.samplerAnisotropy;
+    uses.textureCompressionBC = readsBc7 = has.textureCompressionBC;
     VkPhysicalDeviceVulkan13Features features{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES};
+    features.shaderDemoteToHelperInvocation = VK_TRUE; // every card with 1.3 has these
     features.dynamicRendering = VK_TRUE;
     features.synchronization2 = VK_TRUE;
     features.maintenance4 = VK_TRUE;
@@ -194,6 +202,7 @@ void Gpu::createDevice()
     info.pQueueCreateInfos = &q;
     info.enabledExtensionCount = uint32_t(extensions.size());
     info.ppEnabledExtensionNames = extensions.data();
+    info.pEnabledFeatures = &uses;
     VK_CHECK(vkCreateDevice(physical, &info, nullptr, &device));
     volkLoadDevice(device);
     vkGetDeviceQueue(device, family, 0, &queue);
@@ -381,7 +390,7 @@ BufferPtr Gpu::buffer(VkDeviceSize size, VkBufferUsageFlags usage, Memory memory
     return b;
 }
 
-ImagePtr Gpu::image(uint32_t width, uint32_t height, VkFormat format, VkImageUsageFlags usage, uint32_t layers)
+ImagePtr Gpu::image(uint32_t width, uint32_t height, VkFormat format, VkImageUsageFlags usage, uint32_t layers, uint32_t levels, bool cube)
 {
     if (std::max(width, height) > properties.limits.maxImageDimension2D || layers > properties.limits.maxImageArrayLayers)
         throw std::runtime_error(soupy::format("A texture of %u × %u × %u is larger than this graphics card has", width, height, std::max(1u, layers)));
@@ -390,11 +399,13 @@ ImagePtr Gpu::image(uint32_t width, uint32_t height, VkFormat format, VkImageUsa
     i->width = width;
     i->height = height;
     i->layers = std::max(1u, layers);
+    i->levels = levels;
     VkImageCreateInfo info{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
+    info.flags = cube ? VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT : 0;
     info.imageType = VK_IMAGE_TYPE_2D;
     info.format = format;
     info.extent = {width, height, 1};
-    info.mipLevels = 1;
+    info.mipLevels = levels;
     info.arrayLayers = i->layers;
     info.samples = VK_SAMPLE_COUNT_1_BIT;
     info.usage = usage;
@@ -405,11 +416,29 @@ ImagePtr Gpu::image(uint32_t width, uint32_t height, VkFormat format, VkImageUsa
     VK_CHECK(vkBindImageMemory(device, i->image, i->memory, 0));
     VkImageViewCreateInfo view{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
     view.image = i->image;
-    view.viewType = layers ? VK_IMAGE_VIEW_TYPE_2D_ARRAY : VK_IMAGE_VIEW_TYPE_2D;
+    view.viewType = cube ? VK_IMAGE_VIEW_TYPE_CUBE : layers ? VK_IMAGE_VIEW_TYPE_2D_ARRAY : VK_IMAGE_VIEW_TYPE_2D;
     view.format = format;
-    view.subresourceRange = {VkImageAspectFlags(format == VK_FORMAT_D32_SFLOAT ? VK_IMAGE_ASPECT_DEPTH_BIT : VK_IMAGE_ASPECT_COLOR_BIT), 0, 1, 0, i->layers};
+    view.subresourceRange = {VkImageAspectFlags(format == VK_FORMAT_D32_SFLOAT ? VK_IMAGE_ASPECT_DEPTH_BIT : VK_IMAGE_ASPECT_COLOR_BIT), 0, levels, 0, i->layers};
     VK_CHECK(vkCreateImageView(device, &view, nullptr, &i->view));
     return i;
+}
+
+VkSampler Gpu::sampler(const Sampling &how)
+{
+    VkSampler &made = samplers[how];
+    if (made) return made;
+    VkSamplerCreateInfo info{VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
+    info.magFilter = how.smooth ? VK_FILTER_LINEAR : VK_FILTER_NEAREST;
+    info.minFilter = how.smoothSmaller ? VK_FILTER_LINEAR : VK_FILTER_NEAREST;
+    info.mipmapMode = how.blends ? VK_SAMPLER_MIPMAP_MODE_LINEAR : VK_SAMPLER_MIPMAP_MODE_NEAREST;
+    info.addressModeU = how.u;
+    info.addressModeV = how.v;
+    info.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+    info.maxLod = how.levels ? VK_LOD_CLAMP_NONE : 0.25f; // so that minFilter still counts
+    info.anisotropyEnable = anisotropic && how.slanted && how.smooth && how.smoothSmaller && how.blends && how.levels;
+    info.maxAnisotropy = std::min(8.f, properties.limits.maxSamplerAnisotropy);
+    VK_CHECK(vkCreateSampler(device, &info, nullptr, &made));
+    return made;
 }
 
 // ---------- Batches ----------
@@ -571,7 +600,7 @@ void Gpu::become(GpuImage &i, VkImageLayout layout, bool discard)
     b.newLayout = layout;
     b.srcQueueFamilyIndex = b.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
     b.image = i.image;
-    b.subresourceRange = {VkImageAspectFlags(i.format == VK_FORMAT_D32_SFLOAT ? VK_IMAGE_ASPECT_DEPTH_BIT : VK_IMAGE_ASPECT_COLOR_BIT), 0, 1, 0, i.layers};
+    b.subresourceRange = {VkImageAspectFlags(i.format == VK_FORMAT_D32_SFLOAT ? VK_IMAGE_ASPECT_DEPTH_BIT : VK_IMAGE_ASPECT_COLOR_BIT), 0, i.levels, 0, i.layers};
     VkDependencyInfo d{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
     d.imageMemoryBarrierCount = 1;
     d.pImageMemoryBarriers = &b;
@@ -604,16 +633,32 @@ void Gpu::copy(const GpuBuffer &from, const GpuBuffer &to, VkDeviceSize offset, 
     vkCmdCopyBuffer(cmd(), from.buffer, to.buffer, 1, &copy);
     barrier();
 }
-void Gpu::copy(const GpuBuffer &from, VkDeviceSize at, GpuImage &to, uint32_t layer, uint32_t width, uint32_t height)
+void Gpu::copy(const GpuBuffer &from, VkDeviceSize at, GpuImage &to, uint32_t layer, uint32_t width, uint32_t height, uint32_t level)
 {
     const VkImageLayout after = to.layout;
     become(to, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
     VkBufferImageCopy copy{};
     copy.bufferOffset = at;
-    copy.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, layer, 1};
+    copy.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, level, layer, 1};
     copy.imageExtent = {width, height, 1};
     vkCmdCopyBufferToImage(cmd(), from.buffer, to.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &copy);
     become(to, after == VK_IMAGE_LAYOUT_UNDEFINED ? VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL : after);
+}
+
+void Gpu::mipmaps(GpuImage &i)
+{
+    become(i, VK_IMAGE_LAYOUT_GENERAL);
+    for (uint32_t k = 1; k < i.levels; k++) {
+        const auto side = [&](uint32_t of, uint32_t level) { return int32_t(std::max(1u, of >> level)); };
+        VkImageBlit blit{};
+        blit.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, k - 1, 0, i.layers};
+        blit.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, k, 0, i.layers};
+        blit.srcOffsets[1] = {side(i.width, k - 1), side(i.height, k - 1), 1};
+        blit.dstOffsets[1] = {side(i.width, k), side(i.height, k), 1};
+        vkCmdBlitImage(cmd(), i.image, VK_IMAGE_LAYOUT_GENERAL, i.image, VK_IMAGE_LAYOUT_GENERAL, 1, &blit, VK_FILTER_LINEAR);
+        barrier();
+    }
+    become(i, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
 }
 
 void Gpu::zero(const GpuBuffer &b)
@@ -626,7 +671,7 @@ void Gpu::zero(GpuImage &i)
 {
     become(i, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, true);
     const VkClearColorValue none{};
-    const VkImageSubresourceRange all{VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, i.layers};
+    const VkImageSubresourceRange all{VK_IMAGE_ASPECT_COLOR_BIT, 0, i.levels, 0, i.layers};
     vkCmdClearColorImage(cmd(), i.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &none, 1, &all);
     become(i, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
 }
@@ -666,6 +711,7 @@ static VkDescriptorType typeOf(Binding b)
     case Binding::Uniform: return VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
     case Binding::Sampled: return VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE;
     case Binding::StorageImage: return VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
+    case Binding::Textured: return VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
     default: return VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
     }
 }
@@ -673,6 +719,7 @@ static void layOut(VkDevice device, Pipeline &p, std::vector<Binding> bindings, 
 {
     const VkShaderStageFlags stages = p.point == VK_PIPELINE_BIND_POINT_COMPUTE ? VK_SHADER_STAGE_COMPUTE_BIT : VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT;
     p.device = device;
+    p.stages = stages;
     p.bindings = std::move(bindings);
     std::vector<VkDescriptorSetLayoutBinding> list;
     for (size_t k = 0; k < p.bindings.size(); k++) if (p.bindings[k] != Binding::None) list.push_back({uint32_t(k), typeOf(p.bindings[k]), 1, stages, nullptr});
@@ -730,7 +777,7 @@ Pipeline Gpu::compute(const Shader &shader, std::vector<Binding> bindings, uint3
 Pipeline Gpu::graphics(const Drawing &d)
 {
     Pipeline p;
-    layOut(device, p, d.bindings, 0);
+    layOut(device, p, d.bindings, d.pushBytes);
     const Module vertex(device, d.vertex), fragment(device, d.fragment);
     const VkPipelineShaderStageCreateInfo stages[] = {vertex.stage(VK_SHADER_STAGE_VERTEX_BIT), fragment.stage(VK_SHADER_STAGE_FRAGMENT_BIT)};
     std::vector<VkVertexInputBindingDescription> buffers;
@@ -745,11 +792,12 @@ Pipeline Gpu::graphics(const Drawing &d)
     input.vertexAttributeDescriptionCount = uint32_t(attributes.size());
     input.pVertexAttributeDescriptions = attributes.data();
     VkPipelineInputAssemblyStateCreateInfo assembly{VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO};
-    assembly.topology = d.strip ? VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP : VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
+    assembly.topology = d.topology ? *d.topology : d.strip ? VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP : VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
     VkPipelineViewportStateCreateInfo viewport{VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO};
     viewport.viewportCount = viewport.scissorCount = 1;
     VkPipelineRasterizationStateCreateInfo raster{VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO};
     raster.lineWidth = 1;
+    raster.frontFace = VK_FRONT_FACE_COUNTER_CLOCKWISE;
     VkPipelineMultisampleStateCreateInfo samples{VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO};
     samples.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT;
     // Quads and Gaussians: far to near, "over", premultiplied; they don't write depth, and are tested only against the
@@ -766,9 +814,9 @@ Pipeline Gpu::graphics(const Drawing &d)
     VkPipelineColorBlendStateCreateInfo blending{VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO};
     blending.attachmentCount = 1;
     blending.pAttachments = &blend;
-    const VkDynamicState dynamics[] = {VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR};
+    const VkDynamicState dynamics[] = {VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR, VK_DYNAMIC_STATE_CULL_MODE, VK_DYNAMIC_STATE_FRONT_FACE};
     VkPipelineDynamicStateCreateInfo dynamic{VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO};
-    dynamic.dynamicStateCount = 2;
+    dynamic.dynamicStateCount = d.culls ? 4 : 2;
     dynamic.pDynamicStates = dynamics;
     VkPipelineRenderingCreateInfo rendering{VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO};
     rendering.colorAttachmentCount = 1;
@@ -795,9 +843,9 @@ void Gpu::bind(const Pipeline &p, std::initializer_list<Resource> resources)
 {
     const VkCommandBuffer c = cmd();
     vkCmdBindPipeline(c, p.point, p.pipeline);
-    std::array<VkDescriptorBufferInfo, 8> buffers;
-    std::array<VkDescriptorImageInfo, 8> images;
-    std::array<VkWriteDescriptorSet, 8> writes;
+    std::array<VkDescriptorBufferInfo, 16> buffers;
+    std::array<VkDescriptorImageInfo, 16> images;
+    std::array<VkWriteDescriptorSet, 16> writes;
     uint32_t n = 0, binding = 0;
     for (const Resource &r : resources) {
         const uint32_t own = binding++;
@@ -811,14 +859,19 @@ void Gpu::bind(const Pipeline &p, std::initializer_list<Resource> resources)
             buffers[n] = {r.buffer->buffer, 0, VK_WHOLE_SIZE};
             w.pBufferInfo = &buffers[n];
         } else {
-            images[n] = {VK_NULL_HANDLE, r.image->view, r.image->layout};
+            images[n] = {r.sampler, r.image->view, r.image->layout};
             w.pImageInfo = &images[n];
         }
         n++;
     }
     vkCmdPushDescriptorSetKHR(c, p.point, p.layout, 0, n, writes.data());
 }
-void Gpu::push(const Pipeline &p, const void *data, uint32_t bytes) { vkCmdPushConstants(cmd(), p.layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, bytes, data); }
+void Gpu::push(const Pipeline &p, const void *data, uint32_t bytes) { vkCmdPushConstants(cmd(), p.layout, p.stages, 0, bytes, data); }
+void Gpu::face(bool clockwise, bool bothSides)
+{
+    vkCmdSetFrontFace(cmd(), clockwise ? VK_FRONT_FACE_CLOCKWISE : VK_FRONT_FACE_COUNTER_CLOCKWISE);
+    vkCmdSetCullMode(cmd(), bothSides ? VK_CULL_MODE_NONE : VK_CULL_MODE_BACK_BIT);
+}
 
 void Gpu::beginRendering(const Target &t)
 {

@@ -105,14 +105,14 @@ fn fragmentMain(i: Out) -> @location(0) vec4f {
     let grid = uvGrid(i.uv * V.meshlet.y, uvPixel);
     color = mix(color * grid.y, vec3f(0.0), grid.x * 0.75);
   }
-  // Black, as meshlet-viewer's: the triangles' lines, lighter, then the meshlets' outlines over them.
+  // As meshlet-viewer's: the triangles' lines, lighter, then the meshlets' outlines, black, over them.
   var cover = 0.0;
   var around = 0.0;
   for (var k = 0u; k < 3u; k++) {
     if (V.flags.z > 0.0) { cover = max(cover, lineCover(toEdge[k], pixel[k], 0.5 * V.line.x)); }
     if (V.meshlet.x > 0.0 && (i.edges & (8u << k)) != 0u) { around = max(around, lineCover(toEdge[k], pixel[k], 0.5 * V.meshlet.x)); }
   }
-  return vec4f(color * (1.0 - 0.75 * cover) * (1.0 - around), 1.0);
+  return vec4f(mix(color, V.wire.rgb, 0.75 * cover) * (1.0 - around), 1.0);
 #endif
 #ifndef MESHLETS
   if (V.flags.z > 0.0) {
@@ -120,7 +120,7 @@ fn fragmentMain(i: Out) -> @location(0) vec4f {
     for (var k = 0u; k < 3u; k++) {
       if ((i.edges & (1u << k)) != 0u) { cover = max(cover, lineCover(toEdge[k], pixel[k], 0.5 * V.line.x)); } // half from each side of a shared edge
     }
-    color = mix(color, WireColor, cover);
+    color = mix(color, V.wire.rgb, cover);
   }
   return vec4f(color, 1.0);
 #endif

@@ -11,10 +11,10 @@ struct Saving {
     bool opaque, plain;
     double scale;
     const char *says;
-    bool soup, splats, others;
+    bool soup, splats, others, through;
 };
-constexpr Saving Savings[] = {{true, false, 1, "depth buffer, no harmonics", true, true, false}, {false, false, 0.75, nullptr, true, true, true}, {false, false, 0.5, nullptr, true, true, true},
-    {false, true, 1, "plain colors", true, false, false}, {false, false, 0.35, nullptr, true, true, true}};
+constexpr Saving Savings[] = {{true, false, 1, "depth buffer, no harmonics", true, true, false, false}, {true, false, 1, "depth buffer", false, false, false, true}, {false, false, 0.75, nullptr, true, true, true, true},
+    {false, false, 0.5, nullptr, true, true, true, true}, {false, true, 1, "plain colors", true, false, false, false}, {false, false, 0.35, nullptr, true, true, true, true}};
 } // namespace
 
 void Adapter::change(double at)
@@ -38,10 +38,10 @@ void Adapter::change(double at)
     changedAt = at;
 }
 
-void Adapter::reset(Kind kind)
+void Adapter::reset(Kind kind, bool through)
 {
     savings.clear();
-    for (size_t k = 0; k < std::size(Savings); k++) if (kind == Kind::Soup ? Savings[k].soup : kind == Kind::Splats ? Savings[k].splats : Savings[k].others) savings.push_back(k);
+    for (size_t k = 0; k < std::size(Savings); k++) if (kind == Kind::Soup ? Savings[k].soup : kind == Kind::Splats ? Savings[k].splats  : through ? Savings[k].through : Savings[k].others) savings.push_back(k);
     used.clear();
     next = 0;
     tried.reset();

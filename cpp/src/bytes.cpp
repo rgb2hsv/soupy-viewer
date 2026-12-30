@@ -208,11 +208,15 @@ std::string nameOf(const std::string &place)
 {
     if (!isUrl(place)) return textOf(pathOf(place).filename());
     std::string s = place.substr(0, place.find_first_of("?#"));
-    s = s.substr(s.rfind('/') + 1);
+    return unescaped(s.substr(s.rfind('/') + 1));
+}
+
+std::string unescaped(std::string_view s)
+{
     std::string out;
     for (size_t i = 0; i < s.size(); i++) {
         if (s[i] == '%' && i + 2 < s.size() && std::isxdigit(uint8_t(s[i + 1])) && std::isxdigit(uint8_t(s[i + 2]))) {
-            out += char(std::stoi(s.substr(i + 1, 2), nullptr, 16));
+            out += char(std::stoi(std::string(s.substr(i + 1, 2)), nullptr, 16));
             i += 2;
         } else out += s[i];
     }
@@ -226,5 +230,18 @@ std::string beside(const std::string &place, const std::string &file)
     for (const char c : file) encoded += std::isalnum(uint8_t(c)) || (c && std::strchr("-_.~/", c)) ? std::string(1, c) : format("%%%02X", uint8_t(c));
     const std::string own = place.substr(0, place.find_first_of("?#"));
     return own.substr(0, own.rfind('/') + 1) + encoded;
+}
+
+std::string resolved(const std::string &url, const std::string &uri)
+{
+    std::string encoded; // what an address can't have, as spaces; what's written with % is so already
+    for (const char c : uri.substr(0, uri.find('#'))) encoded += uint8_t(c) > ' ' && uint8_t(c) < 0x7f && !std::strchr("\"<>\\^`{|}", c) ? std::string(1, c) : format("%%%02X", uint8_t(c));
+    if (isUrl(uri)) return encoded;
+    const std::string own = url.substr(0, url.find_first_of("?#"));
+    const size_t host = own.find("://") + 3, path = std::min(own.find('/', host), own.size());
+    if (encoded.starts_with("//")) return own.substr(0, host - 2) + encoded;
+    if (encoded.starts_with("/")) return own.substr(0, path) + encoded;
+    if (encoded.starts_with("?")) return own + encoded;
+    return (path == own.size() ? own + "/" : own.substr(0, own.rfind('/') + 1)) + encoded;
 }
 } // namespace soupy

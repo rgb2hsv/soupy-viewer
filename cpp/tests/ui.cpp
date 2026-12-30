@@ -216,6 +216,36 @@ void runs(GLFWwindow *window, Gpu &gpu, const Folder &folder)
     hand.click("browser/cancel");
     check(!hand.shows("browser/open"), "Cancel closes the box");
 
+    // A model's animation, by its section.
+    check(!hand.shows("Clip") && hand.shows("Line color") && !hand.shows("Environment map"), "a mesh has no Animation section");
+    const std::string moving = fixture("gltf/moving.glb"), around = fixture("gltf/environment.glb");
+    const char *model[] = {moving.c_str()}, *lit[] = {around.c_str()};
+    ui.drop(1, model);
+    hand.load();
+    check(viewer.scene && viewer.scene->name == "moving.glb" && viewer.plays() && hand.shows("Clip") && hand.shows("Speed"), "a model has, and plays", viewer.error);
+    hand.click("play");
+    const double stopped = viewer.playback.time;
+    hand.frames(3);
+    check(!viewer.plays() && viewer.playback.time == stopped, "Pause holds it");
+    hand.click("Time", 0.5);
+    check(!viewer.plays() && std::abs(viewer.playback.time - viewer.clip()->duration / 2) < 0.1, "the time slider goes there", format("%g", viewer.playback.time));
+    hand.click("Clip");
+    hand.click("Clip/Animation 2");
+    check(viewer.playback.clip == 1, "the menu picks another clip");
+    hand.click("play");
+    check(viewer.plays(), "and Play goes on");
+    ui.drop(1, lit);
+    hand.load();
+    check(!hand.shows("Clip") && hand.shows("Environment map") && s.environment, "an environment map has a switch", viewer.error);
+    hand.click("Environment map");
+    check(!s.environment, "which turns it off");
+    hand.click("Environment map");
+    hand.click("Line color");
+    check(hand.viewer.lineColor() == hand.viewer.lineColorAtFirst(), "Line color opens its picker, and changes nothing yet");
+    ImGui::GetIO().AddKeyEvent(ImGuiKey_Escape, true);
+    ImGui::GetIO().AddKeyEvent(ImGuiKey_Escape, false);
+    hand.frames(4);
+
     // Another one while one is loading, by the mouse.
     hand.click("garden-metadata.json/qsoup");
     ui.drop(1, paths);

@@ -1,15 +1,25 @@
 // What the loaders decode, with one thread and with many; and what they make of damaged files.
 #include "check.hpp"
 #include "collect.hpp"
+#include "json.hpp"
 #include "pool.hpp"
 #include "zip.hpp"
 
+#include <cereal/external/rapidjson/stringbuffer.h>
+#include <cereal/external/rapidjson/writer.h>
+
 using namespace soupy;
 
-static Collect load(Bytes bytes, const std::string &name)
+// `with`: files beside it, by their names, in place of the fixtures'.
+static Collect load(Bytes bytes, const std::string &name, const std::map<std::string, Bytes> &with = {})
 {
     Collect c;
-    loadFile(*fromMemory(std::move(bytes), name), c);
+    const auto source = fromMemory(std::move(bytes), nameOf(name));
+    source->other = [&](const std::string &uri) {
+        const auto found = with.find(unescaped(uri));
+        return found == with.end() ? fileBytes(fixture("gltf/" + unescaped(uri))) : found->second;
+    };
+    loadFile(*source, c);
     return c;
 }
 template <class T> static std::vector<T> values(const Collect &c, const std::string &name)
@@ -51,7 +61,8 @@ class Pieces : public ByteSource
 
 int main()
 {
-    const std::vector<std::string> names = {"blended.zsoup", "zsoup/v3.zsoup", "zsoup/v4.zsoup", "zsoup/v4-mesh.zsoup", "zsoup/v5.zsoup", "texel-opacity/quads.zsoup", "texel-opacity/quads.ply", "spz/splats.ply", "spz/niantic_v2.spz", "spz/niantic_v3.spz"};
+    const std::vector<std::string> names = {"blended.zsoup", "zsoup/v3.zsoup", "zsoup/v4.zsoup", "zsoup/v4-mesh.zsoup", "zsoup/v5.zsoup", "texel-opacity/quads.zsoup", "texel-opacity/quads.ply", "spz/splats.ply", "spz/niantic_v2.spz", "spz/niantic_v3.spz",
+        "gltf/still.gltf", "gltf/meshopt.glb", "gltf/moving.glb", "gltf/ktx2.glb", "gltf/environment.glb"};
     std::vector<std::pair<std::string, Bytes>> files;
     for (const std::string &n : names) files.push_back({n, fileBytes(fixture(n))});
     files.push_back({"many-quads.ply", bytesOf(plyOf(manyQuads(20000)))});
@@ -118,6 +129,74 @@ int main()
     }
     const auto fails = [&](Bytes bytes, const std::string &name) { return errorOf([&] { load(std::move(bytes), name); }); };
     check(has(fails(fileBytes(fixture("spz/niantic_v4.spz")), "v4.spz"), "zstd"), "version 4 of .spz says why it doesn't open", fails(fileBytes(fixture("spz/niantic_v4.spz")), "v4.spz"));
+
+    // The same parts, compressed or not, and what a model has.
+    const auto row = [](const Collect &c, const std::string &key) {
+        for (const auto &[k, v] : c.rows) if (k == key) return v;
+        return std::string();
+    };
+    const Collect &still = whole["gltf/still.gltf"], &packed = whole["gltf/meshopt.glb"], &moving = whole["gltf/moving.glb"], &around = whole["gltf/environment.glb"];
+    check(row(still, "Triangles") == "32" && row(still, "Format") == "glTF 2.0" && row(packed, "Triangles") == "32" && row(packed, "Format") == "glTF 2.0, binary", "a glTF's rows say what it is", row(still, "Triangles"));
+    check(!values<uint8_t>(still, "corners").empty() && values<uint8_t>(still, "corners").size() == still.scene->corners * CornerBytes && values<uint8_t>(still, "deform").empty(), "one that nothing deforms has only its corners");
+    check(moving.scene->model->clips.size() == 2 && moving.scene->model->clips[0].name == "Move" && moving.scene->model->clips[1].name == "Animation 2" && !values<uint8_t>(moving, "deform").empty(), "clips have their names");
+    check(around.scene->model->environment && around.scene->model->environment->levels.size() == 2 && row(around, "Environment") == "4 × 4 cube", "an environment map has its levels", row(around, "Environment"));
+    check(has(row(whole["gltf/ktx2.glb"], "Images"), "BC7"), "KTX2 becomes BC7 where the card reads it", row(whole["gltf/ktx2.glb"], "Images"));
+    {
+        struct Old : Collect {
+            Card card() const override { return {false, 4}; }
+        } c;
+        const std::string error = errorOf([&] { loadFile(*fromMemory(fileBytes(fixture("gltf/ktx2.glb")), "ktx2.glb"), c); });
+        bool small = error.empty() && c.scene;
+        if (small) for (const auto &t : c.scene->model->textures) small &= !t.image->blocks && t.image->width <= 4 && t.image->height <= 4 && t.image->levels[0].size() == size_t(t.image->width) * t.image->height * 4;
+        check(small, "and pixels, no more than the card takes, where it doesn't", error);
+    }
+
+    // A glTF that can't be opened says why, as the page does.
+    const Bytes glb = fileBytes(fixture("gltf/moving.glb"));
+    const std::string text = [&] {
+        const Bytes b = fileBytes(fixture("gltf/still.gltf"));
+        return std::string(b.begin(), b.end());
+    }();
+    const auto changed = [&](const std::function<void(rapidjson::Document &)> &change) {
+        rapidjson::Document d;
+        d.Parse(text.c_str());
+        change(d);
+        rapidjson::StringBuffer out;
+        rapidjson::Writer<rapidjson::StringBuffer> writer(out);
+        d.Accept(writer);
+        return bytesOf(out.GetString());
+    };
+    const auto whyNot = [&](Bytes bytes, const std::string &name, const std::map<std::string, Bytes> &with = {}) { return errorOf([&] { load(std::move(bytes), name, with); }); };
+    const auto refused = [&](const std::string &what, const std::string &got, const char *says) { check(has(got, says), what + " is an error that says so", got); };
+    refused("an extension it hasn't", whyNot(changed([](auto &d) { d["extensionsRequired"].PushBack("KHR_draco_mesh_compression", d.GetAllocator()); }), "still.gltf"), "needs KHR_draco_mesh_compression");
+    refused("glTF 1", whyNot(changed([](auto &d) { d["asset"]["version"] = "1.0"; }), "still.gltf"), "is glTF 1.0");
+    Bytes old = glb;
+    old[4] = 1;
+    refused("a .glb of version 1", whyNot(old, "moving.glb"), "version 1");
+    refused("a .glb that's cut off", whyNot(Bytes(glb.begin(), glb.begin() + 2000), "moving.glb"), "cut off");
+    refused("a buffer that's too short", whyNot(bytesOf(text), "still.gltf", {{"still.bin", Bytes(40)}}), "past the end of buffers[0]");
+    refused("an accessor past its data", whyNot(changed([](auto &d) { d["accessors"][0]["count"] = 400; }), "still.gltf"), "past its data");
+    refused("indices past the vertices", whyNot(changed([](auto &d) {
+        d["accessors"][0]["count"] = 2;
+        d["meshes"][0]["primitives"][0]["attributes"].RemoveMember("TEXCOORD_0");
+    }), "still.gltf"), "indices past its vertices");
+    refused("a node under itself", whyNot(changed([](auto &d) {
+        rapidjson::Value list(rapidjson::kArrayType);
+        list.PushBack(0, d.GetAllocator());
+        d["nodes"][0].AddMember("children", list, d.GetAllocator());
+    }), "still.gltf"), "more than one place");
+    refused("a mesh that isn't there", whyNot(changed([](auto &d) { d["nodes"][0]["mesh"] = 99; }), "still.gltf"), "no meshes[99]");
+    refused("an empty scene", whyNot(changed([](auto &d) { d["scenes"][0]["nodes"].Clear(); }), "still.gltf"), "nothing to draw");
+    refused("an image that isn't one", whyNot(bytesOf(text), "still.gltf", {{"colors of four.png", {1, 2, 3}}}), "image that can't be read");
+    refused("broken JSON", whyNot(bytesOf("{\"asset\": "), "still.gltf"), "still.gltf");
+    refused("a buffer that isn't there", errorOf([&] {
+        Collect c;
+        loadFile(*fromMemory(bytesOf(text), "still.gltf"), c);
+    }), "needs still.bin");
+    refused("more numbers than there's room for", whyNot(changed([](auto &d) {
+        d["accessors"][0].RemoveMember("bufferView");
+        d["accessors"][0]["count"] = 4000000000u;
+    }), "still.gltf"), "accessor");
 
     // What isn't a scene.
     check(has(fails({}, "empty.ply"), "empty.ply"), "an empty file is refused by name");

@@ -270,7 +270,7 @@ fn fragmentMain(i: Out) -> @location(0) vec4f {
   if (V.flags.z > 0.0) {
     // A band the wireframe's width inside the rectangle's edges.
     let cover = lineCover(toEdge, edgePixel, V.line.x) * clamp(0.5 + toEdge / max(edgePixel, 1e-20), 0.0, 1.0);
-    color = mix(color, LineColor, cover);
+    color = mix(color, lineColor(), cover);
     alpha = mix(alpha, max(alpha, 0.9), cover);
   }
 #ifdef OPAQUE

@@ -9,8 +9,10 @@ async function createGpuRenderer(software) {
   const timing = adapter.features.has("timestamp-query");
   // Blending in 32-bit floats where the GPU can, as the trainer composites; else 16-bit.
   const float32 = adapter.features.has("float32-blendable"), targetFormat = float32 ? "rgba32float" : "rgba16float";
+  // What KTX2 textures become, best first: [name, feature, format].
+  const blocks = [["bc7", "texture-compression-bc", "bc7-rgba-unorm"], ["astc", "texture-compression-astc", "astc-4x4-unorm"], ["etc2", "texture-compression-etc2", "etc2-rgba8unorm"]].filter(([, feature]) => adapter.features.has(feature));
   const device = await adapter.requestDevice({
-    requiredFeatures: [...(timing ? ["timestamp-query"] : []), ...(float32 ? ["float32-blendable"] : [])],
+    requiredFeatures: [...blocks.map(([, feature]) => feature), ...(timing ? ["timestamp-query"] : []), ...(float32 ? ["float32-blendable"] : [])],
     requiredLimits: { maxStorageBufferBindingSize: adapter.limits.maxStorageBufferBindingSize, maxBufferSize: adapter.limits.maxBufferSize },
   });
   const context = canvas.getContext("webgpu");
@@ -120,20 +122,125 @@ async function createGpuRenderer(software) {
   const failure = await device.popErrorScope();
   if (failure) throw new Error(failure.message);
 
-  const viewBuffer = device.createBuffer({ size: 240, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+  const viewBuffer = device.createBuffer({ size: 256, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
   const querySet = timing ? device.createQuerySet({ type: "timestamp", count: 4 }) : null;
   const queryBuffer = timing ? device.createBuffer({ size: 32, usage: GPUBufferUsage.QUERY_RESOLVE | GPUBufferUsage.COPY_SRC }) : null;
   const readBuffer = timing ? device.createBuffer({ size: 32, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST }) : null;
   let reading = false, drawing = 0;
   let scene = null, target = null;
   const stats = { sortMs: null, drawMs: null };
+  // Models: what the pipelines have in common, and each kind of pipeline, made once a model needs it.
+  const VertexStage = GPUShaderStage.VERTEX, FragmentStage = GPUShaderStage.FRAGMENT, readOnly = { type: "read-only-storage" };
+  const modelLayout = device.createBindGroupLayout({ entries: [{ binding: 0, visibility: VertexStage | FragmentStage, buffer: {} }, { binding: 1, visibility: VertexStage | FragmentStage, buffer: readOnly },
+    { binding: 2, visibility: VertexStage, buffer: readOnly }, { binding: 3, visibility: VertexStage, buffer: readOnly },
+    { binding: 4, visibility: FragmentStage, texture: { viewDimension: "cube" } }, { binding: 5, visibility: FragmentStage, sampler: {} }] });
+  const materialLayout = device.createBindGroupLayout({ entries: [{ binding: 0, visibility: FragmentStage, buffer: {} },
+    ...[1, 2, 3, 4, 5].map(binding => ({ binding, visibility: FragmentStage, texture: {} })), ...[6, 7, 8, 9, 10].map(binding => ({ binding, visibility: FragmentStage, sampler: {} }))] });
+  let environmentPipeline = null; // the last pass, over an environment map
+  const modelModules = {}, modelPipelines = new Map(), smallerPipelines = {};
+  // `topology`: 0 triangles, 1 lines, 2 points.
+  const modelPipeline = (deforms, topology, doubleSided, flipped, through) => {
+    const key = [deforms, topology, doubleSided, flipped, through].join();
+    if (!modelPipelines.has(key)) {
+      const m = modelModules[deforms] || (modelModules[deforms] = module(Shaders["gpu-model"], deforms ? ["DEFORM"] : []));
+      modelPipelines.set(key, device.createRenderPipeline({
+        layout: device.createPipelineLayout({ bindGroupLayouts: [modelLayout, materialLayout] }),
+        vertex: { module: m, entryPoint: "vertexMain", buffers: [
+          { arrayStride: CornerBytes, attributes: [["float32x3", 0], ["snorm16x4", 12], ["snorm16x4", 20], ["float32x4", 28], ["unorm16x4", 44]].map(([format, offset], shaderLocation) => ({ shaderLocation, offset, format })) },
+          ...(deforms ? [{ arrayStride: DeformBytes, attributes: [["uint16x4", 0], ["unorm16x4", 8], ["uint32", 16]].map(([format, offset], k) => ({ shaderLocation: 5 + k, offset, format })) }] : [])] },
+        fragment: { module: m, entryPoint: "fragmentMain", targets: [{ format: targetFormat, ...(through ? { blend } : {}) }] },
+        primitive: { topology: ["triangle-list", "line-list", "point-list"][topology], cullMode: doubleSided || topology ? "none" : "back", frontFace: flipped ? "cw" : "ccw" },
+        depthStencil: { format: depthFormat, depthWriteEnabled: !through, depthCompare: "less" },
+      }));
+    }
+    return modelPipelines.get(key);
+  };
+  // A model's image, with its smaller levels, as one of its materials' textures.
+  const modelTexture = ({ image, srgb }) => {
+    const block = image.levels && blocks.find(([name]) => name === image.format), format = (block ? block[2] : "rgba8unorm") + (srgb ? "-srgb" : "");
+    const { width, height } = image.bitmap || image, size = [width, height], usage = GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST;
+    if (block) {
+      const t = device.createTexture({ size, format, usage, mipLevelCount: image.levels.length });
+      image.levels.forEach((data, mipLevel) => {
+        const across = Math.ceil(Math.max(1, width >> mipLevel) / 4), down = Math.ceil(Math.max(1, height >> mipLevel) / 4);
+        device.queue.writeTexture({ texture: t, mipLevel }, data, { bytesPerRow: across * 16, rowsPerImage: down }, [across * 4, down * 4]);
+      });
+      return t;
+    }
+    const mipLevelCount = 1 + Math.floor(Math.log2(Math.max(width, height))), t = device.createTexture({ size, format, usage: usage | GPUTextureUsage.RENDER_ATTACHMENT, mipLevelCount });
+    if (image.levels) device.queue.writeTexture({ texture: t }, image.levels[0], { bytesPerRow: width * 4 }, size);
+    else device.queue.copyExternalImageToTexture({ source: image.bitmap }, { texture: t, premultipliedAlpha: false }, size);
+    if (!smallerPipelines[format]) {
+      const m = module(Shaders["gpu-smaller"]);
+      smallerPipelines[format] = device.createRenderPipeline({ layout: "auto", vertex: { module: m, entryPoint: "vertexMain" }, fragment: { module: m, entryPoint: "fragmentMain", targets: [{ format }] } });
+    }
+    const p = smallerPipelines[format], linear = device.createSampler({ minFilter: "linear", magFilter: "linear" }), encoder = device.createCommandEncoder();
+    const views = Array.from({ length: mipLevelCount }, (_, k) => t.createView({ baseMipLevel: k, mipLevelCount: 1 }));
+    for (let k = 1; k < mipLevelCount; k++) {
+      const pass = encoder.beginRenderPass({ colorAttachments: [{ view: views[k], loadOp: "clear", storeOp: "store" }] });
+      pass.setPipeline(p);
+      pass.setBindGroup(0, device.createBindGroup({ layout: p.getBindGroupLayout(0), entries: [{ binding: 0, resource: views[k - 1] }, { binding: 1, resource: linear }] }));
+      pass.draw(3);
+      pass.end();
+    }
+    device.queue.submit([encoder.finish()]);
+    return t;
+  };
+  // By glTF's numbers, which are WebGL's.
+  const samplerOf = ({ wrapS, wrapT, magFilter, minFilter }) => {
+    const wrap = w => w === 33071 ? "clamp-to-edge" : w === 33648 ? "mirror-repeat" : "repeat", linear = [9729, 9985, 9987].includes(minFilter), between = [9986, 9987].includes(minFilter);
+    return device.createSampler({ addressModeU: wrap(wrapS), addressModeV: wrap(wrapT), magFilter: magFilter === 9728 ? "nearest" : "linear", minFilter: linear ? "linear" : "nearest", mipmapFilter: between ? "linear" : "nearest",
+      ...(minFilter < 9984 ? { lodMaxClamp: 0 } : {}), ...(linear && between && magFilter !== 9728 ? { maxAnisotropy: 8 } : {}) });
+  };
+  // An environment map, or without one, what stands in for it.
+  const cubeTexture = environment => {
+    const { size, levels } = environment || { size: 1, levels: [new Uint16Array(24)] };
+    const t = device.createTexture({ size: [size, size, 6], format: "rgba16float", usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST, mipLevelCount: levels.length });
+    levels.forEach((data, mipLevel) => { const side = size >> mipLevel; device.queue.writeTexture({ texture: t, mipLevel }, data, { bytesPerRow: side * 8, rowsPerImage: side }, [side, side, 6]); });
+    return t;
+  };
+  const uploadModel = ({ model }, next) => {
+    const { owned } = next, aligned = 256, materials = new ArrayBuffer(Math.max(1, model.materials.length) * aligned);
+    next.model = model;
+    next.vertexBuffers = [model.corners, ...(model.deform ? [model.deform] : [])].map(data => buffer(data, GPUBufferUsage.VERTEX));
+    next.pose = storage(model.pose);
+    next.version = model.version;
+    const morphs = storage(model.morphs), draws = storage(new Uint32Array(model.draws.flatMap(d => [d.matrixAt, d.morphAt, d.targets, d.weightsAt, d.vertices, d.topology, d.skinned ? 1 : 0, 0])));
+    model.materials.forEach((m, k) => {
+      new Float32Array(materials, k * aligned, 60).set(m.data);
+      new Uint32Array(materials, k * aligned + 240, 3).set([model.lightsAt, model.lights.length, model.environmentAt]);
+    });
+    const uniforms = buffer(materials, GPUBufferUsage.UNIFORM), blank = device.createTexture({ size: [1, 1], format: "rgba8unorm", usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST }), plain = device.createSampler();
+    device.queue.writeTexture({ texture: blank }, new Uint8Array([255, 255, 255, 255]), {}, [1, 1]);
+    const textures = model.textures.map(t => t.image ? modelTexture(t) : null), views = textures.map(t => t && t.createView()), samplers = model.textures.map(samplerOf), blankView = blank.createView();
+    const cube = cubeTexture(model.environment), around = [cube.createView({ dimension: "cube" }), device.createSampler({ minFilter: "linear", magFilter: "linear", mipmapFilter: "linear" })];
+    const place = buffer(new Uint32Array([model.environmentAt, 0, 0, 0]), GPUBufferUsage.UNIFORM);
+    next.environment = [next.pose, ...around, place];
+    owned.push(cube, place, ...next.vertexBuffers, next.pose, morphs, draws, uniforms, blank, ...textures.filter(Boolean));
+    next.drawGroup = device.createBindGroup({ layout: modelLayout, entries: entries([viewBuffer, next.pose, morphs, draws, ...around]) });
+    next.materialGroups = model.materials.map((m, k) => device.createBindGroup({ layout: materialLayout, entries: [{ binding: 0, resource: { buffer: uniforms, offset: k * aligned, size: aligned } },
+      ...m.textures.map((t, i) => ({ binding: 1 + i, resource: t >= 0 && views[t] || blankView })), ...m.textures.map((t, i) => ({ binding: 6 + i, resource: t >= 0 ? samplers[t] : plain }))] }));
+    model.draws.forEach((d, k) => { d.index = k; });
+  };
+  const drawModel = (pass, v) => {
+    const { model } = scene, { solid, through } = orderDraws(model, v);
+    pass.setBindGroup(0, scene.drawGroup);
+    scene.vertexBuffers.forEach((vb, k) => pass.setVertexBuffer(k, vb));
+    let pipeline = null, material = -1;
+    for (const [list, blends] of [[solid, false], [through, true]]) for (const d of list) {
+      const p = modelPipeline(Boolean(model.deform), d.topology, model.materials[d.material].doubleSided, mirrored(model, d), blends);
+      if (p !== pipeline) pass.setPipeline(pipeline = p);
+      if (d.material !== material) pass.setBindGroup(1, scene.materialGroups[material = d.material]);
+      pass.draw(d.count, 1, d.first, d.index);
+    }
+  };
   const buffer = (data, usage) => {
     const b = device.createBuffer({ size: Math.max(16, Math.ceil(data.byteLength / 4) * 4), usage: usage | GPUBufferUsage.COPY_DST });
     device.queue.writeBuffer(b, 0, data);
     return b;
   };
   const storage = data => buffer(data, GPUBufferUsage.STORAGE);
-  const entries = list => list.map((resource, binding) => ({ binding, resource: resource instanceof GPUTextureView ? resource : { buffer: resource } }));
+  const entries = list => list.map((resource, binding) => ({ binding, resource: resource instanceof GPUTextureView || resource instanceof GPUSampler ? resource : { buffer: resource } }));
   const group = (pipeline, list, index = 0) => device.createBindGroup({ layout: pipeline.getBindGroupLayout(index), entries: entries(list) });
   const overlayGroup = group(overlayPipeline, [viewBuffer]);
   // The gaps' fill for a target: two textures to go back and forth between, made the first time it's needed.
@@ -214,6 +321,8 @@ async function createGpuRenderer(software) {
 
   return {
     name: "WebGPU",
+    compressed: blocks.map(([name]) => name), // what decodeKtx2 may make
+    largestTexture: device.limits.maxTextureDimension2D,
     sorting: "GPU radix sort",
     blending: float32 ? "32-bit float" : "16-bit float",
     keepsCoverage: true, // so it can ignore the background and fill gaps
@@ -229,7 +338,8 @@ async function createGpuRenderer(software) {
       stats.sortMs = stats.drawMs = null;
       if (!s) return;
       const owned = [], next = { kind: s.kind, owned };
-      if (s.kind === "mesh") {
+      if (s.kind === "model") uploadModel(s, next);
+      else if (s.kind === "mesh") {
         next.corners = s.corners;
         next.vertexBuffers = [buffer(s.position, GPUBufferUsage.VERTEX), buffer(s.color, GPUBufferUsage.VERTEX), buffer(s.normal, GPUBufferUsage.VERTEX)];
         owned.push(...next.vertexBuffers);
@@ -331,7 +441,7 @@ async function createGpuRenderer(software) {
           group: group(resolvePipeline, [viewBuffer, texture.createView()]) };
       }
       if (scene && scene.sort) scene.sort.choose(v.visible);
-      const f = new Float32Array(60), u = new Uint32Array(f.buffer);
+      const f = new Float32Array(64), u = new Uint32Array(f.buffer);
       f.set([v.R[0], v.R[1], v.R[2], 0, v.R[3], v.R[4], v.R[5], 0, v.R[6], v.R[7], v.R[8], 0, ...v.T, 0, ...v.eye, 0, ...v.lens,
         v.W, v.H, v.sigma, v.exponent, v.blur, v.opacity, v.beyond, v.bases, ...v.j, v.mode,
         v.overflow ? 1 : 0, v.cells ? 1 : 0, v.outline ? 1 : 0, v.hasColors || v.partial ? 1 : 0, v.depthRange[0], v.depthRange[1], v.near, v.overStep]);
@@ -342,11 +452,16 @@ async function createGpuRenderer(software) {
       f[51] = v.linePixels;
       f[52] = v.meshletWidth;
       f[53] = v.uvCells;
-      f.set([...v.background, v.normalize ? 1 : 0], 56);
+      f[54] = v.opaque ? 1 : 0;
+      f.set([...v.background, v.normalize ? 1 : 0, ...v.lineColor], 56);
       device.queue.writeBuffer(viewBuffer, 0, f);
       if (v.cut && scene.version !== v.cut.version) {
         device.queue.writeBuffer(scene.indexBuffer, 0, v.cut.indices, 0, v.cut.corners);
         scene.version = v.cut.version;
+      }
+      if (scene && scene.model && scene.version !== scene.model.version) {
+        device.queue.writeBuffer(scene.pose, 0, scene.model.pose);
+        scene.version = scene.model.version;
       }
       const encoder = device.createCommandEncoder();
       const listed = scene && scene.sort && scene.sort.n ? scene.sort : null, sort = v.opaque ? null : listed;
@@ -381,7 +496,8 @@ async function createGpuRenderer(software) {
         pass.draw(4, overlay.count);
       }
       if (scene) {
-        if (scene.kind === "mesh") {
+        if (scene.kind === "model") drawModel(pass, v);
+        else if (scene.kind === "mesh") {
           pass.setPipeline(meshPipeline);
           pass.setBindGroup(0, scene.drawGroup);
           scene.vertexBuffers.forEach((vb, k) => pass.setVertexBuffer(k, vb));
@@ -448,8 +564,13 @@ async function createGpuRenderer(software) {
         p.end();
       }
       const resolve = encoder.beginRenderPass({ colorAttachments: [{ view: context.getCurrentTexture().createView(), loadOp: "clear", storeOp: "store", clearValue: { r: 0, g: 0, b: 0, a: 1 } }] });
-      resolve.setPipeline(v.fill ? filledPipeline : resolvePipeline);
-      resolve.setBindGroup(0, v.fill ? picture.fill.resolve : picture.group);
+      if (v.environment) {
+        resolve.setPipeline(environmentPipeline || (environmentPipeline = resolver(["ENVIRONMENT"])));
+        resolve.setBindGroup(0, group(environmentPipeline, [viewBuffer, picture.view, ...scene.environment]));
+      } else {
+        resolve.setPipeline(v.fill ? filledPipeline : resolvePipeline);
+        resolve.setBindGroup(0, v.fill ? picture.fill.resolve : picture.group);
+      }
       resolve.draw(3);
       resolve.end();
       const readNow = timing && !reading && scene;

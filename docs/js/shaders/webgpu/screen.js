@@ -6,6 +6,13 @@ Shaders["gpu-resolve"] = `
 #ifdef FILL
 @group(0) @binding(2) var fill: texture_2d<f32>;
 #endif
+#ifdef ENVIRONMENT
+@group(0) @binding(2) var<storage, read> pose: array<vec4f>;
+@group(0) @binding(3) var environmentMap: texture_cube<f32>;
+@group(0) @binding(4) var environmentSampler: sampler;
+@group(0) @binding(5) var<uniform> environmentAt: vec4u;
+` + Shaders["gpu-environment"] + `
+#endif
 @vertex
 fn vertexMain(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f {
   let p = vec2f(f32((i << 1u) & 2u), f32(i & 2u));
@@ -15,7 +22,12 @@ fn vertexMain(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f {
 fn fragmentMain(@builtin(position) position: vec4f) -> @location(0) vec4f {
   // Alpha is how much of the pixel is covered, and above 1 where the capture's cameras show.
   let c = textureLoad(image, vec2i(position.xy), 0);
-  var color = c.rgb + max(1.0 - c.a, 0.0) * V.background.rgb;
+  var behind = V.background.rgb;
+#ifdef ENVIRONMENT
+  let ray = vec3f((position.xy - V.lens.zw) / V.lens.xy, 1.0);
+  behind = encode(clamp(toneMap(environmentToward(ray.x * V.r0.xyz + ray.y * V.r1.xyz + ray.z * V.r2.xyz, 0.0, environmentAt.x)), vec3f(0.0), vec3f(1.0)));
+#endif
+  var color = c.rgb + max(1.0 - c.a, 0.0) * behind;
   if (V.background.w > 0.0 && c.a >= Covered && c.a < 1.0) { color = c.rgb / c.a; }
 #ifdef FILL
   let filled = textureLoad(fill, vec2i(position.xy), 0);
@@ -49,7 +61,7 @@ fn fragmentMain(@builtin(position) position: vec4f) -> @location(0) vec4f {
   if (V.flags.y > 0.0 || V.flags.z > 0.0) { parts = textureLoad(partsShown, p, 0).xy; }
   var color = 0.5 + 0.5 * n;
   if (V.j.w == 1.0) { color = matcap(turn(n)); }
-  return vec4f(color * parts.x + WireColor * parts.y, sum.a);
+  return vec4f(color * parts.x + V.wire.rgb * parts.y, sum.a);
 }
 `;
 Shaders["gpu-blur"] = `

@@ -18,7 +18,7 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
 async function run(checks, name, given, phone) {
   const profile = mkdtempSync(join(tmpdir(), "soupy-"));
   const chrome = spawn(process.env.CHROME || "google-chrome", ["--headless=new", "--remote-debugging-port=0", `--user-data-dir=${profile}`, "--window-size=1200,800", "--no-first-run",
-    "--ignore-gpu-blocklist", "--enable-unsafe-webgpu", "--use-angle=gl-egl", "--use-webgpu-adapter=default", "about:blank"], { stdio: ["ignore", "ignore", "pipe"] });
+    "--ignore-gpu-blocklist", "--enable-unsafe-webgpu", ...(process.platform === "win32" ? [] : ["--use-angle=gl-egl", "--use-webgpu-adapter=default"]), "about:blank"], { stdio: ["ignore", "ignore", "pipe"] });
   let socket;
   try {
     const port = await new Promise((resolve, reject) => {
@@ -36,7 +36,7 @@ async function run(checks, name, given, phone) {
       const m = JSON.parse(e.data);
       if (m.id) waiting.get(m.id)(m);
       else if (m.method === "Runtime.consoleAPICalled" && ["error", "warning"].includes(m.params.type)) errors.push(m.params.args.map(a => a.value || a.description).join(" "));
-      else if (m.method === "Log.entryAdded" && m.params.entry.level !== "info" && !/404/.test(m.params.entry.text)) errors.push(m.params.entry.text);
+      else if (m.method === "Log.entryAdded" && m.params.entry.level !== "info" && !/404|powerPreference option is currently ignored/.test(m.params.entry.text)) errors.push(m.params.entry.text);
     };
     const send = (method, params = {}) => new Promise(r => { waiting.set(++id, r); socket.send(JSON.stringify({ id, method, params })); });
     const evaluate = async expression => {

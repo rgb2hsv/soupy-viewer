@@ -62,16 +62,16 @@ void main() {
     vec3 d = vBary * altitude, pixel = fwidth(vBary) * altitude;
     float cover = 0.0;
 #ifdef MESHLETS
-    // Black, as meshlet-viewer's: the triangles' lines, lighter, then the meshlets' outlines over them.
+    // The triangles' lines, lighter than their color, then the meshlets' outlines over them, black as meshlet-viewer's.
     float around = 0.0;
     for (int i = 0; i < 3; i++) {
       if (uOutline) cover = max(cover, lineCover(d[i], pixel[i], 0.5 * uLineWidth));
       if (uMeshletWidth > 0.0 && (vEdges & (8 << i)) != 0) around = max(around, lineCover(d[i], pixel[i], 0.5 * uMeshletWidth));
     }
-    color *= (1.0 - 0.75 * cover) * (1.0 - around);
+    color = mix(color, uWireColor, 0.75 * cover) * (1.0 - around);
 #else
     for (int i = 0; i < 3; i++) if ((vEdges & (1 << i)) != 0) cover = max(cover, lineCover(d[i], pixel[i], 0.5 * uLineWidth)); // half from each side of a shared edge
-    color = mix(color, WireColor, cover);
+    color = mix(color, uWireColor, cover);
 #endif
   }
   outColor = vec4(color, 1.0);

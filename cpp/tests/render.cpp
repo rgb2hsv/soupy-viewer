@@ -1,5 +1,6 @@
 // Pictures and what opens them, on the graphics card (or a software one), without a window: small made-up scenes only.
 #include "check.hpp"
+#include "json.hpp"
 #include "pool.hpp"
 #include "viewer.hpp"
 
@@ -361,6 +362,175 @@ void examples(Gpu &gpu, const Folder &folder)
     opened(v, gpu, folder.path("examples/turning-metadata.json"));
     check(v.scene && !v.settings.spin, "but not a picture");
 }
+
+// The same models as tests/gltf.mjs draws in the page, and the same colors at their places.
+void models(Gpu &gpu, const Folder &folder)
+{
+    const rapidjson::Document expected = parseJson(fileBytes(fixture("gltf/expected.json")), "expected.json");
+    Viewer v(gpu, "");
+    v.setBox(800, 600, 1);
+    const auto at = [&](const Image &i, const Vec3 &p) { // the picture's color at a point of the world
+        const Projection to = v.projection();
+        const double x = dot(row(to.R, 0), p) + to.T[0], y = dot(row(to.R, 1), p) + to.T[1], z = dot(row(to.R, 2), p) + to.T[2];
+        const size_t k = 4 * (size_t(to.lens[1] * y / z + to.lens[3]) * i.width + size_t(to.lens[0] * x / z + to.lens[2]));
+        return std::array<int, 3>{i.pixels[k], i.pixels[k + 1], i.pixels[k + 2]};
+    };
+    const auto matches = [&](const std::string &name, size_t most = 1000) {
+        for (const Json &e : expected[name.c_str()].GetArray()) {
+            v.setClip(int(number(e, "clip", 0)));
+            v.setTime(number(e, "time", 0));
+            const Image i = v.snapshot();
+            std::string wrong;
+            size_t seen = 0;
+            for (const Json &p : e["points"].GetArray()) {
+                if (seen++ >= most) break;
+                const Vec3 where{p[0].GetDouble(), p[1].GetDouble(), p[2].GetDouble()};
+                const auto got = at(i, where);
+                for (rapidjson::SizeType c = 0; c < 3; c++) if (std::abs(got[c] - p[3][c].GetInt()) > number(e, "off", 3)) {
+                    wrong += show(where) + " is " + std::to_string(got[0]) + "," + std::to_string(got[1]) + "," + std::to_string(got[2]) + "; ";
+                    break;
+                }
+            }
+            check(wrong.empty(), name + format(", clip %.0f at %g s, has its colors where they belong", number(e, "clip", 0), number(e, "time", 0)), wrong);
+        }
+    };
+    for (const std::string name : {"meshopt.glb", "ktx2.glb", "moving.glb", "still.gltf"}) if (check(opened(v, gpu, fixture("gltf/" + name)).empty(), name + " opens", v.error)) matches(name);
+    if (!v.scene) return;
+    check(v.settings.up == "y" && v.camera.up[1] == 1 && !v.clip() && modesOf(v.scene.get()) == std::vector<int>{0, 1, 2, 3}, "a glTF's up is +y");
+    const std::string cameras = folder.write("around.json", R"([{"img_name":"a","width":100,"height":100,"position":[0,0,9],"rotation":[[1,0,0],[0,-1,0],[0,0,-1]],"fx":100,"fy":100},{"img_name":"b","width":100,"height":100,"position":[3,0,9],"rotation":[[1,0,0],[0,-1,0],[0,0,-1]],"fx":100,"fy":100}])");
+    check(opened(v, gpu, cameras).empty() && v.cameras, "cameras open over it", v.error);
+    v.setUp("capture");
+    v.setCapture(nullptr);
+    check(v.settings.up == "y" && v.camera.up[1] == 1, "and without them it's upright again", v.settings.up);
+    const Image color = v.snapshot();
+    std::vector<Image> shaded = {color};
+    for (const int mode : {1, 2, 3}) {
+        v.setMode(mode);
+        const Image i = v.snapshot();
+        check(std::all_of(shaded.begin(), shaded.end(), [&](const Image &o) { return apart(o, i) > 0.1; }), std::string(modeName(mode, v.scene.get())) + " is another picture");
+        shaded.push_back(i);
+    }
+    v.setMode(2);
+    const auto facing = at(v.snapshot(), {1.5, 0, 0});
+    check(std::abs(facing[0] - 128) <= 2 && std::abs(facing[1] - 128) <= 2 && facing[2] >= 253, "Normals of what faces +z are blue");
+    v.setMode(0);
+
+    // The lines' color.
+    v.settings.outline = true;
+    const Vec3 between{4.6, 1.6, 0};
+    const auto close = [](const std::array<int, 3> &a, const std::array<int, 3> &b) { return std::abs(a[0] - b[0]) < 60 && std::abs(a[1] - b[1]) < 60 && std::abs(a[2] - b[2]) < 60; };
+    check(close(at(v.snapshot(), between), {89, 217, 255}), "Polys draws the triangles' edges");
+    check(v.give("lineColor", std::string("#ff0000"), true) && close(at(v.snapshot(), between), {255, 0, 0}), "Line color colors them");
+    check(v.give("lineColor", std::string("#59d9ff"), true) && !v.settings.lineColor, "the first one is none picked");
+    v.settings.outline = false;
+
+    // Dithered, for a slow card: on average as it is blended, whichever part comes first, and only what's see-through.
+    Quality less;
+    less.opaque = true;
+    const Image rough = pictureOf(v, gpu, less);
+    const auto mean = [&](const Image &i, double x) {
+        const Projection to = v.projection();
+        const Vec3 p{x, 0, 0.1};
+        const double X = dot(row(to.R, 0), p) + to.T[0], Y = dot(row(to.R, 1), p) + to.T[1], Z = dot(row(to.R, 2), p) + to.T[2];
+        const int half = int(0.35 * to.lens[0] / Z), u = int(to.lens[0] * X / Z + to.lens[2]), w = int(to.lens[1] * Y / Z + to.lens[3]);
+        std::array<double, 4> sum{};
+        for (int b = w - half; b < w + half; b++) for (int a = u - half; a < u + half; a++) for (size_t c = 0; c < 3; c++) {
+            const size_t k = (size_t(b) * i.width + size_t(a)) * 4 + c;
+            sum[c] += i.pixels[k] / (4.0 * half * half);
+            sum[3] = std::max(sum[3], std::abs(double(i.pixels[k]) - color.pixels[k])); // the furthest from the full picture
+        }
+        return sum;
+    };
+    for (const auto &[x, by] : {std::pair{0.0, 1.0}, {3.0, 6.0}, {6.0, 8.0}}) {
+        const auto a = mean(color, x), b = mean(rough, x);
+        check(std::abs(a[0] - b[0]) < by && std::abs(a[1] - b[1]) < by && std::abs(a[2] - b[2]) < by && (x == 0 || b[3] > 20), format("at x = %g, the dithered picture is as the full one on average", x), show({b[0], b[1], b[2]}) + " for " + show({a[0], a[1], a[2]}));
+    }
+
+    // Playing: around to its start at its end, and paused by its slider.
+    if (check(opened(v, gpu, fixture("gltf/moving.glb")).empty(), "another opens", v.error) && check(v.plays() && v.lively(), "it plays")) {
+        double now = 5000;
+        const auto steps = [&](int n) { for (int k = 0; k < n; k++) v.step(now += 50, "", false, false), gpu.flush(); };
+        const double duration = v.clip()->duration;
+        v.step(now, "", false, false);
+        steps(10);
+        check(std::abs(v.playback.time - 0.5) < 1e-6, "for as long as it's been", format("%g", v.playback.time));
+        steps(int(duration / 0.05));
+        check(std::abs(v.playback.time - 0.5) < 1e-6, "and starts over at its end", format("%g", v.playback.time));
+        check(v.give("clipTime", 1.0, false) && !v.plays() && v.playback.time == 1, "a given time pauses it");
+        check(v.give("clip", 1.0, false) && v.playback.clip == 1 && v.playback.time == 0, "another clip starts at 0");
+        v.setClip(0);
+        v.setTime(1);
+        steps(8);
+        check(!v.lively(), "paused, it rests");
+    }
+
+    // The environment map behind the model.
+    if (check(opened(v, gpu, fixture("gltf/environment.glb")).empty(), "environment.glb opens", v.error)) {
+        matches("environment.glb");
+        const auto corner = [&] {
+            const Image i = v.snapshot();
+            return std::array<int, 3>{i.pixels[0], i.pixels[1], i.pixels[2]};
+        };
+        check(v.hasEnvironment() && v.give("background", std::string("#102030"), true) && corner() != std::array<int, 3>{16, 32, 48}, "its map is the background");
+        check(v.give("environment", false, false) && corner() == std::array<int, 3>{16, 32, 48}, "off, the background's color shows");
+        matches("environment.glb", 3);
+    }
+
+    // Made here: what a clip grows from nothing, skins under nodes that are elsewhere, and flat parts with a normal map.
+    const auto quads = [&](const std::string &name, const std::string &nodes, const std::string &more, const std::string &primitives) {
+        Bytes b;
+        const auto add = [&](const auto &list) { const auto *p = reinterpret_cast<const uint8_t *>(list.data()); b.insert(b.end(), p, p + list.size() * sizeof list[0]); };
+        add(std::vector<float>{-5, -5, 0, 5, -5, 0, 5, 5, 0, -5, -5, 0, 5, 5, 0, -5, 5, 0}); // 0: places
+        add(std::vector<float>{0, 1, 1, 1, 1, 0, 0, 1, 1, 0, 0, 0});                         // 72: texture coordinates
+        add(std::vector<float>(24));                                                         // 120: joints, all the first
+        add(std::vector<float>{1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0}); // 216: weights
+        add(std::vector<float>{0, 1, 0, 0, 0, 10, 10, 10});                                  // 312: times, scales
+        return folder.write(name, R"({"asset":{"version":"2.0"},"scene":0,"buffers":[{"byteLength":)" + std::to_string(b.size()) + R"(,"uri":"b.bin"}],"bufferViews":[{"buffer":0,"byteLength":)" + std::to_string(b.size()) + R"(}],
+            "accessors":[{"bufferView":0,"componentType":5126,"count":6,"type":"VEC3","min":[-5,-5,0],"max":[5,5,0]},{"bufferView":0,"byteOffset":72,"componentType":5126,"count":6,"type":"VEC2"},
+            {"bufferView":0,"byteOffset":120,"componentType":5121,"count":6,"type":"VEC4"},{"bufferView":0,"byteOffset":216,"componentType":5126,"count":6,"type":"VEC4"},
+            {"bufferView":0,"byteOffset":312,"componentType":5126,"count":2,"type":"SCALAR","min":[0],"max":[1]},{"bufferView":0,"byteOffset":320,"componentType":5126,"count":2,"type":"VEC3"}],"nodes":)" + nodes + "," + more + R"(,"meshes":)" + primitives + "}").empty() ? std::string() : (folder.write("b.bin", {b.begin(), b.end()}), folder.path(name));
+    };
+    const std::string grows = quads("grows.gltf", R"([{"mesh":0}],"scenes":[{"nodes":[0]}])", R"("animations":[{"channels":[{"sampler":0,"target":{"node":0,"path":"scale"}}],"samplers":[{"input":4,"output":5}]}])", R"([{"primitives":[{"attributes":{"POSITION":0}}]}])");
+    check(opened(v, gpu, grows).empty() && std::abs(v.scene->bounds->size - 100 * std::sqrt(2.0)) < 1, "a model that grows from nothing is framed by what it becomes", v.error + format("%g", v.scene ? v.scene->bounds->size : 0));
+    std::array<Image, 2> skins;
+    for (const int off : {0, 1}) {
+        const std::string place = off ? R"("translation":[0,0,-5],)" : "";
+        const std::string file = quads("skins.gltf", R"([{)" + place + R"("mesh":0,"skin":0},{"mesh":1,"skin":1},{},{"translation":[0,0,-1]}],"scenes":[{"nodes":[0,1,2,3]}])", R"("skins":[{"joints":[2]},{"joints":[3]}],
+            "materials":[{"alphaMode":"BLEND","pbrMetallicRoughness":{"baseColorFactor":[1,0,0,0.5]},"extensions":{"KHR_materials_unlit":{}}},{"alphaMode":"BLEND","pbrMetallicRoughness":{"baseColorFactor":[0,0,1,0.5]},"extensions":{"KHR_materials_unlit":{}}}])",
+            R"([{"primitives":[{"material":0,"attributes":{"POSITION":0,"JOINTS_0":2,"WEIGHTS_0":3}}]},{"primitives":[{"material":1,"attributes":{"POSITION":0,"JOINTS_0":2,"WEIGHTS_0":3}}]}])");
+        if (check(opened(v, gpu, file).empty(), "two skins open", v.error)) skins[size_t(off)] = v.snapshot();
+    }
+    const auto front = at(skins[0], {0, 0, 0});
+    check(front[0] > front[2] && apart(skins[0], skins[1]) == 0, "see-through skins are in order by their joints, wherever their nodes are", show({double(front[0]), double(front[1]), double(front[2])}));
+    const std::string map = R"("materials":[{"normalTexture":{"index":0}}],"textures":[{"source":0}],"images":[{"uri":"colors of four.png"}])";
+    folder.write("colors of four.png", [] { const Bytes png = fileBytes(fixture("gltf/colors of four.png")); return std::string(png.begin(), png.end()); }());
+    std::array<Image, 2> flat;
+    for (const int has : {0, 1}) {
+        const std::string file = quads("flat.gltf", R"([{"mesh":0}],"scenes":[{"nodes":[0]}])", map, std::string(R"([{"primitives":[{)") + (has ? R"("material":0,)" : "") + R"("attributes":{"POSITION":0,"TEXCOORD_0":1}}]}])");
+        if (check(opened(v, gpu, file).empty(), "a flat part opens", v.error)) v.setMode(2), flat[size_t(has)] = v.snapshot(), v.setMode(0);
+    }
+    const auto plain = at(flat[0], {1, 1, 0});
+    check(std::abs(plain[0] - 128) <= 2 && plain[2] >= 253 && apart(flat[0], flat[1]) > 1, "a part without normals has its normal map", show({double(plain[0]), double(plain[1]), double(plain[2])}));
+
+    // A line color that cameras bring goes when they do, to none picked, whatever is open by then.
+    const std::string red = folder.write("red.json", R"({"cameras":[{"img_name":"a","width":100,"height":100,"position":[0,0,9],"rotation":[[1,0,0],[0,-1,0],[0,0,-1]],"fx":100,"fy":100}],"settings":{"lineColor":"#ff0000"}})");
+    check(opened(v, gpu, red).empty() && v.settings.lineColor, "cameras bring a line color", v.error);
+    v.setCapture(nullptr);
+    check(!v.settings.lineColor, "and take it along");
+
+    // A folder stands for the model in it, and without an image it opens and says so.
+    const Bytes text = fileBytes(fixture("gltf/still.gltf")), bin = fileBytes(fixture("gltf/still.bin"));
+    folder.write("model/sub/still.gltf", {text.begin(), text.end()});
+    folder.write("model/sub/still.bin", {bin.begin(), bin.end()});
+    v.openAll({folder.path("model")});
+    finish(v, gpu);
+    check(v.error.empty() && v.scene->name == "still.gltf" && std::find(v.scene->rows.begin(), v.scene->rows.end(), std::pair<std::string, std::string>{"Missing", "colors of four.png"}) != v.scene->rows.end(), "a folder opens the model in it", v.error);
+    std::string away(text.begin(), text.end());
+    away.replace(away.find("still.bin"), 9, "/still.bin");
+    check(has(opened(v, gpu, folder.write("model/away.gltf", away)), "needs /still.bin"), "a file elsewhere on the computer isn't read", v.error);
+    check(opened(v, gpu, folder.write("after.ply", TrianglePly)).empty() && v.settings.up == "-y" && v.camera.up[1] == -1, "Up goes back for a mesh", v.settings.up);
+    v.clear();
+}
 } // namespace
 
 int main()
@@ -380,5 +550,6 @@ int main()
     metadata(*gpu, folder);
     examples(*gpu, folder);
     interrupted(*gpu, folder);
+    models(*gpu, folder);
     return report("render");
 }

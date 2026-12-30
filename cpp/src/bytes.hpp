@@ -17,6 +17,7 @@ class ByteSource
     uint64_t total = 0;                         // how many there are, or 0 if that isn't known
     std::string verb = "Reading";               // what's happening: Downloading or Reading
     std::function<void(ByteSource &)> progress; // called as they come; stops the file by throwing
+    std::function<Bytes(const std::string &uri)> other; // a file beside this one, by its URI there, or null for what has none
     uint64_t got = 0;
     bool ended = false;
 
@@ -50,8 +51,12 @@ bool isUrl(std::string_view place);
 // A file on a disk or at a URL.
 std::unique_ptr<ByteSource> openSource(const std::string &place, std::string name, std::function<void()> waiting = nullptr);
 
+// A URL's part with its %20s decoded.
+std::string unescaped(std::string_view s);
 // The end of a path or a URL, without its query, and with its %20s decoded if it's a URL.
 std::string nameOf(const std::string &place);
 // A file by its path from another's folder.
 std::string beside(const std::string &place, const std::string &file);
+// What a URI is in a file at a URL, as browsers have it, but for its #.
+std::string resolved(const std::string &url, const std::string &uri);
 } // namespace soupy

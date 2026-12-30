@@ -2,6 +2,7 @@
 
 #include "bvh.hpp"
 #include "capture.hpp"
+#include "model.hpp"
 #include "shaders.hpp"
 
 #include <bit>
@@ -21,6 +22,8 @@ std::vector<Binding> withMean(std::vector<Binding> b)
 const VertexInput Position{12, {{VK_FORMAT_R32G32B32_SFLOAT, 0}}}, Color{4, {{VK_FORMAT_R8G8B8A8_UNORM, 0}}}, Normal{4, {{VK_FORMAT_R8G8B8A8_SNORM, 0}}}, Uv{8, {{VK_FORMAT_R32G32_SFLOAT, 0}}};
 // What's drawn is blended in 16-bit floats, which every card can. The trainer composites in 32-bit ones, but Gaussians take about
 // twice as long to draw with those, for pictures that differ by a step or two of 255.
+const VertexInput Corner{CornerBytes, {{VK_FORMAT_R32G32B32_SFLOAT, 0}, {VK_FORMAT_R16G16B16A16_SNORM, 12}, {VK_FORMAT_R16G16B16A16_SNORM, 20}, {VK_FORMAT_R32G32B32A32_SFLOAT, 28}, {VK_FORMAT_R16G16B16A16_UNORM, 44}}},
+    Deform{DeformBytes, {{VK_FORMAT_R16G16B16A16_UINT, 0}, {VK_FORMAT_R16G16B16A16_UNORM, 8}, {VK_FORMAT_R32_UINT, 16}}};
 constexpr VkFormat TargetFormat = VK_FORMAT_R16G16B16A16_SFLOAT;
 constexpr VkBufferUsageFlags InStorage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, InVertices = VK_BUFFER_USAGE_VERTEX_BUFFER_BIT;
 } // namespace
@@ -28,7 +31,8 @@ constexpr VkBufferUsageFlags InStorage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, InV
 struct Renderer::Pipelines {
     Pipeline soup, splats, soupOpaque, splatsOpaque;
     std::array<Pipeline, 3> soupLayers, splatLayers; // the normals that Matcap and Normals blend
-    Pipeline shade, mesh, meshlets, points, overlay, resolve, filled;
+    Pipeline shade, mesh, meshlets, points, overlay, resolve, filled, around;
+    std::map<uint32_t, Pipeline> models; // made as they're needed: one that deforms or not, of triangles, lines or points, solid or see-through
     Pipeline keys, count, scan, scatter, seed, grow, shrink, blur;
 };
 
@@ -79,6 +83,12 @@ struct Renderer::Uploaded {
     std::vector<BufferPtr> vertices;   // position, color, normal, texture coordinates
     BufferPtr indices;
     uint32_t version = 0, corners = 0, count = 0;
+    // A model's: its corners are in vertices.
+    const Model *model = nullptr;
+    BufferPtr pose, materials, morphs;
+    std::vector<ImagePtr> textures; // by the model's, null for one that's missing
+    std::vector<VkSampler> samplers;
+    ImagePtr blank, environment;
 };
 
 struct Renderer::Targets {
@@ -117,6 +127,7 @@ Renderer::Renderer(Gpu &g) : gpu(g), pipes(std::make_unique<Pipelines>())
         {{OverlayFloats * 4, {{VK_FORMAT_R32G32B32A32_SFLOAT, 0}, {VK_FORMAT_R32G32B32_SFLOAT, 16}, {VK_FORMAT_R32G32B32_SFLOAT, 28}}}}, true});
     p.resolve = gpu.graphics({kScreenVert, kResolveFrag, {Uniform, Sampled}, VK_FORMAT_R8G8B8A8_UNORM, false, false, false, {}, false});
     p.filled = gpu.graphics({kScreenVert, kResolveFragFill, {Uniform, Sampled, Sampled}, VK_FORMAT_R8G8B8A8_UNORM, false, false, false, {}, false});
+    p.around = gpu.graphics({kScreenVert, kResolveFragEnvironment, {Uniform, Storage, Sampled, None, None, None, None, None, None, Textured}, VK_FORMAT_R8G8B8A8_UNORM, false, false, false, {}, false});
     p.keys = gpu.compute(kKeysComp, {Uniform, Storage, Storage, Storage, Storage});
     p.count = gpu.compute(kRadixCount, {Storage, Storage}, 16);
     p.scan = gpu.compute(kRadixScan, {Storage}, 16);
@@ -125,7 +136,7 @@ Renderer::Renderer(Gpu &g) : gpu(g), pipes(std::make_unique<Pipelines>())
     p.grow = gpu.compute(kFillGrow, {Sampled, StorageImage});
     p.shrink = gpu.compute(kFillShrink, {Sampled, StorageImage});
     p.blur = gpu.compute(kBlurComp, {Sampled, StorageImage}, 12);
-    viewBuffer = gpu.buffer(240, VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT);
+    viewBuffer = gpu.buffer(256, VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT);
 }
 
 Renderer::~Renderer()
@@ -166,6 +177,17 @@ Renderer::Staged Renderer::stage(const Scene &s) const
         add(s.sh, s.opacities, s.atlasHalf, s.over);
     } else if (s.kind == Kind::Splats) add(s.splat, s.shHalf);
     else if (s.kind == Kind::Points) add(s.centers, s.color, s.normal);
+    else if (s.kind == Kind::Model) {
+        const Model &m = *s.model;
+        add(m.corners, m.deform, m.morphs);
+        for (const Model::Texture &t : m.textures) if (t.image && !out.count(t.image->levels[0].data())) {
+            // All its levels in one, as a card may allow only some thousands of them.
+            Bytes all;
+            if (t.image->levels.size() > 1) for (const Bytes &level : t.image->levels) all.insert(all.end(), level.begin(), level.end());
+            out[t.image->levels[0].data()] = gpu.staged(all.empty() ? t.image->levels[0] : all);
+        }
+        if (m.environment) for (const auto &level : m.environment->levels) add(level);
+    }
     else add(s.position, s.color, s.normal, s.uv);
     return out;
 }
@@ -192,7 +214,8 @@ void Renderer::upload(Scene *s, const Staged &given)
             next->vertices.push_back(made(s->uv, InVertices));
             next->indices = gpu.buffer(s->corners * 4, VK_BUFFER_USAGE_INDEX_BUFFER_BIT);
         }
-    } else if (s->kind == Kind::Points) next->vertices = {made(s->centers, InVertices), made(s->color, InVertices), made(s->normal, InVertices)};
+    } else if (s->kind == Kind::Model) uploadModel(*s->model, *next, staged);
+    else if (s->kind == Kind::Points) next->vertices = {made(s->centers, InVertices), made(s->color, InVertices), made(s->normal, InVertices)};
     else {
         // A soup that's still coming has room for all of itself.
         next->sort = std::make_unique<Sort>(gpu, s->capacity);
@@ -229,6 +252,105 @@ void Renderer::upload(Scene *s, const Staged &given)
         }
     }
     scene = std::move(next);
+}
+
+// A model's arrays and images, which it's then without.
+void Renderer::uploadModel(Model &m, Uploaded &next, const Staged &staged)
+{
+    constexpr VkImageUsageFlags Usage = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+    const auto made = [&](const auto &data, VkBufferUsageFlags usage) {
+        const VkDeviceSize bytes = data.size() * sizeof data[0];
+        const BufferPtr b = gpu.buffer(std::max<VkDeviceSize>(16, bytes), usage);
+        if (bytes) gpu.copy(*staged.at(data.data()), *b, 0, bytes);
+        return b;
+    };
+    next.model = &m;
+    next.vertices = {made(m.corners, InVertices)};
+    if (!m.deform.empty()) next.vertices.push_back(made(m.deform, InVertices));
+    next.morphs = made(m.morphs, InStorage);
+    next.pose = gpu.buffer(m.pose.size() * 4, InStorage);
+    std::vector<float> materials;
+    for (const Model::Material &one : m.materials) materials.insert(materials.end(), one.data.begin(), one.data.end());
+    next.materials = gpu.buffer(materials.size() * 4, InStorage);
+    gpu.write(*next.materials, 0, materials.data(), materials.size() * 4);
+    next.blank = gpu.image(1, 1, VK_FORMAT_R8G8B8A8_UNORM, Usage);
+    const std::array<uint8_t, 4> white = {255, 255, 255, 255};
+    gpu.copy(*gpu.staged(white.data(), 4), 0, *next.blank, 0, 1, 1);
+    gpu.become(*next.blank, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+    std::map<std::pair<const Picture *, bool>, ImagePtr> images; // an image may be in several textures
+    for (Model::Texture &t : m.textures) {
+        const auto wraps = [](int w) { return w == 33071 ? VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE : w == 33648 ? VK_SAMPLER_ADDRESS_MODE_MIRRORED_REPEAT : VK_SAMPLER_ADDRESS_MODE_REPEAT; };
+        const int smaller = t.minFilter;
+        next.samplers.push_back(gpu.sampler({t.magFilter != 9728, smaller == 9729 || smaller == 9985 || smaller == 9987, smaller == 9986 || smaller == 9987, smaller >= 9984, wraps(t.wrapS), wraps(t.wrapT), true}));
+        if (!t.image) {
+            next.textures.push_back(nullptr);
+            continue;
+        }
+        const Picture &p = *t.image;
+        ImagePtr &i = images[{&p, t.srgb}];
+        if (!i) {
+            const uint32_t levels = p.blocks ? uint32_t(p.levels.size()) : uint32_t(std::bit_width(std::max(p.width, p.height)));
+            i = gpu.image(p.width, p.height, p.blocks ? t.srgb ? VK_FORMAT_BC7_SRGB_BLOCK : VK_FORMAT_BC7_UNORM_BLOCK : t.srgb ? VK_FORMAT_R8G8B8A8_SRGB : VK_FORMAT_R8G8B8A8_UNORM,
+                p.blocks ? Usage : Usage | VK_IMAGE_USAGE_TRANSFER_SRC_BIT, 0, levels);
+            VkDeviceSize from = 0;
+            for (uint32_t k = 0; k < (p.blocks ? levels : 1); from += p.levels[k++].size()) gpu.copy(*staged.at(p.levels[0].data()), from, *i, 0, std::max(1u, p.width >> k), std::max(1u, p.height >> k), k);
+            if (!p.blocks) gpu.mipmaps(*i);
+            gpu.become(*i, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+        }
+        next.textures.push_back(i);
+    }
+    // Without a map, a black one, as the shader has to have one.
+    const uint32_t size = m.environment ? m.environment->size : 1, levels = m.environment ? uint32_t(m.environment->levels.size()) : 1;
+    next.environment = gpu.image(size, size, VK_FORMAT_R16G16B16A16_SFLOAT, Usage, 6, levels, true);
+    if (!m.environment) gpu.zero(*next.environment);
+    else for (uint32_t k = 0; k < levels; k++) for (uint32_t face = 0; face < 6; face++) gpu.copy(*staged.at(m.environment->levels[k].data()), VkDeviceSize(size >> k) * (size >> k) * 8 * face, *next.environment, face, size >> k, size >> k, k);
+    gpu.become(*next.environment, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+    m.corners = {};
+    m.deform = {};
+    m.morphs = {};
+    for (Model::Texture &t : m.textures) t.image.reset();
+    if (m.environment) m.environment->levels = {};
+}
+
+// Solid parts by the depth buffer, and then the see-through ones, far to near.
+void Renderer::drawModel(const View &v)
+{
+    const Model &m = *scene->model;
+    const DrawOrder order = orderDraws(m, v);
+    const bool deforms = scene->vertices.size() > 1;
+    for (uint32_t k = 0; k < scene->vertices.size(); k++) {
+        const VkDeviceSize start = 0;
+        vkCmdBindVertexBuffers(gpu.cmd(), k, 1, &scene->vertices[k]->buffer, &start);
+    }
+    const Pipeline *bound = nullptr;
+    uint32_t material = 0;
+    for (const bool through : {false, true}) for (const Model::Draw *d : through ? order.through : order.solid) {
+        const auto [place, made] = pipes->models.try_emplace(uint32_t(deforms) | uint32_t(through) << 1 | d->topology << 2);
+        Pipeline &p = place->second;
+        if (made) {
+            Drawing how{deforms ? Shader(kModelVertDeform) : Shader(kModelVert), kModelFrag, {Uniform, Storage, Storage, Storage, Textured, Textured, Textured, Textured, Textured, Textured}, TargetFormat, false, through, true, {Corner}, false};
+            if (deforms) how.inputs.push_back(Deform);
+            how.pushBytes = 40;
+            how.topology = d->topology == 0 ? VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST : d->topology == 1 ? VK_PRIMITIVE_TOPOLOGY_LINE_LIST : VK_PRIMITIVE_TOPOLOGY_POINT_LIST;
+            how.culls = true;
+            p = gpu.graphics(how);
+        }
+        const Model::Material &own = m.materials[d->material];
+        if (bound != &p || material != d->material) {
+            const VkSampler plain = gpu.sampler({});
+            const auto texture = [&](size_t k) {
+                const int t = own.textures[k];
+                return t >= 0 && scene->textures[size_t(t)] ? Resource(scene->textures[size_t(t)], scene->samplers[size_t(t)]) : Resource(scene->blank, plain);
+            };
+            gpu.bind(p, {viewBuffer, scene->pose, scene->materials, scene->morphs, texture(0), texture(1), texture(2), texture(3), texture(4), Resource(scene->environment, plain)});
+            bound = &p;
+            material = d->material;
+        }
+        const uint32_t params[10] = {d->matrixAt, d->morphAt, d->targets, d->weightsAt, d->vertices, d->topology, d->skinned, d->material, m.lightsAt, uint32_t(m.lights.size())};
+        gpu.push(p, params, sizeof params);
+        gpu.face(mirrored(m, *d), own.doubleSided);
+        vkCmdDraw(gpu.cmd(), d->count, 1, d->first, 0);
+    }
 }
 
 void Renderer::addQuads(const GpuBuffer &poly, const GpuBuffer &centers, uint32_t from, uint32_t to)
@@ -308,7 +430,7 @@ void Renderer::draw(const View &v, std::function<void(double)> done)
     Targets &t = *targets;
     Sort *sorts = scene ? scene->sort.get() : nullptr;
     if (sorts) sorts->choose(gpu, v.visible);
-    std::array<float, 60> f{};
+    std::array<float, 64> f{};
     const auto put = [&](size_t at, std::initializer_list<double> values) {
         for (const double x : values) f[at++] = float(x);
     };
@@ -319,12 +441,17 @@ void Renderer::draw(const View &v, std::function<void(double)> done)
         double(v.overflow), double(v.cells), double(v.outline), double(v.hasColors || v.partial), v.depthRange[0], v.depthRange[1], v.nearest, v.overStep});
     const uint32_t counts[4] = {sorts ? sorts->n : 0, sorts ? sorts->across : 0, v.shTexels, v.blend};
     std::memcpy(&f[44], counts, sizeof counts);
-    put(48, {v.lineWidth, v.pointRadius, double(v.pointShape), v.linePixels, v.meshletWidth, v.uvCells});
-    put(56, {v.background[0], v.background[1], v.background[2], double(v.normalize)});
+    put(48, {v.lineWidth, v.pointRadius, double(v.pointShape), v.linePixels, v.meshletWidth, v.uvCells, double(v.opaque), scene && scene->model ? double(scene->model->environmentAt) : 0});
+    put(56, {v.background[0], v.background[1], v.background[2], double(v.normalize), v.lineColor[0], v.lineColor[1], v.lineColor[2]});
     gpu.write(*viewBuffer, 0, f.data(), sizeof f);
     if (v.cut && scene && scene->version != v.cut->version) {
         gpu.write(*scene->indices, 0, v.cut->indices.data(), v.cut->corners * 4);
         scene->version = v.cut->version;
+    }
+
+    if (scene && scene->model && scene->version != scene->model->version) {
+        gpu.write(*scene->pose, 0, scene->model->pose.data(), scene->model->pose.size() * 4);
+        scene->version = scene->model->version;
     }
 
     Sort *listed = sorts && sorts->n ? sorts : nullptr, *sort = v.opaque ? nullptr : listed;
@@ -371,6 +498,7 @@ void Renderer::draw(const View &v, std::function<void(double)> done)
             vertices();
             vkCmdDraw(gpu.cmd(), 4, scene->count, 0, 0);
             break;
+        case Kind::Model: drawModel(v); break;
         default:
             if (listed && !shaded) quads(v.opaque ? (soup ? pipes->soupOpaque : pipes->splatsOpaque) : (soup ? pipes->soup : pipes->splats));
         }
@@ -428,7 +556,8 @@ void Renderer::draw(const View &v, std::function<void(double)> done)
     gpu.barrier();
     gpu.become(*canvas, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, true);
     gpu.beginRendering({canvas->view, v.W, v.H, true, nullptr, false, {0, 0, 0, 1}});
-    gpu.bind(v.fill > 0 ? pipes->filled : pipes->resolve, {viewBuffer, picture, t.filled[0]});
+    if (v.environment && scene && scene->model) gpu.bind(pipes->around, {viewBuffer, scene->pose, picture, {}, {}, {}, {}, {}, {}, Resource(scene->environment, gpu.sampler({}))});
+    else gpu.bind(v.fill > 0 ? pipes->filled : pipes->resolve, {viewBuffer, picture, t.filled[0]});
     vkCmdDraw(gpu.cmd(), 3, 1, 0, 0);
     gpu.endRendering();
     gpu.become(*canvas, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);

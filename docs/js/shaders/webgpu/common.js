@@ -12,8 +12,9 @@ struct View {
   depth: vec4f,                              // the range the depth (or area) shading spans, the mesh's near plane, the step of over
   counts: vec4u,                             // springls or Gaussians, workgroups across, harmonics texels a Gaussian, whether springls' colors blend between cells
   line: vec4f,                               // the wireframe's width in world units, a point's radius, its shape (0 disc, 1 cone, 2 sphere), the overlay's lines' width in pixels
-  meshlet: vec4f,                            // the meshlets' outlines' width, the UV grid's cells a unit (each 0: off)
+  meshlet: vec4f,                            // the meshlets' outlines' width, the UV grid's cells a unit (each 0: off), whether a model's see-through parts are dithered
   background: vec4f,                         // and whether springls' colors are divided by how much they cover
+  wire: vec4f,                               // the wireframe's color
 }
 
 const Near = 0.01;
@@ -21,7 +22,6 @@ const Pi = 3.141592653589793;
 const Cutoff = 4.5;
 const Covered = 0.02; // a pixel springls cover less of than this counts as empty (gpu-fill has it too)
 const SmoothReach = 2.6; // an exponent of 0 is a smoothstep instead, down to 0 this many widths out (the trainer's fog_math.hpp)
-const WireColor = vec3f(0.35, 0.85, 1.0);
 
 // How much of a pixel a line covers: the line reaches reach (world units) from where d = 0, d is this pixel's world
 // distance from there and pixel the world size of a pixel there, for antialiasing.
@@ -76,11 +76,11 @@ fn meanNormal(sum: vec4f) -> vec3f {
   return vec3f(0.0, 0.0, 1.0);
 }
 #ifdef LAYER
-const LineColor = vec3f(0.0, 1.0, 0.0); // PARTS's
+fn lineColor() -> vec3f { return vec3f(0.0, 1.0, 0.0); } // PARTS's
 const ShadeColor = vec3f(1.0, 0.0, 0.0);
 #endif
 #ifndef LAYER
-const LineColor = WireColor;
+fn lineColor() -> vec3f { return V.wire.rgb; }
 #endif
 #ifdef MEAN
 fn layer(pixel: vec2i, normal: vec3f, parts: vec3f, alpha: f32) -> vec4f { return vec4f(normal * alpha, alpha); }

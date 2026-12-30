@@ -15,5 +15,5 @@ void main() {
   float angle = length(t);
   if (angle > 1e-6) n = normalize(cos(angle) * n + sin(angle) / angle * t);
   vec2 parts = uCells || uOutline ? texelFetch(uParts, p, 0).xy : vec2(sum.a, 0.0);
-  outColor = vec4((uMode == 1 ? matcap(uR * n) : 0.5 + 0.5 * n) * parts.x + WireColor * parts.y, sum.a);
+  outColor = vec4((uMode == 1 ? matcap(uR * n) : 0.5 + 0.5 * n) * parts.x + uWireColor * parts.y, sum.a);
 }

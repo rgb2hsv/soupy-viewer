@@ -17,7 +17,8 @@ struct View {
     int fill = 0; // the radius, in the canvas's pixels
     const Cut *cut = nullptr;
     double meshletWidth = 0, uvCells = 0;
-    std::array<double, 3> background{};
+    std::array<double, 3> background{}, lineColor{0.35, 0.85, 1};
+    bool environment = false; // a model's map in place of the background
     double sigma = 1, exponent = 2, beyond = 0;
     std::array<double, 3> j{1, 1, 1};
     int bases = 1;

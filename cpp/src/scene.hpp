@@ -10,8 +10,9 @@ namespace soupy
 {
 struct Bvh;
 struct Metadata;
+struct Model;
 
-enum class Kind { Soup, Splats, Mesh, Points, Meshlets };
+enum class Kind { Soup, Splats, Mesh, Points, Meshlets, Model };
 
 // Which of a hierarchy's meshlets are drawn (chooseMeshlets).
 struct Cut {
@@ -75,6 +76,8 @@ struct Scene {
     std::vector<uint8_t> chosen;
     Cut cut;
 
+    std::shared_ptr<Model> model; // a glTF's (model.hpp)
+
     std::shared_ptr<Bvh> bvh;
     std::string place;                        // its path or URL
     bool example = false;
@@ -88,6 +91,12 @@ class Sink
     virtual ~Sink() = default;
     // Throws if the file isn't wanted anymore. Any thread may ask.
     virtual void check() {}
+    // What the graphics card takes: BC7's blocks, and textures how wide.
+    struct Card {
+        bool bc7 = true;
+        uint32_t largest = 16384;
+    };
+    virtual Card card() const { return {}; }
     // A scene to draw: all of it, or a soup's or Gaussians' first part.
     virtual void begin(std::shared_ptr<Scene> scene) = 0;
     // How far it is: a fraction, or below 0 for a stage that can't say.

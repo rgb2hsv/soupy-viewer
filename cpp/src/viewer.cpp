@@ -34,7 +34,7 @@ const char *modeName(int mode, const Scene *s)
 std::vector<int> modesOf(const Scene *s)
 {
     std::vector<int> modes = {1, 2, 3};
-    if (!s || s->hasColors) modes.insert(modes.begin(), 0);
+    if (!s || s->hasColors || s->kind == Kind::Model) modes.insert(modes.begin(), 0);
     if (s && s->kind == Kind::Meshlets) modes.push_back(4);
     if (s && s->kind == Kind::Soup) {
         if (s->sides == 2) modes.push_back(QuadViews::DoubleSided);
@@ -68,6 +68,29 @@ namespace
 {
 struct Superseded {}; // another file was opened
 
+bool isModel(const std::string &place) { return endsWith(lower(place), ".gltf") || endsWith(lower(place), ".glb"); }
+// The model in a folder: one that's right in it, if there is one.
+std::string modelIn(const std::string &folder)
+{
+    std::error_code failed;
+    std::vector<std::pair<int, std::string>> found;
+    size_t seen = 0;
+    for (auto e = fs::recursive_directory_iterator(pathOf(folder), fs::directory_options::skip_permission_denied, failed); !failed && e != fs::recursive_directory_iterator() && seen < 4096; e.increment(failed), seen++) // not all of a disk
+        if (isModel(textOf(e->path().filename())) && !e->is_directory(failed)) found.emplace_back(e.depth(), textOf(e->path()));
+    return found.empty() ? folder : std::min_element(found.begin(), found.end())->second;
+}
+// Where a file is that a glTF names. One on this computer has only those that go with it there.
+std::string besideModel(const std::string &place, const std::string &uri)
+{
+    if (isUrl(place)) return resolved(place, uri);
+    const std::string path = unescaped(uri);
+    if (isUrl(uri) || pathOf(path).has_root_path()) throw std::runtime_error("that isn't beside it");
+    const std::string at = beside(place, path);
+    std::error_code failed;
+    if (fs::exists(pathOf(at), failed) && !fs::is_regular_file(pathOf(at), failed)) throw std::runtime_error("that isn't a file"); // a device may never end
+    return at;
+}
+
 std::string whole(const std::string &place) { return isUrl(place) ? place : textOf(fs::absolute(pathOf(place)).lexically_normal()); }
 } // namespace
 
@@ -90,6 +113,7 @@ class Viewer::Feed : public Sink
         if (job->ticket != v.opening) throw Superseded{};
     }
     // What takes long is done here, on the loader's threads.
+    Card card() const override { return {v.gpu.readsBc7, v.gpu.properties.limits.maxImageDimension2D}; }
     void begin(std::shared_ptr<Scene> s) override
     {
         widths.clear();
@@ -286,6 +310,12 @@ std::shared_ptr<Metadata> Viewer::exampleMetadata(const std::string &name) const
 
 void Viewer::openAll(const std::vector<std::string> &places)
 {
+    // A folder stands for the model in it, and a model's own files are only read as it names them.
+    for (const std::string &p : places) {
+        std::error_code failed;
+        const std::string at = !isUrl(p) && fs::is_directory(pathOf(p), failed) ? modelIn(p) : p;
+        if (isModel(nameOf(at))) return open(at);
+    }
     // Cameras go with a scene, so opening them doesn't stop one that's coming.
     const auto scenes = std::find_if(places.begin(), places.end(), [](const auto &p) { return !isCameras(nameOf(p)); });
     const auto own = std::find_if(places.begin(), places.end(), [](const auto &p) { return isCameras(nameOf(p)); });
@@ -320,7 +350,9 @@ void Viewer::work(const std::shared_ptr<Job> &job)
     Feed feed(*this, job);
     try {
         const auto check = [&] { feed.check(); };
-        const std::unique_ptr<ByteSource> source = openSource(job->example ? exampleSource(job->name) : job->place, job->name, check);
+        const std::string from = job->example ? exampleSource(job->name) : job->place;
+        const std::unique_ptr<ByteSource> source = openSource(from, job->name, check);
+        source->other = [&](const std::string &uri) { return openSource(besideModel(from, uri), nameOf(uri), check)->all(); };
         if (!job->how.own && job->example && !isCameras(job->name)) job->how.own = exampleMetadata(job->name);
         double shownAt = -1e9;
         source->progress = [&](ByteSource &s) {
@@ -381,7 +413,7 @@ void Viewer::place(const std::shared_ptr<Scene> &s, const Renderer::Staged &stag
         frozen = false;
     }
     setMode(settings.mode); // what's picked stays if it's one that this scene has
-    adapter.reset(s->kind);
+    resetAdapter();
     showExample();
     dirty = true;
     if (swaps) return;
@@ -402,8 +434,10 @@ void Viewer::place(const std::shared_ptr<Scene> &s, const Renderer::Staged &stag
         if (withCameras && !same) showFrustums(false, true);
         if (withCameras || cameras) setCapture(withCameras ? own : nullptr);
     }
+    setUpFor(s.get());
     camera.up = upOf(settings.up);
     frame();
+    startPlaying();
     if (cameras) showCapture();
     if (!colmap.empty()) useColmap(colmap);
 }
@@ -428,6 +462,8 @@ void Viewer::clear()
     inView.reset();
     setSpin(false);
     if (cameras) setCapture(nullptr);
+    setUpFor(nullptr);
+    startPlaying();
     camera.fixed.reset();
     error.clear();
     showExample();
@@ -463,6 +499,7 @@ void Viewer::spinByHand(bool on)
 }
 void Viewer::setUp(const std::string &axis)
 {
+    upBefore.reset();
     settings.up = axis;
     camera.up = upOf(axis);
     leaveFixed();
@@ -472,15 +509,61 @@ void Viewer::setUp(const std::string &axis)
 void Viewer::setScale(double scale)
 {
     settings.scale = scale;
-    adapter.reset(scene ? scene->kind : Kind::Soup);
+    resetAdapter();
     dirty = true;
 }
 void Viewer::setAdapt(bool on)
 {
     settings.adapt = on;
-    adapter.reset(scene ? scene->kind : Kind::Soup);
+    resetAdapter();
     dirty = true;
 }
+// What it can save depends on the scene: a model without see-through materials has nothing to dither.
+void Viewer::resetAdapter() { adapter.reset(scene ? scene->kind : Kind::Soup, scene && seesThrough(*scene)); }
+std::array<double, 3> Viewer::lineColorAtFirst() const { return scene && scene->kind == Kind::Meshlets ? std::array<double, 3>{0, 0, 0} : std::array<double, 3>{0.35, 0.85, 1}; }
+void Viewer::setLineColor(const std::array<double, 3> &color)
+{
+    const auto first = lineColorAtFirst();
+    bool same = true;
+    for (size_t c = 0; c < 3; c++) same &= std::abs(color[c] - first[c]) < 0.5 / 255;
+    if (same) settings.lineColor.reset();
+    else settings.lineColor = color;
+    dirty = true;
+}
+bool Viewer::hasEnvironment() const { return scene && scene->model && scene->model->environment; }
+// A glTF's up is +y. What it was before one was opened comes back with the next file that isn't, unless it was changed since.
+void Viewer::setUpFor(const Scene *s)
+{
+    if (s && s->kind == Kind::Model) {
+        if (!upBefore && settings.up != "y" && settings.up != "capture") upBefore = std::exchange(settings.up, "y");
+    } else if (upBefore) {
+        if (settings.up != "capture") settings.up = *upBefore;
+        upBefore.reset();
+    }
+}
+
+// ---------- A model's animation ----------
+const Model::Clip *Viewer::clip() const { return scene && scene->model && size_t(playback.clip) < scene->model->clips.size() ? &scene->model->clips[size_t(playback.clip)] : nullptr; }
+void Viewer::startPlaying() { playback = {0, 0, playback.speed, true}; }
+void Viewer::setClip(int which)
+{
+    playback.clip = which;
+    playback.time = 0;
+    dirty = true;
+}
+void Viewer::setTime(double time)
+{
+    const Model::Clip *c = clip();
+    playback.time = std::clamp(time, 0.0, c ? c->duration : 0);
+    playback.playing = false;
+    dirty = true;
+}
+bool Viewer::plays() const
+{
+    const Model::Clip *c = clip();
+    return c && playback.playing && c->duration > 0 && playback.speed > 0;
+}
+
 void Viewer::setLevel(uint32_t level)
 {
     settings.lodLevel = level;
@@ -529,13 +612,20 @@ void Viewer::addControls()
     range("blur", 0, 2, 0.05, s.blur);
     check("normalize", s.normalize);
     controls["fill"] = {Control::Range, 0, 64, 1, [&s] { return GivenValue(double(s.fill)); }, [&s](const GivenValue &g) { s.fill = int(std::get<double>(g)); }, nullptr};
-    controls["background"] = {Control::Color, 0, 0, 0, [&s] {
-        const auto byte = [](double v) { return int(std::lround(v * 255)); };
-        return GivenValue(format("#%02x%02x%02x", byte(s.background[0]), byte(s.background[1]), byte(s.background[2])));
-    }, [&s](const GivenValue &g) {
-        const std::string &v = std::get<std::string>(g);
-        for (size_t c = 0; c < 3; c++) s.background[c] = std::stoi(v.substr(1 + c * 2, 2), nullptr, 16) / 255.0;
-    }, nullptr};
+    const auto color = [&](const char *name, std::function<std::array<double, 3>()> get, std::function<void(const std::array<double, 3> &)> set) {
+        controls[name] = {Control::Color, 0, 0, 0, [get] {
+            const std::array<double, 3> c = get();
+            const auto byte = [](double v) { return int(std::lround(v * 255)); };
+            return GivenValue(format("#%02x%02x%02x", byte(c[0]), byte(c[1]), byte(c[2])));
+        }, [set](const GivenValue &g) {
+            const std::string &v = std::get<std::string>(g);
+            std::array<double, 3> to{};
+            for (size_t c = 0; c < 3; c++) to[c] = std::stoi(v.substr(1 + c * 2, 2), nullptr, 16) / 255.0;
+            set(to);
+        }, nullptr};
+    };
+    color("background", [&s] { return s.background; }, [&s](const auto &c) { s.background = c; });
+    color("lineColor", [this] { return lineColor(); }, [this](const auto &c) { setLineColor(c); });
     check("depthFrustums", s.depthFrustums, [this](bool on) {
         settings.depthFrustums = on;
         showCapture();
@@ -561,6 +651,13 @@ void Viewer::addControls()
     check("adapt", s.adapt, [this](bool on) { setAdapt(on); });
     check("cull", s.cull);
     check("uvGrid", s.uvGrid);
+    check("environment", s.environment);
+    controls["clip"] = {Control::Range, 0, 1023, 1, [this] { return GivenValue(double(playback.clip)); }, [this](const GivenValue &g) {
+        setClip(scene && scene->model ? std::clamp(int(std::get<double>(g)), 0, std::max(0, int(scene->model->clips.size()) - 1)) : 0);
+    }, nullptr};
+    range("clipSpeed", 0, 3, 0.1, playback.speed);
+    controls["clipTime"] = {Control::Range, 0, 1e6, 0, [this] { return GivenValue(playback.time); }, [this](const GivenValue &g) { setTime(std::get<double>(g)); }, nullptr};
+    check("play", playback.playing);
     menu("up", {"-y", "y", "z", "-z", "capture"}, [&s] { return s.up; }, [this](const std::string &v) { if (v != "capture" || cameras) setUp(v); });
     menu("scale", {"1", "0.5", "2"}, [&s] { return shortest(s.scale); }, [this](const std::string &v) { setScale(std::stod(v)); });
     menu("lodMode", {"auto", "fixed"}, [&s] { return s.lodAuto ? "auto" : "fixed"; }, [&s](const std::string &v) { s.lodAuto = v == "auto"; });
@@ -626,14 +723,17 @@ static bool same(const GivenValue &a, const GivenValue &b)
 void Viewer::useSettings(const Metadata *from)
 {
     const auto before = std::exchange(replaced, {});
-    for (const Replaced &r : before) if (same(controls[r.name].get(), r.now)) controls[r.name].set(r.before);
+    for (const Replaced &r : before) if (same(controls[r.name].get(), r.now)) {
+        if (same(r.before, std::string())) settings.lineColor.reset(), dirty = true;
+        else controls[r.name].set(r.before);
+    }
     if (!from) return;
     for (const auto &[name, value] : from->given) {
         const auto found = controls.find(name);
         const bool known = found != controls.end() && found->second.inMetadata;
         if (known && (name == "fov" || name == "spin") && camera.fixed && camera.fixed->active) continue; // the given camera says how to look
         if (known && name == "spin" && !spinsWhenGiven) continue;
-        const GivenValue was = known ? found->second.get() : GivenValue(false);
+        const GivenValue was = !known ? GivenValue(false) : name == "lineColor" && !settings.lineColor ? GivenValue(std::string()) : found->second.get();
         if (give(name, value, true)) replaced.push_back({name, was, found->second.get()});
         else std::fprintf(stderr, "%s: settings has %s, which %s\n", from->name.c_str(), name.c_str(), known ? "was given something that isn't a value for it" : "isn't a setting");
     }
@@ -670,7 +770,11 @@ void Viewer::setCapture(std::shared_ptr<const Metadata> c)
     if (!cameras) {
         if (settings.up == "capture") {
             settings.up = "-y";
-            camera.up = upOf("-y");
+            if (scene && scene->kind == Kind::Model) {
+                if (!upBefore) upBefore = "-y";
+                settings.up = "y";
+            }
+            camera.up = upOf(settings.up);
             if (scene) frame();
         }
         showCapture();
@@ -806,7 +910,7 @@ void Viewer::frame()
     }
     camera.target = scene ? scene->bounds->mid : capture()->center;
     camera.distance = framed(scene ? scene->bounds->size : 2 * capture()->size);
-    camera.yaw = -Pi / 2;
+    camera.yaw = scene && scene->kind == Kind::Model && settings.up == "y" ? Pi : -Pi / 2; // a glTF faces +z
     camera.pitch = 0.15;
 }
 void Viewer::reset()
@@ -913,7 +1017,7 @@ void Viewer::draw(const Quality &quality, std::function<void(double)> done)
     }
     const bool lines = settings.outline || settings.cells;
     const int mode = settings.mode;
-    const bool dithers = quality.opaque && s && (soup || s->kind == Kind::Splats);
+    const bool dithers = quality.opaque && s && (soup || s->kind == Kind::Splats || (mode == 0 && seesThrough(*s)));
     // Only a soup's own colors: its shading isn't what it was trained to look like, and lines would blur with it. In the canvas's
     // pixels, as it was in the photos'.
     const double blurs = soup && mode == 0 && !lines ? s->pictureBlur : 0, perPixel = W / shown[0]; // the canvas's pixels to one of the page's
@@ -934,6 +1038,9 @@ void Viewer::draw(const Quality &quality, std::function<void(double)> done)
     const bool grid = meshlets && s->hasUvs && settings.uvGrid;
     v.uvCells = grid ? settings.uvCells : 0;
     v.background = settings.background;
+    v.lineColor = lineColor();
+    v.environment = settings.environment && hasEnvironment();
+    if (s && s->model) poseIfMoved(*s->model, clip(), playback.time);
     v.outline = settings.outline && !grid;
     v.partial = soup && s->partial;
     v.cells = soup && settings.cells;
@@ -983,7 +1090,7 @@ bool Viewer::moves(double now, bool driven)
 
 bool Viewer::lively() const
 {
-    return dirty || grown || drawnId || renderer.busy() || ((scene || cameras) && settings.spin) || (scene && scene->kind == Kind::Meshlets && settings.lodSweep) || loading();
+    return dirty || grown || drawnId || renderer.busy() || ((scene || cameras) && settings.spin) || plays() || (scene && scene->kind == Kind::Meshlets && settings.lodSweep) || loading();
 }
 
 void Viewer::step(double now, const std::string &held, bool fast, bool dragging)
@@ -1018,12 +1125,16 @@ void Viewer::step(double now, const std::string &held, bool fast, bool dragging)
         const uint32_t at = uint32_t(sweepPhase), level = at <= top ? at : 2 * top - at;
         if (level != settings.lodLevel) settings.lodLevel = level, dirty = true;
     }
+    if (plays()) { // around to its start at its end
+        playback.time = std::fmod(playback.time + dt * playback.speed, clip()->duration);
+        dirty = true;
+    }
     // More of a file that's still coming shows every 100 ms, or once the GPU has been free twice as long as the last draw took, so that
     // a slow one doesn't hold up the file.
     if (renderer.busy()) busyAt = now;
     if (grown && now - drewAt > 100 && now - busyAt > 2 * (busyAt - drewAt)) dirty = true;
-    // Once the camera stops, all that was left out while it moved is drawn.
-    const bool moving = moves(now, dragging || !held.empty()) && settings.adapt && scene;
+    // Once the camera and the animation stop, all that was left out while they moved is drawn.
+    const bool turns = moves(now, dragging || !held.empty()), moving = (turns || plays()) && settings.adapt && scene;
     const Quality quality = moving ? adapter.quality() : Quality{};
     if (!quality.id && drawnId) dirty = true;
     // At most one draw waits for another: more would only fall behind the camera.

@@ -38,6 +38,13 @@ function createGlRenderer() {
   const opaquePrograms = { soup: link("gl-soup-vertex", "gl-soup-fragment", ["aId"], ["OPAQUE"]), splats: link("gl-splat-vertex", "gl-splat-fragment", ["aId"], ["OPAQUE"]) };
   // The same, for the normals that Matcap and Normals blend.
   const layerPrograms = { soup: link("gl-soup-vertex", "gl-soup-fragment", ["aId"], ["LAYER"]), splats: link("gl-splat-vertex", "gl-splat-fragment", ["aId"], ["LAYER"]) };
+  // Models, compiled once there is one: most files aren't.
+  const modelPrograms = {}, modelProgram = deforms => modelPrograms[deforms] || (modelPrograms[deforms] = link("gl-model-vertex", "gl-model-fragment",
+    ["aPosition", "aNormal", "aTangent", "aUv", "aColor", ...(deforms ? ["aJoints", "aWeights", "aVertex"] : [])], deforms ? ["DEFORM"] : []));
+  // What KTX2 textures become, best first: [name, extension, format, the same in sRGB].
+  const blocks = [["bc7", "EXT_texture_compression_bptc", 0x8e8c, 0x8e8d], ["astc", "WEBGL_compressed_texture_astc", 0x93b0, 0x93d0], ["etc2", "WEBGL_compressed_texture_etc", 0x9278, 0x9279]].filter(([, extension]) => gl.getExtension(extension));
+  let resolveEnvironment = null; // the last pass, over an environment map
+  const anisotropic = gl.getExtension("EXT_texture_filter_anisotropic");
   const shade = link("gl-resolve-vertex", "gl-shade-fragment");
   const overlayProgram = link("gl-overlay-vertex", "gl-overlay-fragment", ["aFrom", "aTo", "aColor"]);
   const resolve = link("gl-resolve-vertex", "gl-resolve-fragment"), resolveFilled = link("gl-resolve-vertex", "gl-resolve-fragment", [], ["FILL"]);
@@ -175,6 +182,7 @@ function createGlRenderer() {
     set("uDataWidth", "uniform1i", scene && scene.dataWidth || 1);
     set("uShTexels", "uniform1i", v.shTexels);
     set("uBackground", "uniform3fv", v.background);
+    set("uWireColor", "uniform3fv", v.lineColor);
     set("uNormalize", "uniform1i", v.normalize ? 1 : 0);
   };
   // A whole-screen pass of a program over textures, by the names of their uniforms.
@@ -243,8 +251,96 @@ function createGlRenderer() {
     gl.disable(gl.BLEND);
   };
 
+  // A model's image, with its smaller levels, as one of its materials' textures.
+  const modelTexture = ({ image, srgb, wrapS, wrapT, magFilter, minFilter }) => {
+    const t = gl.createTexture(), block = image.levels && blocks.find(([name]) => name === image.format), internal = srgb ? gl.SRGB8_ALPHA8 : gl.RGBA8;
+    gl.bindTexture(gl.TEXTURE_2D, t);
+    if (block) {
+      image.levels.forEach((data, k) => gl.compressedTexImage2D(gl.TEXTURE_2D, k, block[srgb ? 3 : 2], Math.max(1, image.width >> k), Math.max(1, image.height >> k), 0, data));
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAX_LEVEL, image.levels.length - 1);
+    } else {
+      if (image.levels) gl.texImage2D(gl.TEXTURE_2D, 0, internal, image.width, image.height, 0, gl.RGBA, gl.UNSIGNED_BYTE, image.levels[0]);
+      else gl.texImage2D(gl.TEXTURE_2D, 0, internal, gl.RGBA, gl.UNSIGNED_BYTE, image.bitmap);
+      gl.generateMipmap(gl.TEXTURE_2D);
+    }
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, wrapS);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, wrapT);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, magFilter);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, minFilter);
+    if (anisotropic && magFilter === gl.LINEAR && minFilter === gl.LINEAR_MIPMAP_LINEAR) gl.texParameterf(gl.TEXTURE_2D, anisotropic.TEXTURE_MAX_ANISOTROPY_EXT, Math.min(8, gl.getParameter(anisotropic.MAX_TEXTURE_MAX_ANISOTROPY_EXT)));
+    return t;
+  };
+  // An environment map, or without one, what stands in for it.
+  const cubeTexture = environment => {
+    const t = gl.createTexture(), { size, levels } = environment || { size: 1, levels: [new Uint16Array(24)] };
+    gl.activeTexture(gl.TEXTURE7);
+    gl.bindTexture(gl.TEXTURE_CUBE_MAP, t);
+    levels.forEach((data, k) => {
+      const side = size >> k, each = side * side * 4;
+      for (let face = 0; face < 6; face++) gl.texImage2D(gl.TEXTURE_CUBE_MAP_POSITIVE_X + face, k, gl.RGBA16F, side, side, 0, gl.RGBA, gl.HALF_FLOAT, data.subarray(face * each, (face + 1) * each));
+    });
+    gl.texParameteri(gl.TEXTURE_CUBE_MAP, gl.TEXTURE_MAX_LEVEL, levels.length - 1);
+    gl.texParameteri(gl.TEXTURE_CUBE_MAP, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
+    gl.texParameteri(gl.TEXTURE_CUBE_MAP, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    gl.activeTexture(gl.TEXTURE0);
+    return t;
+  };
+  const useEnvironment = uniform => {
+    gl.activeTexture(gl.TEXTURE7);
+    gl.bindTexture(gl.TEXTURE_CUBE_MAP, scene.environment);
+    gl.uniform1i(uniform.uEnvironment, 7);
+    gl.uniform1i(uniform.uEnvironmentAt, scene.model.environmentAt);
+  };
+  const ModelTextures = ["uBase", "uSurface", "uNormalMap", "uOcclusion", "uEmissive"];
+  const drawModel = v => {
+    const { model } = scene, program = modelProgram(Boolean(model.deform)), { uniform } = program, set = (name, x) => { if (uniform[name]) gl.uniform1i(uniform[name], x); };
+    if (scene.version !== model.version) { writeTexels(scene.pose, 1024, 0, model.pose); scene.version = model.version; }
+    gl.useProgram(program.program);
+    setUniforms(program, v);
+    [["uPose", scene.pose], ["uMorphs", scene.morphs]].forEach(([name, t], k) => { gl.activeTexture(gl.TEXTURE5 + k); gl.bindTexture(gl.TEXTURE_2D, t); set(name, 5 + k); });
+    ModelTextures.forEach((name, k) => set(name, k));
+    set("uLightsAt", model.lightsAt);
+    set("uLights", model.lights.length);
+    set("uOpaque", v.opaque ? 1 : 0);
+    useEnvironment(uniform);
+    gl.bindVertexArray(scene.vao);
+    gl.enable(gl.DEPTH_TEST);
+    gl.depthFunc(gl.LESS);
+    gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+    let material = -1;
+    const one = d => {
+      if (d.material !== material) {
+        const m = model.materials[material = d.material];
+        gl.uniform4fv(uniform.uMaterial, m.data);
+        m.textures.forEach((t, k) => { gl.activeTexture(gl.TEXTURE0 + k); gl.bindTexture(gl.TEXTURE_2D, t >= 0 && scene.textures[t] || scene.blank); });
+        if (m.doubleSided) gl.disable(gl.CULL_FACE); else gl.enable(gl.CULL_FACE);
+      }
+      gl.frontFace(mirrored(model, d) ? gl.CW : gl.CCW);
+      set("uMatrixAt", d.matrixAt);
+      set("uTopology", d.topology);
+      set("uSkinned", d.skinned ? 1 : 0);
+      set("uMorphAt", d.morphAt);
+      set("uTargets", d.targets);
+      set("uWeightsAt", d.weightsAt);
+      set("uVertices", d.vertices);
+      gl.drawArrays([gl.TRIANGLES, gl.LINES, gl.POINTS][d.topology], d.first, d.count);
+    };
+    const { solid, through } = orderDraws(model, v);
+    solid.forEach(one);
+    gl.enable(gl.BLEND);
+    gl.depthMask(false);
+    through.forEach(one);
+    gl.depthMask(true);
+    gl.disable(gl.BLEND);
+    gl.disable(gl.CULL_FACE);
+    gl.frontFace(gl.CCW);
+    gl.disable(gl.DEPTH_TEST);
+  };
+
   return {
     name: "WebGL2",
+    compressed: blocks.map(([name]) => name), // what decodeKtx2 may make
+    largestTexture: gl.getParameter(gl.MAX_TEXTURE_SIZE),
     sorting: "CPU radix sort",
     blending: floatTarget ? "16-bit float" : "8 bits (no float targets)",
     keepsCoverage: floatTarget, // so it can ignore the background and fill gaps
@@ -272,7 +368,31 @@ function createGlRenderer() {
       if (!s) return;
       unpackPlainly();
       const next = { kind: s.kind, n: s.count, dataWidth: s.dataWidth, units: [] };
-      if (s.kind === "mesh" || s.kind === "points" || s.kind === "meshlets") {
+      if (s.kind === "model") {
+        const { model } = s, vao = gl.createVertexArray(), attributes = (data, stride, list) => {
+          const b = gl.createBuffer();
+          gl.bindBuffer(gl.ARRAY_BUFFER, b);
+          gl.bufferData(gl.ARRAY_BUFFER, data, gl.STATIC_DRAW);
+          for (const [k, size, type, normalized, offset] of list) {
+            gl.enableVertexAttribArray(k);
+            if (normalized === null) gl.vertexAttribIPointer(k, size, type, stride, offset); else gl.vertexAttribPointer(k, size, type, normalized, stride, offset);
+          }
+          owned.buffers.push(b);
+        };
+        modelProgram(Boolean(model.deform));
+        owned.arrays.push(vao);
+        gl.bindVertexArray(vao);
+        attributes(model.corners, CornerBytes, [[0, 3, gl.FLOAT, false, 0], [1, 4, gl.SHORT, true, 12], [2, 4, gl.SHORT, true, 20], [3, 4, gl.FLOAT, false, 28], [4, 4, gl.UNSIGNED_SHORT, true, 44]]);
+        if (model.deform) attributes(model.deform, DeformBytes, [[5, 4, gl.UNSIGNED_SHORT, null, 0], [6, 4, gl.UNSIGNED_SHORT, true, 8], [7, 1, gl.UNSIGNED_INT, null, 16]]);
+        gl.bindVertexArray(null);
+        const texels = (data, width) => texture(null, width, Math.max(1, Math.ceil(data.length / 4 / width)), gl.RGBA32F, gl.RGBA, gl.FLOAT);
+        const pose = texels(model.pose, 1024), morphs = texels(model.morphs, 4096), blank = texture(new Uint8Array([255, 255, 255, 255]), 1, 1, gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE);
+        writeTexels(morphs, 4096, 0, model.morphs);
+        const textures = model.textures.map(t => t.image ? modelTexture(t) : null);
+        const environment = cubeTexture(model.environment);
+        owned.textures.push(pose, morphs, blank, environment, ...textures.filter(Boolean));
+        Object.assign(next, { model, vao, pose, morphs, blank, textures, environment, version: -1 });
+      } else if (s.kind === "mesh" || s.kind === "points" || s.kind === "meshlets") {
         // A mesh's or meshlets' corners, or a point each instance.
         const vao = gl.createVertexArray(), points = s.kind === "points";
         gl.bindVertexArray(vao);
@@ -387,13 +507,16 @@ function createGlRenderer() {
       }
       if (scene) {
         const program = programs[scene.kind];
-        if (scene.order) listVisible(v.visible);
-        if (v.opaque) { giveOrder(); stats.sortMs = null; } else if (scene.order) stats.sortMs = sortByDepth(v.R, v.T); // the draw's own time isn't known without timer queries
+        if (scene.order) {
+          listVisible(v.visible);
+          if (v.opaque) { giveOrder(); stats.sortMs = null; } else stats.sortMs = sortByDepth(v.R, v.T); // the draw's own time isn't known without timer queries
+        }
         if (scene.kind === "mesh" || scene.kind === "meshlets" || scene.kind === "points") {
           gl.useProgram(program.program);
           setUniforms(program, v);
         }
-        if (scene.kind === "mesh") {
+        if (scene.kind === "model") drawModel(v);
+        else if (scene.kind === "mesh") {
           gl.enable(gl.DEPTH_TEST);
           gl.depthFunc(gl.LESS);
           gl.bindVertexArray(scene.vao);
@@ -453,7 +576,12 @@ function createGlRenderer() {
           }
         }
         gl.bindFramebuffer(gl.FRAMEBUFFER, null);
-        screenPass(v.fill ? resolveFilled : resolve, v, v.fill ? { uImage: picture, uFill: target.fill[0].texture } : { uImage: picture });
+        if (v.environment) {
+          if (!resolveEnvironment) resolveEnvironment = link("gl-resolve-vertex", "gl-resolve-fragment", [], ["ENVIRONMENT"]);
+          gl.useProgram(resolveEnvironment.program);
+          useEnvironment(resolveEnvironment.uniform);
+          screenPass(resolveEnvironment, v, { uImage: picture, uPose: scene.pose });
+        } else screenPass(v.fill ? resolveFilled : resolve, v, v.fill ? { uImage: picture, uFill: target.fill[0].texture } : { uImage: picture });
         gl.bindVertexArray(null);
       }
       fences.push(gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0));

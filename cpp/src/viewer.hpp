@@ -5,6 +5,7 @@
 #include "bytes.hpp"
 #include "capture.hpp"
 #include "image.hpp"
+#include "model.hpp"
 #include "renderer.hpp"
 
 #include <deque>
@@ -32,10 +33,19 @@ struct Settings {
     double lineWidth = -1, pointSize = 0, spinSpeed = 5, frustumSize = 0, opacity = 1, blur = 0.3, scale = 1;
     int pointShape = 0, fill = 4, degree = 3;
     std::array<double, 3> background{};
+    std::optional<std::array<double, 3>> lineColor; // none picked: lineColorAtFirst()'s
+    bool environment = true;                        // a model's map behind it, in place of the background
     std::string up = "-y";
     bool meshletOutline = true, uvGrid = false, lodAuto = true, lodSweep = false;
     double uvCells = 16, lodError = 1;
     uint32_t lodLevel = 0;
+};
+
+// Where a model's animation is. It starts playing.
+struct Playback {
+    int clip = 0;
+    double time = 0, speed = 1;
+    bool playing = true;
 };
 
 // A pose that isn't the orbit's: the command line's camera, or a photo's.
@@ -114,6 +124,11 @@ class Viewer
 
     // ---------- Settings
     Settings settings;
+    Playback playback;
+    const Model::Clip *clip() const; // what's playing, or paused, or null
+    void setClip(int which);
+    void setTime(double time); // and pauses
+    bool plays() const;
     std::map<std::string, Control> controls;
     // Sets one by its name. Whether it's one that fits.
     bool give(const std::string &name, const GivenValue &value, bool metadata);
@@ -124,6 +139,11 @@ class Viewer
     void setUp(const std::string &axis);
     void setScale(double scale);
     void setAdapt(bool on);
+    // The wireframe's color until one is picked: black on meshlets, whose triangles have colors of their own.
+    std::array<double, 3> lineColorAtFirst() const;
+    std::array<double, 3> lineColor() const { return settings.lineColor.value_or(lineColorAtFirst()); }
+    void setLineColor(const std::array<double, 3> &color); // back at the first one, it's as if none was picked
+    bool hasEnvironment() const;
 
     // ---------- The camera
     Camera camera;
@@ -179,6 +199,9 @@ class Viewer
     void failed(const std::string &what, const Job &job);
     void useSettings(const Metadata *from);
     void showExample();
+    void setUpFor(const Scene *s);
+    void startPlaying();
+    void resetAdapter();
     void hideProgress() { progress.shown = false; }
     void orbitCapture(std::optional<Vec3> eye = {});
     void startView();
@@ -205,7 +228,7 @@ class Viewer
     bool frustumsHidden = false;
     struct Replaced {
         std::string name;
-        GivenValue before, now;
+        GivenValue before, now; // before: "" for a line color that wasn't picked
     };
     std::vector<Replaced> replaced;
     Adapter adapter;
@@ -216,6 +239,7 @@ class Viewer
     double movedAt = -1e9, lastStep = -1, drewAt = 0, busyAt = 0;
     uint32_t drawnId = 0;
     std::deque<double> frames;
+    std::optional<std::string> upBefore; // what the up axis was before a glTF was opened, until it's changed by hand
     double screen = 1; // its pixels to one of the page's
 };
 bool isCameras(const std::string &name); // by its name: a .json, .yml or .yaml

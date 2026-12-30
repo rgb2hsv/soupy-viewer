@@ -35,6 +35,7 @@ class Ui
     void fileSection();
     void displaySection();
     void lodSection();
+    void animationSection();
     void captureSection();
     void cameraSection();
     void statsSection();
@@ -53,6 +54,8 @@ class Ui
     bool check(const char *text, const char *tip, bool &value, bool disabled = false, bool dim = false);
     bool slider(const char *text, const char *tip, double &value, double low, double high, double step, const std::string &shown);
     bool menu(const char *text, const char *tip, int &at, const std::vector<std::string> &options, bool dim = false);
+    // The color that was picked, if one was.
+    std::optional<std::array<double, 3>> color(const char *text, const char *tip, const std::array<double, 3> &now, bool disabled = false);
     void rows(const char *id, const std::vector<std::array<std::string, 3>> &list);
     bool tool(const char *id, const char *icon, const char *text, const char *tip, bool on = false);
     void tip(const std::string &text) const;

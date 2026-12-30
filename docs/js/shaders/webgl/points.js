@@ -59,7 +59,7 @@ void main() {
   else if (uMode == 3) color = turbo(1.0 - (z - uDepthRange.x) / max(uDepthRange.y - uDepthRange.x, 1e-9));
   else if (uMode == 0 && uHasColor) color = vColor;
   else color = matcap(n);
-  if (uOutline) color = mix(color, WireColor, lineCover((1.0 - r) * vRadius, pixel, uLineWidth));
+  if (uOutline) color = mix(color, uWireColor, lineCover((1.0 - r) * vRadius, pixel, uLineWidth));
   outColor = vec4(color, 1.0);
 }
 `;

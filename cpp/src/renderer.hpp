@@ -52,6 +52,8 @@ class Renderer
     struct Sort;
     struct Targets;
     void sortKeys(Sort &s, bool whole);
+    void uploadModel(Model &m, Uploaded &next, const Staged &staged);
+    void drawModel(const View &v);
     void prepare(uint32_t width, uint32_t height);
 
     Gpu &gpu;

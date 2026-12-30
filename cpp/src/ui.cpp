@@ -309,6 +309,30 @@ bool Ui::menu(const char *text, const char *about, int &at, const std::vector<st
     if (changed) viewer.redraw();
     return changed;
 }
+std::optional<std::array<double, 3>> Ui::color(const char *text, const char *about, const std::array<double, 3> &now, bool disabled)
+{
+    std::optional<std::array<double, 3>> out;
+    float shown[3] = {float(now[0]), float(now[1]), float(now[2])};
+    ImGui::PushID(text);
+    label(text, about);
+    ImGui::SetCursorPosX(rightEnd() - 44 * u);
+    ImGui::BeginDisabled(disabled);
+    if (ImGui::ColorButton("##color", {shown[0], shown[1], shown[2], 1}, ImGuiColorEditFlags_NoTooltip, {44 * u, 24 * u})) ImGui::OpenPopup("pick");
+    ImGui::EndDisabled();
+    remember(text);
+    if (about) tip(about);
+    if (ImGui::BeginPopup("pick")) {
+        ImGui::SetNextItemWidth(200 * u);
+        if (ImGui::ColorPicker3("##pick", shown, ImGuiColorEditFlags_NoSidePreview | ImGuiColorEditFlags_NoSmallPreview | ImGuiColorEditFlags_DisplayHex)) {
+            out.emplace();
+            for (size_t c = 0; c < 3; c++) (*out)[c] = std::round(shown[c] * 255) / 255.0;
+            viewer.redraw();
+        }
+        ImGui::EndPopup();
+    }
+    ImGui::PopID();
+    return out;
+}
 // Names and values, and what more there is to say of each.
 void Ui::rows(const char *id, const std::vector<std::array<std::string, 3>> &list)
 {
@@ -497,7 +521,7 @@ void Ui::save()
 {
     try {
         std::string name = viewer.scene ? viewer.scene->name : "view";
-        for (const char *end : {".zsoup", ".ply", ".zply", ".spz", ".mlod"}) if (endsWith(lower(name), end)) name.resize(name.size() - std::strlen(end));
+        for (const char *end : {".zsoup", ".ply", ".zply", ".spz", ".mlod", ".glb", ".gltf"}) if (endsWith(lower(name), end)) name.resize(name.size() - std::strlen(end));
         fs::path to = pathOf(saveFolder) / pathOf(name + ".png");
         for (int k = 1; fs::exists(to); k++) to = pathOf(saveFolder) / pathOf(name + " (" + std::to_string(k) + ").png");
         savePng(textOf(to), viewer.snapshot());
@@ -554,7 +578,7 @@ void Ui::canvas(ImVec2 at, ImVec2 size)
 
     if (viewer.progress.shown) progress(at, size);
     else if (!viewer.scene && !viewer.cameras) {
-        const char *hint = "Drop a .zsoup, a .mlod, a soup, gsplat, mesh or point cloud .ply or .zply, a gsplat .spz, or a cameras.json or OpenCV calibration .yml, anywhere in the window, or open one from the panel";
+        const char *hint = "Drop a .zsoup, a .mlod, a soup, gsplat, mesh or point cloud .ply or .zply, a gsplat .spz, a glTF .glb or .gltf, or a cameras.json or OpenCV calibration .yml, anywhere in the window, or open one from the panel";
         ImGui::PushFont(nullptr, 14);
         const float wrap = std::min(size.x - 48 * u, 720 * u);
         const ImVec2 extent = ImGui::CalcTextSize(hint, nullptr, false, wrap);
@@ -697,7 +721,7 @@ void Ui::panel()
     list->AddText({at.x + 66 * u, at.y + 10 * u}, Text, "Soupy Viewer");
     ImGui::PopFont();
     ImGui::PushFont(nullptr, 12);
-    list->AddText({at.x + 66 * u, at.y + 30 * u}, Dim, "soups, gsplats, meshes, points");
+    list->AddText({at.x + 66 * u, at.y + 30 * u}, Dim, "soups, gsplats, meshes, points, glTF");
     ImGui::PopFont();
     list->AddLine({at.x, at.y + 56.5f * u}, {at.x + 320 * u, at.y + 56.5f * u}, Line, std::max(1.f, u));
     ImGui::SetCursorPos({0, 57 * u});
@@ -706,6 +730,7 @@ void Ui::panel()
     ImGui::PopStyleVar();
     fileSection();
     displaySection();
+    if (viewer.clip()) animationSection();
     if (viewer.scene && viewer.scene->kind == Kind::Meshlets) lodSection();
     if (viewer.cameras) captureSection();
     cameraSection();
@@ -722,7 +747,7 @@ void Ui::panel()
 void Ui::fileSection()
 {
     heading("File");
-    const char *text = "Open .zsoup, .ply, .zply, .spz, .mlod, .json or .yml…";
+    const char *text = "Open .zsoup, .ply, .spz, .mlod, .glb, .gltf, .json…";
     ImGui::PushFont(nullptr, 11.5f);
     const float room = ImGui::GetContentRegionAvail().x;
     if (ImGui::Button("##open", {room, 28 * u})) browse();
@@ -732,7 +757,7 @@ void Ui::fileSection()
     drawIcon(ImGui::GetWindowDrawList(), IconFolder, {x, at.y + 7 * u}, 14 * u, Text);
     ImGui::GetWindowDrawList()->AddText({x + 20 * u, at.y + (28 * u - extent.y) / 2}, Text, text);
     ImGui::PopFont();
-    tip("Open a .zsoup, .ply, .zply, .spz or .mlod, or a capture's cameras.json or OpenCV calibration .yml");
+    tip("Open a .zsoup, .ply, .zply, .spz, .mlod, .glb or .gltf, or a capture's cameras.json or OpenCV calibration .yml");
     if (!viewer.examples.empty()) {
         ImGui::Dummy({0, 2 * u});
         heading("Or example");
@@ -815,6 +840,7 @@ void Ui::displaySection()
     if (meshlets) check("Outline meshlets", "The edges around each meshlet, two and a half times as wide as the wireframe's", s.meshletOutline);
     slider("Line width", "The wireframe's width in world units, from a hundredth to three times the scene's typical quad, Gaussian, edge or point spacing", s.lineWidth, -2, 0.5, 0.05,
         scene ? precise(viewer.lineWidth(), 2) : "—");
+    if (const auto c = color("Line color", "The color of the lines that Polys draws", viewer.lineColor())) viewer.setLineColor(*c);
     if (points) {
         menu("Point shape", "Disc: a round disc facing the camera at each point. Cone: a right cone under each point, its tip the point and pointing toward the camera's plane, as deep as it is wide: where neighbors overlap, they meet along lines (the nearer reaching further), as in a Voronoi diagram. Sphere: a ball around each point, its depth displaced per pixel, so neighbors meet where their spheres intersect",
             s.pointShape, {"Disc", "Cone", "Sphere"});
@@ -841,19 +867,29 @@ void Ui::displaySection()
                 fill, 0, 64, 1, format("%d px", s.fill)))
             s.fill = int(fill);
     }
-    label("Background", nullptr);
-    float color[3] = {float(s.background[0]), float(s.background[1]), float(s.background[2])};
-    ImGui::SetCursorPosX(rightEnd() - 44 * u);
-    if (ImGui::ColorButton("##background", {color[0], color[1], color[2], 1}, ImGuiColorEditFlags_NoTooltip, {44 * u, 24 * u})) ImGui::OpenPopup("background");
-    remember("background");
-    if (ImGui::BeginPopup("background")) {
-        ImGui::SetNextItemWidth(200 * u);
-        if (ImGui::ColorPicker3("##pick", color, ImGuiColorEditFlags_NoSidePreview | ImGuiColorEditFlags_NoSmallPreview | ImGuiColorEditFlags_DisplayHex)) {
-            for (size_t c = 0; c < 3; c++) s.background[c] = std::round(color[c] * 255) / 255.0;
-            viewer.redraw();
-        }
-        ImGui::EndPopup();
-    }
+    const bool map = viewer.hasEnvironment();
+    if (const auto c = color("Background", nullptr, s.background, map && s.environment)) s.background = *c;
+    if (map) check("Environment map", "Show the environment map that the file has behind it, in place of the background's color. It lights the model either way", s.environment);
+    endSection();
+}
+
+void Ui::animationSection()
+{
+    heading("Animation");
+    Playback &p = viewer.playback;
+    const std::vector<Model::Clip> &clips = viewer.scene->model->clips;
+    std::vector<std::string> names;
+    for (const Model::Clip &c : clips) names.push_back(c.name);
+    int at = p.clip;
+    if (menu("Clip", nullptr, at, names)) viewer.setClip(at);
+    const double duration = viewer.clip()->duration;
+    double time = p.time;
+    if (slider("Time", format("Of %.1f s", duration).c_str(), time, 0, std::max(duration, 1e-3), std::max(duration, 1e-3) / 1000, format("%.1f s", p.time))) viewer.setTime(time);
+    slider("Speed", nullptr, p.speed, 0, 3, 0.1, format("%.1f×", p.speed));
+    ImGui::Dummy({0, u});
+    if (ImGui::Button(p.playing ? "Pause###play" : "Play###play", {64 * u, 0})) p.playing = !p.playing;
+    remember("play");
+    tip("Play or pause the animation");
     endSection();
 }
 
@@ -926,7 +962,7 @@ void Ui::cameraSection()
     const std::array<double, 3> scales = {1, 0.5, 2};
     int scale = int(std::find(scales.begin(), scales.end(), s.scale) - scales.begin());
     if (menu("Resolution", nullptr, scale, {"Screen", "Half", "Double"})) viewer.setScale(scales[size_t(scale)]);
-    if (check("Adapt while moving", "If the graphics card can't draw 30 frames a second while the camera moves: dither quads and Gaussians by the depth buffer instead of sorting and blending them, without view-dependent color, then draw fewer pixels, then plainer colors. Once the camera stops, everything is drawn", s.adapt))
+    if (check("Adapt while moving", "If the graphics card can't draw 30 frames a second while the camera moves or a model plays: dither quads, Gaussians and a model's see-through parts by the depth buffer instead of sorting and blending them, without view-dependent color, then draw fewer pixels, then plainer colors. Once it stops, everything is drawn", s.adapt))
         viewer.setAdapt(s.adapt);
     endSection();
 }
@@ -957,7 +993,7 @@ void Ui::browse()
 
 void Ui::readFolder(const std::string &path)
 {
-    static const std::vector<std::string> Kinds = {".zsoup", ".ply", ".zply", ".spz", ".mlod", ".json", ".yml", ".yaml"};
+    static const std::vector<std::string> Kinds = {".zsoup", ".ply", ".zply", ".spz", ".mlod", ".glb", ".gltf", ".json", ".yml", ".yaml"};
     try {
         std::vector<Entry> found;
         const fs::path at = fs::canonical(pathOf(path));

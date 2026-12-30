@@ -10,8 +10,9 @@ layout(std140, set = 0, binding = 0) uniform View {
   vec2 depthRange; float near, overStep;
   uvec4 counts;                // how many are sorted, workgroups across, texels of harmonics a Gaussian, whether cells blend
   float lineWidth, pointRadius, pointShape, linePixels;
-  float meshletWidth, uvCells, spare0, spare1;
+  float meshletWidth, uvCells, dithered, environmentAt; // whether models' see-through parts are dithered, and where a model's environment is in its pose, or 0
   vec4 background;             // and whether to normalize
+  vec4 wire;                   // the lines' color
 } V;
 #define uR transpose(mat3(V.right.xyz, V.down.xyz, V.forward.xyz))
 #define uT V.translation.xyz
@@ -43,6 +44,9 @@ layout(std140, set = 0, binding = 0) uniform View {
 #define uMeshletWidth V.meshletWidth
 #define uUvCells V.uvCells
 #define uBackground V.background.rgb
+#define uOpaque (V.dithered > 0.0)
+#define uEnvironmentAt int(V.environmentAt)
+#define uWireColor V.wire.rgb
 #define uNormalize (V.background.w > 0.0)
 
 const float Pi = 3.141592653589793, Near = 0.01, Cutoff = 4.5;
@@ -55,7 +59,8 @@ float flatDepth(float z, float near) { return max(0.0, 1.0 - near / z); }
 // What a pixel's alpha has to be above to show, where see-through things are dithered. own is a number of the thing's own, up to
 // some thousands: what's behind another has to show independently of it, or the two don't mix as they do when they're blended.
 // Quads' is interleaved gradient noise, moved by a step of each one's own: neighboring pixels get values far apart, so that a small
-// blur evens them out. Over the many layers of Gaussians it shows as a weave, so theirs is random.
+// blur evens them out. Over the many layers of Gaussians it shows as a weave, so theirs is random,
+// and so is that of models' see-through parts: the few layers there are mustn't go by one another's.
 float dither(vec2 p, float own) {
   return fract(52.9829189 * fract(dot(p + own * vec2(0.7548777, 0.5698403), vec2(0.06711056, 0.00583715))));
 }
@@ -95,7 +100,6 @@ vec3 turbo(float x) {
               dot(v4, vec4(0.09140261, 2.19418839, 4.84296658, -14.18503333)) + dot(v2, vec2(4.27729857, 2.82956604)),
               dot(v4, vec4(0.10667330, 12.64194608, -60.58204836, 110.36276771)) + dot(v2, vec2(-89.90310912, 27.34824973)));
 }
-const vec3 WireColor = vec3(0.35, 0.85, 1.0);
 
 // Matcap and Normals blend the normals in a pixel by slerp, then shade the one that comes out. Blending can't slerp, but it can add
 // up, so what's see-through is drawn twice, each time "over" as colors are: first the normals, for their mean, then how far each is
@@ -122,7 +126,7 @@ vec4 layer(ivec2 pixel, vec3 normal, vec3 parts, float alpha) {
 #endif
 }
 #else
-const vec3 LineColor = WireColor;
+#define LineColor uWireColor
 #endif
 // How much of a pixel a line covers: the line reaches reach (world units) from where d = 0, d is this pixel's world
 // distance from there and pixel the world size of a pixel there, for antialiasing.

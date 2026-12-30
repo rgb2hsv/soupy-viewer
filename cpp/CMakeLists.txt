@@ -23,7 +23,7 @@ endif()
 
 find_package(Threads REQUIRED)
 set(EXTERNAL_DIR ${CMAKE_CURRENT_SOURCE_DIR}/external)
-foreach(needed argparse cereal glfw glslang imgui libwebp stb volk vulkan-headers zlib)
+foreach(needed argparse cereal glfw glslang imgui libwebp meshoptimizer stb volk vulkan-headers zlib)
     file(GLOB found ${EXTERNAL_DIR}/${needed}/*)
     if(NOT found)
         message(FATAL_ERROR "external/${needed} is missing; run: git submodule update --init cpp/external")
@@ -78,6 +78,24 @@ foreach(part ANIM_UTILS CWEBP DWEBP GIF2WEBP IMG2WEBP VWEBP WEBPINFO WEBPMUX LIB
 endforeach()
 add_subdirectory(${EXTERNAL_DIR}/libwebp EXCLUDE_FROM_ALL)
 
+# Only its decoders.
+set(MESHOPT_DIR ${EXTERNAL_DIR}/meshoptimizer/src)
+add_library(meshopt STATIC EXCLUDE_FROM_ALL ${MESHOPT_DIR}/allocator.cpp ${MESHOPT_DIR}/indexcodec.cpp ${MESHOPT_DIR}/vertexcodec.cpp ${MESHOPT_DIR}/vertexfilter.cpp)
+target_include_directories(meshopt SYSTEM PUBLIC ${MESHOPT_DIR})
+
+# KTX2's textures: Basis Universal's transcoder, for BC7 and plain pixels, and its Zstandard.
+set(BASISU_DIR ${CMAKE_CURRENT_SOURCE_DIR}/vendored/basisu)
+add_library(basisu STATIC EXCLUDE_FROM_ALL ${BASISU_DIR}/transcoder/basisu_transcoder.cpp ${BASISU_DIR}/zstd/zstddeclib.c)
+target_include_directories(basisu SYSTEM PUBLIC ${BASISU_DIR}/transcoder)
+foreach(format ASTC ATC DXT1 DXT5A ETC2_EAC_A8 ETC2_EAC_RG11 FXT1 PVRTC1 PVRTC2)
+    target_compile_definitions(basisu PRIVATE BASISD_SUPPORT_${format}=0)
+endforeach()
+if(MSVC)
+    target_compile_options(basisu PRIVATE /w)
+else()
+    target_compile_options(basisu PRIVATE -w -fno-strict-aliasing)
+endif()
+
 # --- Generated headers: the shaders as SPIR-V, and the font -----------------------------------------------------------
 set(GENERATED ${CMAKE_CURRENT_BINARY_DIR}/generated)
 file(MAKE_DIRECTORY ${GENERATED})
@@ -118,11 +136,14 @@ foreach(stage vert frag)
     shader(mesh.${stage} kMeshlet${s} MESHLETS)
     shader(points.${stage} kPoints${s})
     shader(overlay.${stage} kOverlay${s})
+    shader(model.${stage} kModel${s})
 endforeach()
+shader(model.vert kModelVertDeform DEFORM)
 shader(screen.vert kScreenVert)
 shader(shade.frag kShadeFrag)
 shader(resolve.frag kResolveFrag)
 shader(resolve.frag kResolveFragFill FILL)
+shader(resolve.frag kResolveFragEnvironment ENVIRONMENT)
 shader(keys.comp kKeysComp)
 shader(radix.comp kRadixCount COUNT)
 shader(radix.comp kRadixScan SCAN)
@@ -141,13 +162,13 @@ add_custom_command(OUTPUT ${GENERATED}/font.h
 
 # --- Soupy ------------------------------------------------------------------------------------------------------------
 add_library(soupy_core STATIC
-    src/adapt.cpp src/bvh.cpp src/bytes.cpp src/capture.cpp src/gpu.cpp src/image.cpp src/pool.cpp src/process.cpp src/renderer.cpp src/scene.cpp src/ui.cpp src/util.cpp src/viewer.cpp src/zip.cpp
-    src/formats/cameras.cpp src/formats/load.cpp src/formats/mesh_ply.cpp src/formats/mlod.cpp src/formats/ply.cpp src/formats/soup_ply.cpp
+    src/adapt.cpp src/bvh.cpp src/bytes.cpp src/capture.cpp src/gpu.cpp src/image.cpp src/model.cpp src/pool.cpp src/process.cpp src/renderer.cpp src/scene.cpp src/ui.cpp src/util.cpp src/viewer.cpp src/zip.cpp
+    src/formats/cameras.cpp src/formats/gltf.cpp src/formats/ktx2.cpp src/formats/load.cpp src/formats/mesh_ply.cpp src/formats/mlod.cpp src/formats/ply.cpp src/formats/soup_ply.cpp
     src/formats/splats.cpp src/formats/zsoup.cpp
     ${SHADER_HEADERS} ${GENERATED}/font.h)
 target_include_directories(soupy_core PUBLIC src PRIVATE ${GENERATED})
 target_include_directories(soupy_core SYSTEM PRIVATE ${EXTERNAL_DIR}/stb ${EXTERNAL_DIR}/cereal/include ${EXTERNAL_DIR}/libwebp/src)
-target_link_libraries(soupy_core PUBLIC imgui glfw volk::volk Threads::Threads PRIVATE webpdecoder inflate)
+target_link_libraries(soupy_core PUBLIC imgui glfw volk::volk Threads::Threads PRIVATE webpdecoder inflate meshopt basisu)
 
 add_executable(soupy src/main.cpp)
 target_compile_definitions(soupy PRIVATE SOUPY_EXAMPLES="${CMAKE_CURRENT_SOURCE_DIR}/../docs/examples")

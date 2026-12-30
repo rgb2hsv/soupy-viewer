@@ -100,7 +100,7 @@ fn fragmentMain(i: Out) -> @location(0) vec4f {
     // The 2-sigma ellipse, the wireframe's width: pixels from it, in world units at the Gaussian's depth.
     let pixel = i.opacityDepth.y / V.lens.x;
     let cover = lineCover(abs(sigmas - 2.0) / max(sigmasSlope, 1e-20) * pixel, pixel, 0.5 * V.line.x);
-    color = mix(color, LineColor, cover);
+    color = mix(color, lineColor(), cover);
     alpha = mix(alpha, max(alpha, 0.9), cover);
   }
 #ifdef OPAQUE

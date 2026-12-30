@@ -107,7 +107,7 @@ function setCapture(c) {
   $("upCapture").hidden = $("upCapture").disabled = !c;
   $("upCapture").textContent = c && c.pose ? "Scene's up (metadata)" : "Capture's normal";
   if (!c) {
-    if ($("up").value === "capture") { $("up").value = "-y"; camera.up = upOf("-y"); if (scene) frame(); }
+    if ($("up").value === "capture") { $("up").value = "-y"; if (scene && scene.kind === "model") { upBefore ??= "-y"; $("up").value = "y"; } camera.up = upOf($("up").value); if (scene) frame(); }
     showCapture();
     if (!scene) $("drop").style.display = "";
     return;
@@ -131,13 +131,13 @@ function setCapture(c) {
 // The settings that a metadata.json may give its scene: the panel's controls by their names, each with a value as the control has
 // it (true or false, a number, one of a menu's values, or a color as #rrggbb). They last as long as the cameras do: then each goes
 // back to what it was, unless it was changed by hand meanwhile.
-const Given = ["mode", "outline", "lineWidth", "cells", "meshletOutline", "pointShape", "pointSize", "harmonics", "overflow", "opacity", "blur", "normalize", "fill", "background",
+const Given = ["mode", "outline", "lineWidth", "lineColor", "cells", "meshletOutline", "pointShape", "pointSize", "harmonics", "overflow", "opacity", "blur", "normalize", "fill", "background",
   "depthFrustums", "frustumSize", "orbitPath", "fov", "spin", "spinSpeed"];
-let replaced = []; // [control, its value before, the value given]
+let replaced = []; // [control, its value before (null for a line color that wasn't picked), the value given]
 function useSettings(given) {
   const valueOf = e => e.type === "checkbox" ? e.checked : e.value;
   const set = (e, value) => { e[e.type === "checkbox" ? "checked" : "value"] = value; e.dispatchEvent(new Event("input")); };
-  for (const [e, before, now] of replaced) if (valueOf(e) === now) set(e, before);
+  for (const [e, before, now] of replaced) if (valueOf(e) === now) { if (before === null) { settings.lineColor = null; showLineColor(); dirty = true; } else set(e, before); }
   replaced = [];
   for (const [name, value] of Object.entries(given || {})) {
     const e = Given.includes(name) ? $(name) : null;
@@ -145,7 +145,7 @@ function useSettings(given) {
       : e.type === "color" ? /^#[0-9a-f]{6}$/i.test(value) : [...e.options].some(o => o.value === String(value)));
     if (!fits) { console.warn(`${capture.name}: settings has ${name}: ${JSON.stringify(value)}, which ${e ? "isn't a value for it" : "isn't a setting"}`); continue; }
     if ((name === "fov" || name === "spin") && camera.fixed && camera.fixed.active) continue; // the URL's camera says how to look
-    const before = valueOf(e);
+    const before = name === "lineColor" && !settings.lineColor ? null : valueOf(e);
     set(e, typeof value === "boolean" ? value : String(value));
     replaced.push([e, before, valueOf(e)]); // as the control took it: a number out of its range is brought into it
   }

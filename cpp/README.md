@@ -1,8 +1,8 @@
 # Soupy Viewer in C++
 
 The [page](../README.md)'s viewer as a desktop program, in C++20 and Vulkan 1.3. It opens the same files, with the same panel, and draws the
-same pictures: `.zsoup` files, soup PLYs, gsplats (`.ply` or `.spz`), meshes, point clouds, `.zply`, meshlet hierarchies (`.mlod`), and a
-capture's cameras or a scene's `metadata.json`. The root README says what each setting does.
+same pictures: `.zsoup` files, soup PLYs, gsplats (`.ply` or `.spz`), meshes, point clouds, `.zply`, meshlet hierarchies (`.mlod`), models in
+glTF 2.0 (`.glb` and `.gltf`), and a capture's cameras or a scene's `metadata.json`. The root README says what each setting does.
 
 ## Building
 
@@ -28,7 +28,8 @@ downloaded by the system's `curl`. The examples are those in `docs/examples`; `-
 
 - Drag to orbit, right-drag or Shift-drag to pan, and scroll to zoom. W, A, S, D, Q and E move the camera, faster with Shift.
 - `--camera` views it from a COLMAP camera, as the page's `camera` does.
-- `--set NAME=VALUE` sets one of the panel's settings, by the names that metadata has them under.
+- `--set NAME=VALUE` sets one of the panel's settings, by the names that metadata has them under. For a glTF there are also `environment`, `clip`,
+  `clipTime` (in seconds), `clipSpeed` and `play`; pictures are of its first clip's start without them.
 - `--screenshot PNG` draws the view without a window; `--window-screenshot PNG` has the panel around it. `--size` sets how large.
 - `--bench FRAMES` prints how long the graphics card takes, around the scene.
 - `--threads COUNT` sets how many threads load files. `--device NAME` picks a graphics card.
@@ -54,7 +55,8 @@ ctest --test-dir cpp/build --output-on-failure
 
 - `formats`: every format, damaged files, and the same data from any number of threads.
 - `logic`: the tree, what's in view, adapting, names, cameras and metadata.
-- `render`: small scenes drawn with and without culling, metadata and examples, and files that are replaced or closed while they load.
+- `render`: small scenes drawn with and without culling, the page's glTF files with the same colors expected, metadata and examples, and
+  files that are replaced or closed while they load.
 - `ui`: the panel, toolbar, view and file box, by a made-up mouse and keyboard.
 
 The last two need a Vulkan driver, but no display; Mesa's lavapipe does. Without one, they're skipped. For the sanitizers, build with
@@ -62,7 +64,8 @@ The last two need a Vulkan driver, but no display; Mesa's lavapipe does. Without
 
 ## Dependencies
 
-All are submodules in `external`, from their own public repositories.
+All but Basis Universal are submodules in `external`, from their own public repositories. That one's repository is 650 MB, so `vendored/basisu` has a
+copy of its transcoder, version 1.16.4.
 
 | | For | License |
 | --- | --- | --- |
@@ -74,6 +77,8 @@ All are submodules in `external`, from their own public repositories.
 | [cereal](https://github.com/USCiLab/cereal) | only the RapidJSON in it | BSD, MIT |
 | [zlib](https://github.com/madler/zlib) | only decompressing | zlib |
 | [libwebp](https://github.com/webmproject/libwebp) | only decoding | BSD |
+| [meshoptimizer](https://github.com/zeux/meshoptimizer) | only decoding, for glTF | MIT |
+| [Basis Universal](https://github.com/BinomialLLC/basis_universal), and the [Zstandard](https://github.com/facebook/zstd) in it | only KTX2's textures, for glTF | Apache 2.0, BSD |
 | [stb](https://github.com/nothings/stb) | reading and writing PNGs | public domain or MIT |
 
 Setting up Vulkan and the build of the dependencies follow [meshlet-viewer](https://github.com/rgb2hsv/meshlet-viewer).

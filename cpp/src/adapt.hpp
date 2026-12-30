@@ -1,5 +1,5 @@
 #pragma once
-// Adapting: while the camera moves, a scene that takes too long to draw is drawn with less, and in full again once it stops.
+// Adapting: while the camera moves or a model plays, a scene that takes too long to draw is drawn with less, and in full again once it stops.
 #include "scene.hpp"
 
 namespace soupy
@@ -18,9 +18,9 @@ struct Quality {
 class Adapter
 {
   public:
-    explicit Adapter(Kind kind = Kind::Soup) { reset(kind); }
+    explicit Adapter(Kind kind = Kind::Soup, bool through = false) { reset(kind, through); }
     const Quality &quality() const { return now; }
-    void reset(Kind kind); // for a kind of scene
+    void reset(Kind kind, bool through = false); // for a kind of scene, and whether a model has see-through parts
     // A frame of `drawn` quality took `ms`.
     void took(uint32_t drawn, double ms, double at);
 

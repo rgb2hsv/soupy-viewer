@@ -110,11 +110,22 @@ bind("opacity", t => { settings.opacity = Number(t.value); $("opacityOut").textC
 bind("blur", t => { settings.blur = Number(t.value); $("blurOut").textContent = settings.blur.toFixed(2); });
 bind("normalize", t => settings.normalize = t.checked);
 bind("fill", t => { settings.fill = Number(t.value); $("fillOut").textContent = `${settings.fill} px`; });
-bind("background", t => settings.background = [1, 3, 5].map(i => parseInt(t.value.slice(i, i + 2), 16) / 255));
+const colorOf = t => [1, 3, 5].map(i => parseInt(t.value.slice(i, i + 2), 16) / 255);
+bind("background", t => settings.background = colorOf(t));
+bind("lineColor", t => {
+  // Back at the first one, it's as if none was picked.
+  const color = colorOf(t), first = lineColorAtFirst(scene);
+  settings.lineColor = color.every((v, k) => Math.abs(v - first[k]) < 0.5 / 255) ? null : color;
+});
+bind("environment", t => { settings.environment = t.checked; showBackground(); });
 bind("fov", t => { camera.fov = Number(t.value); showFov(); leaveFixed(); });
-bind("up", t => { camera.up = upOf(t.value); leaveFixed(); if (scene || capture) frame(); });
-bind("scale", t => { settings.scale = Number(t.value); adapter.reset(scene && scene.kind); });
-bind("adapt", t => { settings.adapt = t.checked; adapter.reset(scene && scene.kind); });
+bind("up", t => { upBefore = null; camera.up = upOf(t.value); leaveFixed(); if (scene || capture) frame(); });
+bind("clip", t => { playback.clip = Number(t.value); playback.time = 0; showPlayback(); });
+bind("clipTime", t => { playback.time = Number(t.value); playback.playing = false; showPlayback(); });
+bind("clipSpeed", t => { playback.speed = Number(t.value); $("clipSpeedOut").textContent = `${playback.speed.toFixed(1)}×`; });
+$("play").addEventListener("click", () => { playback.playing = !playback.playing; showPlayback(); });
+bind("scale", t => { settings.scale = Number(t.value); adapter.reset(adaptsAs(scene)); });
+bind("adapt", t => { settings.adapt = t.checked; adapter.reset(adaptsAs(scene)); });
 const reset = () => {
   if (!scene && !capture) return;
   camera.fixed = urlCamera();
@@ -135,7 +146,7 @@ function snapshot() {
 const save = () => snapshot().toBlob(blob => {
   const a = document.createElement("a");
   a.href = URL.createObjectURL(blob);
-  a.download = (scene ? scene.name.replace(/\.(zsoup|ply|spz|mlod)$/, "") : "view") + ".png";
+  a.download = (scene ? scene.name.replace(/\.(zsoup|ply|spz|mlod|glb|gltf)$/, "") : "view") + ".png";
   a.click();
   setTimeout(() => URL.revokeObjectURL(a.href), 1000);
 }, "image/png");
@@ -217,5 +228,8 @@ window.addEventListener("drop", async e => {
   e.preventDefault();
   dragDepth = 0;
   document.body.classList.remove("dragging");
-  openFiles([...e.dataTransfer.files]);
+  const name = e.dataTransfer.files[0]?.name;
+  let files;
+  try { files = await droppedFiles(e.dataTransfer); } catch (error) { console.error(error); $("error").textContent = `The browser can't read ${name || "what was dropped"}: ${error.message}`; return; }
+  openFiles(files);
 });

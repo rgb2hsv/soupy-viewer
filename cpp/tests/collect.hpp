@@ -2,6 +2,7 @@
 // What a file's loader gives, all of it, in named arrays of bytes: to compare.
 #include "bvh.hpp"
 #include "formats/formats.hpp"
+#include "model.hpp"
 
 #include <cstring>
 #include <map>
@@ -60,6 +61,15 @@ class Collect : public Sink
         put("uv", 0, s.uv);
         put("first", 0, s.first);
         put("levelOf", 0, s.levelOf);
+        if (s.model) {
+            const Model &m = *s.model;
+            put("corners", 0, m.corners);
+            put("deform", 0, m.deform);
+            put("morphs", 0, m.morphs);
+            put("pose", 0, m.pose);
+            for (size_t k = 0; k < m.textures.size(); k++) if (m.textures[k].image) for (size_t l = 0; l < m.textures[k].image->levels.size(); l++) put("texture" + std::to_string(k) + "." + std::to_string(l), 0, m.textures[k].image->levels[l]);
+            if (m.environment) for (size_t l = 0; l < m.environment->levels.size(); l++) put("environment" + std::to_string(l), 0, m.environment->levels[l]);
+        }
         if (bvh) put("items", 0, bvh->items), put("boxes", 0, bvh->boxes);
     }
 

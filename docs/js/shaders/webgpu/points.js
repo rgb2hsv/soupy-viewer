@@ -68,7 +68,7 @@ fn fragmentMain(i: Out) -> Fragment {
   else if (mode == 3u) { color = depthColor(z); }
   else if (mode == 0u && V.flags.w > 0.0) { color = i.color; }
   else { color = matcap(n); }
-  if (V.flags.z > 0.0) { color = mix(color, WireColor, lineCover((1.0 - r) * i.radius, pixel, V.line.x)); }
+  if (V.flags.z > 0.0) { color = mix(color, V.wire.rgb, lineCover((1.0 - r) * i.radius, pixel, V.line.x)); }
   var o: Fragment;
   o.color = vec4f(color, 1.0);
   o.depth = 1.0 - V.depth.z / z;  // as the vertex shader's projection has it at the disc

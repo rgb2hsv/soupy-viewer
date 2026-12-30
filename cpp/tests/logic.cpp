@@ -115,6 +115,11 @@ static void adapting()
     Adapter m(Kind::Mesh);
     run(m, [](const Quality &q) { return 100 * q.scale * q.scale; }, 100, 0);
     check(!m.quality().opaque && !m.quality().plain && m.quality().scale == 0.5, "a mesh only gets fewer pixels", m.quality().says);
+    Adapter g(Kind::Model, true), h(Kind::Model);
+    run(g, [](const Quality &q) { return q.opaque ? 20.0 : 60.0; }, 100, 0);
+    check(g.quality().opaque && g.quality().scale == 1 && g.quality().says == "depth buffer", "a model's see-through parts are dithered first", g.quality().says);
+    run(h, [](const Quality &q) { return 100 * q.scale * q.scale; }, 100, 0);
+    check(!h.quality().opaque && h.quality().scale == 0.5, "and one without any only gets fewer pixels", h.quality().says);
 }
 
 static void words()
@@ -122,6 +127,14 @@ static void words()
     check(precise(0.0099999997, 3) == "0.0100" && precise(0.01, 3) == "0.0100" && precise(1.5, 3) == "1.50" && precise(999.9, 3) == "1000" && precise(0.002, 2) == "0.0020", "significant digits", precise(0.0099999997, 3) + " " + precise(999.9, 3));
     check(grouped(1234567) == "1,234,567" && grouped(12) == "12" && megabytes(1 << 20) == "1.00 MB", "sizes and counts");
     check(nameOf("https://a.b/c/my%20scene.zsoup?x=1#y") == "my scene.zsoup" && nameOf("/a/b/c.ply") == "c.ply", "a file's name");
+    {
+        std::string wrong;
+        for (const auto &[uri, to] : std::vector<std::pair<std::string, std::string>>{{"red.png?v=2", "https://a.b/c/red.png?v=2"}, {"/tex/red.png", "https://a.b/tex/red.png"}, {"//d.e/red.png", "https://d.e/red.png"},
+                 {"http://d.e/a b.png#x", "http://d.e/a%20b.png"}, {"d/my%20e.png", "https://a.b/c/d/my%20e.png"}, {"../e f.png", "https://a.b/c/../e%20f.png"}, {"?v=2", "https://a.b/c/m.gltf?v=2"}})
+            if (resolved("https://a.b/c/m.gltf?x=/y#z", uri) != to) wrong += uri + " is " + resolved("https://a.b/c/m.gltf?x=/y#z", uri) + "; ";
+        if (resolved("https://a.b", "e.png") != "https://a.b/e.png") wrong += "one at the top";
+        check(wrong.empty(), "a URI in a file at a URL", wrong);
+    }
     check(beside("https://a.b/c/m.json?x", "d/my e.ply") == "https://a.b/c/d/my%20e.ply" && pathOf(beside("/a/b/m.json", "d/e.ply")) == pathOf("/a/b/d/e.ply"), "a file beside another");
     const std::string odd = "\xce\xa3-\xc3\xa9t\xc3\xa9.ply";
     const Folder folder;
