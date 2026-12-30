@@ -1,8 +1,9 @@
 # Soupy Viewer in C++
 
 The [page](../README.md)'s viewer as a desktop program, in C++20 and Vulkan 1.3. It opens the same files, with the same panel, and draws the
-same pictures: `.zsoup` files, soup PLYs, gsplats (`.ply` or `.spz`), meshes, point clouds, `.zply`, meshlet hierarchies (`.mlod`), models in
-glTF 2.0 (`.glb` and `.gltf`), and a capture's cameras or a scene's `metadata.json`. The root README says what each setting does.
+same pictures: `.zsoup` files, soup PLYs, gsplats (`.ply` or `.spz`), meshes (with their textures, from beside the `.ply` or in its `.zply`),
+point clouds, `.zply`, meshlet hierarchies (`.mlod`), models in glTF 2.0 (`.glb` and `.gltf`), and a capture's cameras or a scene's
+`metadata.json`. The root README says what each setting does.
 
 ## Building
 
@@ -15,7 +16,7 @@ cmake -S cpp -B cpp/build
 cmake --build cpp/build --config Release --parallel
 ```
 
-It's built and tested on Linux with GCC 15 and Clang 21, and on Windows with MSVC 2022, whose programs are in `cpp/build/Release`; there, `ctest` needs `-C Release`.
+It's built and tested on Linux with GCC 15 and Clang 21, and on Windows with MSVC 2022 and 2026, whose programs are in `cpp/build/Release`; there, `ctest` needs `-C Release`.
 
 ## Using it
 
@@ -35,10 +36,44 @@ downloaded by the system's `curl`. The examples are those in `docs/examples`; `-
 - `--threads COUNT` sets how many threads load files. `--device NAME` picks a graphics card.
 - `--validate` checks the use of Vulkan, if its validation layer is installed.
 
+## As a library
+
+Everything but the window is a library of its own, `soupy_render`: the formats, the renderers and the viewer's settings, without GLFW or Dear
+ImGui. Other programs open scenes and make pictures of them with [`soupy/soupy.hpp`](include/soupy/soupy.hpp), as `--screenshot` does:
+
+```cmake
+add_subdirectory(soupy-viewer/cpp)
+target_link_libraries(yours PRIVATE soupy::render)
+```
+
+```cpp
+#include <soupy/soupy.hpp>
+
+soupy::SceneRenderer renderer;
+renderer.open({"garden-soup.zsoup"});
+soupy::savePng("color.png", renderer.render({.width = 1920, .height = 1080}));
+soupy::savePng("depth.png", renderer.render({.settings = {{"mode", soupy::Shading::Depth}, {"background", "#ffffff"}}}));
+
+soupy::Shot shot;
+soupy::OrbitCamera around = renderer.orbit(); // or a PoseCamera, as COLMAP has them, or a PhotoCamera, one of the capture's
+for (int k = 0; k < 36; k++) {
+    around.yaw += 3.14159265 / 18;
+    shot.camera = around;
+    soupy::savePng("turn" + std::to_string(k) + ".png", renderer.render(shot));
+}
+```
+
+A `Shot` is a picture's size, camera and settings, by the names that metadata and `--set` have them under; `settings()` lists them. A shot's
+settings are for that picture only, and those given to `set()` stay. What goes wrong is thrown as an exception. There can be one
+`SceneRenderer` at a time in a program, used from the thread that made it.
+
+Another project's build leaves the program and the tests out; `-DSOUPY_APP=OFF` does here, and then GLFW, Dear ImGui and argparse aren't needed.
+
 ## How it works
 
-`src/viewer.cpp` is the viewer without its window, `src/ui.cpp` the window, `src/renderer.cpp` the drawing, `src/gpu.cpp` Vulkan, and
-`src/formats` has a file for each format. `shaders` has the page's shaders in GLSL.
+In the library, `src/soupy.cpp` is the API, `src/viewer.cpp` the viewer without its window, `src/renderer.cpp` the drawing, `src/gpu.cpp`
+Vulkan, and `src/formats` has a file for each format. `shaders` has the page's shaders in GLSL. The program is `src/ui.cpp` and
+`src/window.cpp`, a library called `soupy_ui`, and `src/main.cpp`.
 
 A file is read, decoded and copied for the graphics card on threads of its own, and shown as it comes. Its parts are decoded side by side by a
 pool of threads (`src/pool.hpp`), the tree for culling (`src/bvh.cpp`) among them; that takes its place between two frames once it's built. The
@@ -57,9 +92,10 @@ ctest --test-dir cpp/build --output-on-failure
 - `logic`: the tree, what's in view, adapting, names, cameras and metadata.
 - `render`: small scenes drawn with and without culling, the page's glTF files with the same colors expected, metadata and examples, and
   files that are replaced or closed while they load.
+- `library`: the library by its own header alone: cameras, settings, and what it says when something's wrong.
 - `ui`: the panel, toolbar, view and file box, by a made-up mouse and keyboard.
 
-The last two need a Vulkan driver, but no display; Mesa's lavapipe does. Without one, they're skipped. For the sanitizers, build with
+The last three need a Vulkan driver, but no display; Mesa's lavapipe does. Without one, they're skipped. For the sanitizers, build with
 `-DSOUPY_SANITIZE=thread` or `-DSOUPY_SANITIZE=address,undefined`.
 
 ## Dependencies

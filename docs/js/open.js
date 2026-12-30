@@ -2,10 +2,10 @@
 "use strict";
 
 // Everything but a zip (a .zsoup or .zply), by its first bytes, once it's all here: a .ply, an .spz, a .mlod, a glTF or cameras. An .spz calls show(scene, what's
-// next, fraction) with what it has so far, before it's done. `beside(uri)` gives a file that goes with it.
-async function load(buffer, name, show, beside) {
+// next, fraction) with what it has so far, before it's done. `beside(uri)` gives a file that goes with it, and `find` finds a mesh's textures.
+async function load(buffer, name, show, find, beside) {
   const head = new TextDecoder("latin1").decode(new Uint8Array(buffer, 0, Math.min(5, buffer.byteLength)));
-  if (head.startsWith("ply")) return loadPly(buffer, name);
+  if (head.startsWith("ply")) return loadPly(buffer, name, find);
   const [b0, b1] = new Uint8Array(buffer, 0, Math.min(2, buffer.byteLength));
   if ((b0 === 0x1f && b1 === 0x8b) || head.startsWith("NGSP")) return loadSpz(buffer, name, show); // gzip, or unzipped already (or version 4)
   if (head.slice(1) === "MLOD" || head.slice(1) === "DOLM") return loadMlod(buffer, name); // after a byte for the byte order
@@ -61,16 +61,37 @@ function showComing(source) {
   showProgress(source.name, `${source.verb} ${source.soFar()}`, source.total > 0 ? source.got / source.total : null);
 }
 
-// Several files at once: a scene and its capture's cameras, or a glTF and the files that go with it.
+// Several files at once: a scene, its capture's cameras, and a mesh's textures; or a glTF and the files that go with it. Textures alone go on the open mesh, if it hasn't all of its own.
 async function openFiles(files) {
   const model = files.find(f => ModelName.test(f.name));
-  if (model) { await openFile(model, besideIn(files, model)); return; }
-  const cameras = files.filter(f => CamerasName.test(f.name)), scenes = files.filter(f => !cameras.includes(f));
-  if (scenes.length) await openFile(scenes[0]);
-  if (cameras.length && !(scenes.length && $("error").textContent)) await openFile(cameras[0]);
+  if (model) { await openFile(model, { beside: besideIn(files, model) }); return; }
+  const cameras = files.filter(f => CamerasName.test(f.name)), pictures = files.filter(f => TextureName.test(f.name)), scenes = files.filter(f => !cameras.includes(f) && !pictures.includes(f));
+  const find = texturesAmong(pictures.map(f => [f.name, f]));
+  if (scenes.length) await openFile(scenes[0], { find });
+  else if (pictures.length) await addTextures(pictures[0].name, find);
+  if (cameras.length && !(scenes.length && $("error").textContent && !(scene && scene.warning))) await openFile(cameras[0]);
+}
+async function addTextures(name, find) {
+  const s = scene, missing = s && s.textures ? s.textures.filter(t => !t.bitmap).length : 0;
+  if (missing) await findTextures(s.textures, find);
+  if (scene !== s) return;
+  if (!missing || s.textures.filter(t => !t.bitmap).length === missing) { $("error").textContent = missing && s.warning || `${name} is a picture: open it with the mesh that it's on`; return; }
+  const first = !s.textured;
+  describeTextures(s);
+  uploadScene(s);
+  $("error").textContent = s.warning;
+  showRows(s);
+  showModes(s);
+  if (first) setMode(0);
+}
+// To the graphics card. A mesh's textures are let go of once all of them are there, and a glTF's at once.
+function uploadScene(s) {
+  renderer.upload(s);
+  if (s.model) for (const t of s.model.textures) if (t.image) { if (t.image.bitmap) t.image.bitmap.close(); t.image = null; }
+  if (s.textures && s.textures.every(t => t.bitmap)) s.textures.forEach(t => t.bitmap.close());
 }
 
-const openFile = (f, beside = null) => open(() => new ByteSource(f.stream(), { name: f.name, total: f.size }), f.name, { beside });
+const openFile = (f, given = {}) => open(() => new ByteSource(f.stream(), { name: f.name, total: f.size }), f.name, given);
 // Where a file was in the folder it was dropped or picked with.
 const pathOf = f => f.path_ || f.webkitRelativePath || f.name;
 // Finds what a glTF names among the files it came with: by where that is from the glTF, or, as a page isn't always told, by name.
@@ -115,7 +136,7 @@ async function openUrl(url, own = null, alone = false, encoding = null) {
     const r = await fetch(example ? exampleSource(name) : url);
     if (!r.ok) throw new Error(`${url}: ${r.status} ${r.statusText}`);
     return new ByteSource(r.body, { name, total: Number(r.headers.get("Content-Length")) || 0, verb: "Downloading" });
-  }, name, { url: at, example, alone, encoding, beside: async uri => {
+  }, name, { find: texturesBeside(path => example ? exampleSource(decodeURIComponent(path)) : new URL(path, at).href), url: at, example, alone, encoding, beside: async uri => {
     const r = await fetch(new URL(uri, at));
     if (!r.ok) throw new Error(`${uri}, which ${name} needs: ${r.status} ${r.statusText}`);
     return r.arrayBuffer();
@@ -214,8 +235,8 @@ function makeTree(s) {
 }
 
 // Opens a file's bytes: an ArrayBuffer, or a function that gives a ByteSource; with its URL if it has one, and the metadata that
-// goes with it (or a promise of that). `beside(uri)` gives a file that it names.
-async function open(from, name, { url = null, example = false, alone = false, metadata = null, encoding = null, beside = null } = {}) {
+// goes with it (or a promise of that). `find` finds a mesh's textures, if they aren't in the file, and `beside(uri)` gives a file that a glTF names.
+async function open(from, name, { url = null, example = false, alone = false, metadata = null, encoding = null, find = null, beside = null } = {}) {
   const ticket = CamerasName.test(name) && !encoding ? opening : ++opening, current = () => { if (ticket !== opening) throw Superseded; };
   let source = null, own = null; // own: the metadata
   $("error").textContent = "";
@@ -228,8 +249,7 @@ async function open(from, name, { url = null, example = false, alone = false, me
     const opens = !first;
     if (first) Object.assign(s, { bounds: first.bounds, feature: first.feature });
     else { s.bounds = s.bounds || bounds(s); s.feature = featureSize(s); }
-    renderer.upload(s);
-    if (s.model) for (const t of s.model.textures) if (t.image) { if (t.image.bitmap) t.image.bitmap.close(); t.image = null; } // the graphics card has them
+    uploadScene(s);
     if (first && first.bvh && first.centers === s.centers) s.bvh = first.bvh;
     makeTree(s);
     s.example = example;
@@ -307,11 +327,11 @@ async function open(from, name, { url = null, example = false, alone = false, me
       hideProgress();
       return;
     }
-    const buffer = await (zply ? unzipPly(source) : source.all());
+    const { buffer, find: within } = zply ? await unzipPly(source) : { buffer: await source.all() };
     current();
     showProgress(name, `Decoding ${mb(buffer.byteLength)}`, null);
     await painted();
-    const s = await (zply ? loadPly(buffer, name) : load(buffer, name, show, beside));
+    const s = await (zply ? loadPly(buffer, name, within) : load(buffer, name, show, find, beside));
     if (zply) s.rows = s.rows.map(([k, v]) => k === "Size" ? [k, `${mb(source.got)}, ${mb(buffer.byteLength)} unzipped`] : [k, v]);
     current();
     if (s.kind === "cameras" || s.kind === "metadata") {
@@ -339,6 +359,7 @@ async function open(from, name, { url = null, example = false, alone = false, me
     current();
     place(s);
     hideProgress();
+    if (s.warning) $("error").textContent = s.warning;
   } catch (e) {
     if (e === Superseded || ticket !== opening) return; // the newer one shows its own progress
     console.error(e);

@@ -24,6 +24,7 @@ struct PlyElement {
 struct PlyHeader {
     std::string name, format;
     std::vector<PlyElement> elements;
+    std::vector<std::string> textures; // the files that a mesh's are in
     size_t start = 0;
     const PlyElement *element(std::string_view n) const;
 };
@@ -73,7 +74,7 @@ const PlyTable &vertexTable(const PlyTables &tables, const PlyHeader &header);
 
 std::shared_ptr<Scene> loadSoupPly(ByteSpan bytes, const PlyHeader &header, double t0);
 std::shared_ptr<Scene> loadSplats(ByteSpan bytes, const PlyHeader &header, double t0);
-std::shared_ptr<Scene> loadMesh(ByteSpan bytes, const PlyHeader &header, double t0);
+std::shared_ptr<Scene> loadMesh(ByteSpan bytes, const PlyHeader &header, double t0, const FindTexture &find);
 std::shared_ptr<Scene> loadPoints(ByteSpan bytes, const PlyHeader &header, double t0);
 
 using Three = std::array<const char *, 3>;

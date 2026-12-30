@@ -4,7 +4,6 @@
 #include "pool.hpp"
 #include "viewer.hpp"
 
-
 using namespace soupy;
 
 namespace
@@ -531,6 +530,164 @@ void models(Gpu &gpu, const Folder &folder)
     check(opened(v, gpu, folder.write("after.ply", TrianglePly)).empty() && v.settings.up == "-y" && v.camera.up[1] == -1, "Up goes back for a mesh", v.settings.up);
     v.clear();
 }
+
+// Meshes with textures or colors on their vertices, and points, from .ply and .zply (as the page's tests/textures.mjs).
+void textures(Gpu &gpu, const Folder &folder)
+{
+    using Rgb8 = std::array<int, 3>;
+    constexpr Rgb8 Red{230, 20, 20}, Green{20, 200, 20}, Blue{20, 20, 230}, Yellow{230, 230, 20}, Magenta{250, 0, 250};
+    const auto png = [&](const std::string &name, uint32_t size, const std::function<Rgb8(uint32_t, uint32_t)> &color) {
+        Image i{size, size, std::vector<uint8_t>(size_t(size) * size * 4, 255)};
+        for (uint32_t y = 0; y < size; y++) for (uint32_t x = 0; x < size; x++) for (size_t c = 0; c < 3; c++) i.pixels[(size_t(y) * size + x) * 4 + c] = uint8_t(color(x, y)[c]);
+        const std::string at = folder.write(name, "");
+        savePng(at, i);
+        const Bytes b = fileBytes(at);
+        return std::string(b.begin(), b.end());
+    };
+    const auto corner = [&](uint32_t x, uint32_t y) { return y < 32 ? (x < 32 ? Red : Green) : (x < 32 ? Blue : Yellow); }; // from the top left
+    const std::string quarters = png("textured/quarters.png", 64, corner), plain = png("textured/plain.png", 16, [&](uint32_t, uint32_t) { return Blue; });
+    png("textured/checker.png", 1024, [](uint32_t x, uint32_t y) { return (x + y) % 2 ? Rgb8{255, 255, 255} : Rgb8{0, 0, 0}; });
+    png("textured/deep/er/quarters.png", 64, corner);
+    png("elsewhere/quarters.png", 64, corner);
+
+    // A square from (-1, -1) to (1, 1), 5 away. The camera's y goes down, and the coordinates' v goes up.
+    const auto lines = [](const std::vector<std::string> &all) {
+        std::string out;
+        for (const std::string &l : all) out += l + "\n";
+        return out;
+    };
+    const auto ply = [&](const std::vector<std::string> &names, const std::vector<std::string> &props, const std::vector<std::string> &vertices, const std::vector<std::string> &faceProps, const std::vector<std::string> &faces) {
+        std::vector<std::string> h = {"ply", "format ascii 1.0"};
+        for (const std::string &n : names) h.push_back("comment TextureFile " + n);
+        h.push_back("element vertex " + std::to_string(vertices.size()));
+        for (const char *p : {"float x", "float y", "float z"}) h.push_back(std::string("property ") + p);
+        for (const std::string &p : props) h.push_back("property " + p);
+        if (!faces.empty()) h.insert(h.end(), {"element face " + std::to_string(faces.size()), "property list uchar int vertex_indices"});
+        for (const std::string &p : faceProps) h.push_back("property " + p);
+        h.push_back("end_header");
+        return lines(h) + lines(vertices) + lines(faces);
+    };
+    const std::vector<std::string> square = {"-1 -1 5", "1 -1 5", "1 1 5", "-1 1 5"}, uvs = {" 0 1", " 1 1", " 1 0", " 0 0"}, one = {"4 0 1 2 3"};
+    const std::string corners = "8 0 1 1 1 1 0 0 0", list = "list uchar float texcoord";
+    const auto with = [](std::vector<std::string> to, const std::vector<std::string> &more) {
+        for (size_t k = 0; k < to.size(); k++) to[k] += more[k % more.size()];
+        return to;
+    };
+    const auto onCorners = [&](const std::string &name, const std::string &given) { return ply(name.empty() ? std::vector<std::string>{} : std::vector{name}, {}, square, {list}, {one[0] + " " + given}); };
+    const auto write = [&](const std::string &name, const std::string &text) { return folder.write("textured/" + name, text); };
+
+    Viewer v(gpu, "");
+    v.setBox(400, 300, 1);
+    // The square is from 100 to 300 across and 50 to 250 down.
+    const auto look = [&](int mode = -1) {
+        FixedCamera f;
+        f.R = {1, 0, 0, 0, 1, 0, 0, 0, 1};
+        f.lens = {500, 500, 200, 150};
+        f.width = 400;
+        f.height = 300;
+        v.camera.fixed = f;
+        if (mode >= 0) v.setMode(mode);
+        return v.snapshot();
+    };
+    const auto at = [](const Image &i, size_t x, size_t y) { return Rgb8{i.pixels[(y * i.width + x) * 4], i.pixels[(y * i.width + x) * 4 + 1], i.pixels[(y * i.width + x) * 4 + 2]}; };
+    const auto like = [](const Rgb8 &a, const Rgb8 &b, int most = 3) { return std::abs(a[0] - b[0]) <= most && std::abs(a[1] - b[1]) <= most && std::abs(a[2] - b[2]) <= most; };
+    const auto say = [](const Rgb8 &c) { return format(" %d", c[0]) + format(",%d", c[1]) + format(",%d", c[2]); };
+    const auto isQuarters = [&](const std::string &what) {
+        const Image i = look();
+        const Rgb8 a = at(i, 130, 80), b = at(i, 270, 80), c = at(i, 130, 220), d = at(i, 270, 220);
+        check(v.error.empty() && v.settings.mode == 0 && like(a, Red) && like(b, Green) && like(c, Blue) && like(d, Yellow), what, v.error + say(a) + say(b) + say(c) + say(d));
+    };
+    const auto opens = [&](const std::string &place) {
+        v.clear();
+        opened(v, gpu, place);
+    };
+
+    // gsoup.Texture's own layout: binary, double positions, triangles, and a chart.
+    std::string gsoup = "ply\nformat binary_little_endian 1.0\ncomment TextureFile quarters.png\nelement vertex 4\nproperty double x\nproperty double y\nproperty double z\n"
+                        "element face 2\nproperty list uchar int vertex_indices\nproperty list uchar float texcoord\nproperty int chart\nend_header\n";
+    const auto raw = [&](const auto &x) { gsoup.append(reinterpret_cast<const char *>(&x), sizeof x); };
+    for (const std::array<double, 3> &p : {std::array{-1., -1., 5.}, {1., -1., 5.}, {1., 1., 5.}, {-1., 1., 5.}}) raw(p);
+    const float uvOf[4][2] = {{0, 1}, {1, 1}, {1, 0}, {0, 0}};
+    for (const std::array<int32_t, 3> &ids : {std::array{0, 1, 2}, {0, 2, 3}}) {
+        gsoup += char(3), raw(ids), gsoup += char(6);
+        for (const int32_t i : ids) raw(uvOf[i]);
+        raw(int32_t(0));
+    }
+
+    const std::string named = onCorners("quarters.png", corners);
+    const std::vector<std::pair<std::string, std::string>> files = {{"corners.ply", named}, {"gsoup.ply", gsoup}, {"path.ply", onCorners("C:\\scans\\My Out\\quarters.png", corners)},
+        {"up.ply", onCorners("../../quarters.png", corners)}, {"deep.ply", onCorners("./deep/er/quarters.png", corners)}, {"u.ply", ply({"quarters.png"}, {"float u", "float v"}, with(square, uvs), {}, one)},
+        {"s.ply", ply({"quarters.png"}, {"float s", "float t"}, with(square, uvs), {}, one)}, {"texture_u.ply", ply({"quarters.png"}, {"float texture_u", "float texture_v"}, with(square, uvs), {}, one)}};
+    for (const auto &[name, text] : files) {
+        opens(write(name, text));
+        isQuarters(name + " has the texture beside it");
+    }
+    check(!v.scene->rows.empty() && v.scene->rows.back() == Rows::value_type{"Texture", "quarters.png, 64 × 64"}, "the panel says which");
+    for (const auto &[name, text] : std::vector<std::pair<std::string, std::string>>{{"after", zipOf({{"a.ply", named}, {"quarters.png", quarters}})}, {"before", zipOf({{"quarters.png", quarters}, {"a.ply", named}})},
+             {"folder", zipOf({{"out/plain/quarters.png", plain}, {"out/mesh.ply", onCorners("textures/quarters.png", corners)}, {"out/textures/quarters.png", quarters}})},
+             {"case", zipOf({{"a.ply", files[2].second}, {"Quarters.PNG", quarters}})}, {"only", zipOf({{"a.ply", onCorners("", corners)}, {"picture.png", quarters}})}}) {
+        opens(folder.write("zipped/" + name + ".zply", text));
+        isQuarters(name + ".zply has its own");
+    }
+
+    // From another folder, opened with it.
+    const std::string alone = folder.write("alone/corners.ply", named);
+    v.clear();
+    v.openAll({folder.path("elsewhere/quarters.png"), alone});
+    finish(v, gpu);
+    isQuarters("a picture that's opened with a mesh is its texture");
+    v.openAll({folder.path("elsewhere/quarters.png")});
+    finish(v, gpu);
+    check(has(v.error, "quarters.png is a picture") && v.scene, "a picture alone says so", v.error);
+
+    opens(write("repeated.ply", onCorners("quarters.png", "8 0 2 2 2 2 0 0 0")));
+    Image i = look();
+    check(like(at(i, 110, 60), Red) && like(at(i, 210, 60), Red) && like(at(i, 110, 160), Red) && like(at(i, 210, 160), Red) && like(at(i, 190, 140), Yellow), "a texture repeats", say(at(i, 210, 160)));
+    opens(write("far.ply", onCorners("checker.png", corners)));
+    i = look();
+    for (const auto &[x, y] : {std::pair<size_t, size_t>{130, 80}, {201, 151}, {270, 221}}) check(like(at(i, x, y), {128, 128, 128}, 12), "a texture that's far away is smoothed", say(at(i, x, y)));
+
+    // The left third has the second texture, the middle the first, and the right none, but colors.
+    const std::vector<std::string> thirds = {"-1 -1 5", "-0.4 -1 5", "-0.4 1 5", "-1 1 5", "0.4 -1 5", "0.4 1 5", "1 -1 5", "1 1 5"}, colors = {"uchar red", "uchar green", "uchar blue"};
+    const std::vector<std::string> strips = {"4 4 6 7 5 0 -1", "4 1 4 5 2 " + corners + " 0", "4 0 1 2 3 " + corners + " 1"};
+    opens(write("several.ply", ply({"quarters.png", "plain.png"}, colors, with(thirds, {" 250 0 250"}), {list, "int texnumber"}, strips)));
+    i = look();
+    check(v.error.empty() && like(at(i, 130, 80), Blue) && like(at(i, 180, 80), Red) && like(at(i, 220, 220), Yellow) && like(at(i, 270, 150), Magenta), "several textures each have their faces, and those without have colors", v.error + say(at(i, 130, 80)) + say(at(i, 180, 80)) + say(at(i, 270, 150)));
+    opens(write("lacking.ply", ply({"quarters.png", "gone.png"}, colors, with(thirds, {" 250 0 250"}), {list, "int texnumber"}, strips)));
+    i = look();
+    check(has(v.error, "gone.png, wasn't found") && like(at(i, 130, 80), Magenta) && like(at(i, 180, 80), Red), "without one of them, its faces have their colors too", v.error + say(at(i, 130, 80)));
+
+    // Without its texture.
+    write("bad.png", "not a picture");
+    for (const auto &[place, what] : std::vector<std::pair<std::string, const char *>>{{alone, "quarters.png, wasn't found"}, {folder.write("zipped/without.zply", zipOf({{"a.ply", named}})), "quarters.png, wasn't found"},
+             {write("bad.ply", onCorners("bad.png", corners)), "bad.png, can't be read"}}) {
+        opens(place);
+        i = look();
+        check(has(v.error, what) && v.scene && v.settings.mode == 1 && modesOf(v.scene.get())[0] == 1 && drawn(i) > 0.3, nameOf(place) + " without its texture says so, and shows the mesh", v.error);
+    }
+
+    opens(write("corners.ply", named));
+    i = look(2);
+    check(like(at(i, 130, 80), at(i, 270, 220)) && !like(at(i, 130, 80), Red, 40), "normals are the mesh's", say(at(i, 130, 80)));
+
+    // Colors on vertices and faces, and points.
+    const std::vector<std::string> bytes = {" 200 0 0", " 0 200 0", " 0 200 0", " 200 0 0"}, shares = {" 0.784 0 0", " 0 0.784 0", " 0 0.784 0", " 0.784 0 0"};
+    const std::string onVertices = ply({}, colors, with(square, bytes), {}, one);
+    std::vector<std::string> dots;
+    for (int k = 0; k < 1600; k++) dots.push_back(format("%g ", (k % 40) / 20. - 0.975) + format("%g", (k / 40) / 20. - 0.975) + (k % 40 >= 20 ? " 5 0 200 0" : " 5 200 0 0"));
+    const std::string points = ply({}, colors, dots, {}, {});
+    for (const std::string &place : {write("uchar.ply", onVertices), write("uchar.zply", zipOf({{"a.ply", onVertices}})), write("double.ply", ply({}, {"double red", "double green", "double blue"}, with(square, shares), {}, one)),
+             write("diffuse.ply", ply({}, {"uchar diffuse_red", "uchar diffuse_green", "uchar diffuse_blue"}, with(square, bytes), {}, one))}) {
+        opens(place);
+        i = look();
+        check(v.error.empty() && v.settings.mode == 0 && like(at(i, 103, 150), {197, 3, 0}, 6) && like(at(i, 200, 150), {100, 100, 0}, 6) && like(at(i, 297, 150), {3, 197, 0}, 6), nameOf(place) + " has its vertices' colors", v.error + say(at(i, 103, 150)) + say(at(i, 200, 150)));
+    }
+    for (const std::string &place : {write("points.ply", points), write("points.zply", zipOf({{"a.ply", points}}))}) {
+        opens(place);
+        i = look();
+        check(v.error.empty() && v.scene->kind == Kind::Points && v.scene->count == 1600 && like(at(i, 152, 152), {200, 0, 0}) && like(at(i, 252, 152), {0, 200, 0}), nameOf(place) + " has its points' colors", v.error + say(at(i, 152, 152)));
+    }
+}
 } // namespace
 
 int main()
@@ -551,5 +708,6 @@ int main()
     examples(*gpu, folder);
     interrupted(*gpu, folder);
     models(*gpu, folder);
+    textures(*gpu, folder);
     return report("render");
 }

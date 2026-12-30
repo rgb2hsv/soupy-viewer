@@ -5,7 +5,7 @@ const QuadViews = { doubleSided: 5, viewDependent: 6, gridSize: 7, texelOpacity:
 // The modes that a scene has something to show in, the one it starts with first: Color, unless it has none. 4 is the meshlets'
 // triangles.
 function modesOf(s) {
-  const modes = s && s.hasColors === false ? [1, 2, 3] : [0, 1, 2, 3];
+  const modes = s && s.hasColors === false && !s.textured ? [1, 2, 3] : [0, 1, 2, 3];
   if (s && s.kind === "meshlets") modes.push(4);
   if (s && s.kind === "soup") {
     if (s.sides === 2) modes.push(QuadViews.doubleSided);

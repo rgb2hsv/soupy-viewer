@@ -2,7 +2,7 @@
 #extension GL_GOOGLE_include_directive : require
 #extension GL_EXT_samplerless_texture_functions : require
 #include "common.glsl"
-// Meshes, and with MESHLETS defined, meshlets.
+// Meshes, with TEXTURED defined, their textured parts, and with MESHLETS defined, meshlets.
 layout(location = 0) in vec3 aPosition;
 layout(location = 1) in vec4 aColor;            // RGB, and in A which of the triangle's edges are its polygon's (bit i: the edge facing corner i)
 layout(location = 2) in vec4 aNormal;           // 0 where the file has none
@@ -12,6 +12,10 @@ layout(location = 2) out vec3 vNormal;
 layout(location = 3) out vec3 vBary;
 layout(location = 4) out float vDepth;
 layout(location = 5) flat out int vEdges;
+#ifdef TEXTURED
+layout(location = 3) in vec2 aUv;
+layout(location = 6) out vec2 vUv;
+#endif
 #ifdef MESHLETS
 layout(location = 3) in vec2 aUv;               // bits 3 to 5 of aColor's A: which edges are the meshlet's
 layout(location = 6) out vec2 vUv;
@@ -19,6 +23,9 @@ layout(location = 7) flat out uint vTriangle;
 #endif
 
 void main() {
+#ifdef TEXTURED
+  vUv = aUv;
+#endif
 #ifdef MESHLETS
   vUv = aUv;
   vTriangle = uint(gl_VertexIndex / 3);

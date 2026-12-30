@@ -1,13 +1,20 @@
-// Meshes, and with MESHLETS defined, meshlets.
+// Meshes, with TEXTURED defined, their textured parts, and with MESHLETS defined, meshlets.
 "use strict";
 Shaders["gpu-mesh"] = `
 @group(0) @binding(0) var<uniform> V: View;
+#ifdef TEXTURED
+@group(0) @binding(1) var picture: texture_2d<f32>;
+@group(0) @binding(2) var smoothly: sampler;
+#endif
 
 struct In {
   @builtin(vertex_index) vertex: u32,
   @location(0) position: vec3f,
   @location(1) color: vec4f,  // RGB, and in A which of the triangle's edges are its polygon's (bit i: the edge facing corner i)
   @location(2) normal: vec4f, // 0 where the file has none
+#ifdef TEXTURED
+  @location(3) uv: vec2f,
+#endif
 #ifdef MESHLETS
   @location(3) uv: vec2f,     // bits 3 to 5 of the color's A: which edges are the meshlet's
 #endif
@@ -20,6 +27,9 @@ struct Out {
   @location(3) bary: vec3f,
   @location(4) depth: f32,
   @location(5) @interpolate(flat) edges: u32,
+#ifdef TEXTURED
+  @location(6) uv: vec2f,
+#endif
 #ifdef MESHLETS
   @location(6) uv: vec2f,
   @location(7) @interpolate(flat) triangle: u32,
@@ -57,6 +67,9 @@ fn vertexMain(v: In) -> Out {
   let corner = v.vertex % 3u;
   o.bary = vec3f(f32(corner == 0u), f32(corner == 1u), f32(corner == 2u));
   o.edges = u32(v.color.a * 255.0 + 0.5);
+#ifdef TEXTURED
+  o.uv = v.uv;
+#endif
 #ifdef MESHLETS
   o.uv = v.uv;
   o.triangle = v.vertex / 3u;
@@ -83,6 +96,9 @@ fn fragmentMain(i: Out) -> @location(0) vec4f {
   let altitude = inverseSqrt(max((c * bx * bx - 2.0 * b * bx * by + a * by * by) / det, vec3f(1e-30)));
   let toEdge = i.bary * altitude;
   let pixel = fwidth(i.bary) * altitude;
+#ifdef TEXTURED
+  let textured = textureSample(picture, smoothly, i.uv).rgb;
+#endif
 #ifdef MESHLETS
   let uvPixel = fwidth(i.uv) * V.meshlet.y;
 #endif
@@ -97,6 +113,9 @@ fn fragmentMain(i: Out) -> @location(0) vec4f {
     let light = meshletLight(normalize(turn(n)), normalize(turn(V.eye.xyz - i.world)));
     if (mode == 0u) { color = i.color * mix(0.62, 1.0, clamp(light, 0.0, 1.0)); } else { color = hashColor(i.triangle) * light; }
   }
+#endif
+#ifdef TEXTURED
+  else if (mode == 0u) { color = textured; }
 #endif
   else if (mode == 0u && V.flags.w > 0.0) { color = i.color; }
   else { color = matcap(normalize(turn(n))); }

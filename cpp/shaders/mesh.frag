@@ -2,7 +2,7 @@
 #extension GL_GOOGLE_include_directive : require
 #extension GL_EXT_samplerless_texture_functions : require
 #include "common.glsl"
-// Meshes, and with MESHLETS defined, meshlets.
+// Meshes, with TEXTURED defined, their textured parts, and with MESHLETS defined, meshlets.
 layout(location = 0) in vec3 vWorld;
 layout(location = 1) in vec3 vColor;
 layout(location = 2) in vec3 vNormal;
@@ -10,6 +10,10 @@ layout(location = 3) in vec3 vBary;
 layout(location = 4) in float vDepth;
 layout(location = 5) flat in int vEdges;
 layout(location = 0) out vec4 outColor;
+#ifdef TEXTURED
+layout(set = 0, binding = 1) uniform sampler2D uTexture;
+layout(location = 6) in vec2 vUv;
+#endif
 #ifdef MESHLETS
 layout(location = 6) in vec2 vUv;
 layout(location = 7) flat in uint vTriangle;
@@ -43,6 +47,9 @@ void main() {
     float light = meshletLight(normalize(uR * n), normalize(uR * (uEye - vWorld)));
     color = uMode == 0 ? vColor * mix(0.62, 1.0, clamp(light, 0.0, 1.0)) : hashColor(vTriangle) * light;
   }
+#endif
+#ifdef TEXTURED
+  else if (uMode == 0) color = texture(uTexture, vUv).rgb;
 #endif
   else if (uMode == 0 && uHasColor) color = vColor;
   else color = matcap(normalize(uR * n));

@@ -31,6 +31,7 @@ function createGlRenderer() {
     soup: link("gl-soup-vertex", "gl-soup-fragment", ["aId"]),
     splats: link("gl-splat-vertex", "gl-splat-fragment", ["aId"]),
     mesh: link("gl-mesh-vertex", "gl-mesh-fragment", ["aPosition", "aColor", "aNormal"]),
+    textured: link("gl-mesh-vertex", "gl-mesh-fragment", ["aPosition", "aColor", "aNormal", "aUv"], ["TEXTURED"]),
     meshlets: link("gl-mesh-vertex", "gl-mesh-fragment", ["aPosition", "aColor", "aNormal", "aUv"], ["MESHLETS"]),
     points: link("gl-points-vertex", "gl-points-fragment", ["aPosition", "aColor", "aNormal"]),
   };
@@ -79,6 +80,18 @@ function createGlRenderer() {
     gl.texParameteri(kind, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
     gl.texParameteri(kind, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
     gl.texParameteri(kind, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    return t;
+  };
+
+  // A mesh's, with smaller copies of it for where it's far away.
+  const sharper = gl.getExtension("EXT_texture_filter_anisotropic");
+  const pictureTexture = bitmap => {
+    const t = gl.createTexture();
+    gl.bindTexture(gl.TEXTURE_2D, t);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE, bitmap);
+    gl.generateMipmap(gl.TEXTURE_2D);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
+    if (sharper) gl.texParameterf(gl.TEXTURE_2D, sharper.TEXTURE_MAX_ANISOTROPY_EXT, Math.min(8, gl.getParameter(sharper.MAX_TEXTURE_MAX_ANISOTROPY_EXT)));
     return t;
   };
 
@@ -340,7 +353,7 @@ function createGlRenderer() {
   return {
     name: "WebGL2",
     compressed: blocks.map(([name]) => name), // what decodeKtx2 may make
-    largestTexture: gl.getParameter(gl.MAX_TEXTURE_SIZE),
+    maxTexture: gl.getParameter(gl.MAX_TEXTURE_SIZE),
     sorting: "CPU radix sort",
     blending: floatTarget ? "16-bit float" : "8 bits (no float targets)",
     keepsCoverage: floatTarget, // so it can ignore the background and fill gaps
@@ -418,6 +431,11 @@ function createGlRenderer() {
         owned.arrays.push(vao);
         next.vao = vao;
         next.corners = s.corners;
+        if (s.kind === "mesh") {
+          const pictures = (s.textures || []).map(t => t.bitmap ? pictureTexture(t.bitmap) : null);
+          owned.textures.push(...pictures.filter(t => t));
+          next.parts = (s.parts || [{ texture: -1, first: 0, count: s.corners }]).map(p => ({ ...p, picture: pictures[p.texture] || null }));
+        }
       } else {
         if (s.kind === "soup") {
           const width = s.dataWidth, rowsFor = texels => Math.max(1, Math.ceil(texels / width));
@@ -511,7 +529,7 @@ function createGlRenderer() {
           listVisible(v.visible);
           if (v.opaque) { giveOrder(); stats.sortMs = null; } else stats.sortMs = sortByDepth(v.R, v.T); // the draw's own time isn't known without timer queries
         }
-        if (scene.kind === "mesh" || scene.kind === "meshlets" || scene.kind === "points") {
+        if (scene.kind === "meshlets" || scene.kind === "points") {
           gl.useProgram(program.program);
           setUniforms(program, v);
         }
@@ -520,7 +538,17 @@ function createGlRenderer() {
           gl.enable(gl.DEPTH_TEST);
           gl.depthFunc(gl.LESS);
           gl.bindVertexArray(scene.vao);
-          gl.drawArrays(gl.TRIANGLES, 0, scene.corners);
+          for (const { picture, first, count } of scene.parts) {
+            const p = picture ? programs.textured : program;
+            gl.useProgram(p.program);
+            setUniforms(p, v);
+            if (picture) {
+              gl.activeTexture(gl.TEXTURE0);
+              gl.bindTexture(gl.TEXTURE_2D, picture);
+              gl.uniform1i(p.uniform.uTexture, 0);
+            }
+            gl.drawArrays(gl.TRIANGLES, first, count);
+          }
           gl.disable(gl.DEPTH_TEST);
         } else if (scene.kind === "meshlets") {
           gl.enable(gl.DEPTH_TEST);

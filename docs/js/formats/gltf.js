@@ -162,10 +162,10 @@ async function loadGltf({ json, bin }, name, bytes, resolve) {
       let data;
       try { data = g.uri === undefined ? viewOf(g.bufferView).bytes : new Uint8Array(await resolve(g.uri)); }
       catch (e) { if (g.uri === undefined || g.uri.startsWith("data:")) throw e; missing.push(called); return null; }
-      if (isKtx2(data)) return decodeKtx2(data, renderer ? renderer.compressed : [], renderer ? renderer.largestTexture : 8192, `${name}'s ${called}`);
+      if (isKtx2(data)) return decodeKtx2(data, renderer ? renderer.compressed : [], renderer ? renderer.maxTexture : 8192, `${name}'s ${called}`);
       // As the file has it: colors as they are, whatever profile it says, and alpha apart.
       try {
-        const plainly = { colorSpaceConversion: "none", premultiplyAlpha: "none" }, bitmap = await createImageBitmap(new Blob(asStored(data)), plainly), over = Math.max(bitmap.width, bitmap.height) / (renderer ? renderer.largestTexture : 8192);
+        const plainly = { colorSpaceConversion: "none", premultiplyAlpha: "none" }, bitmap = await createImageBitmap(new Blob(asStored(data)), plainly), over = Math.max(bitmap.width, bitmap.height) / (renderer ? renderer.maxTexture : 8192);
         if (over <= 1) return { bitmap };
         const smaller = await createImageBitmap(bitmap, { ...plainly, resizeWidth: Math.max(1, Math.floor(bitmap.width / over)), resizeHeight: Math.max(1, Math.floor(bitmap.height / over)) });
         bitmap.close();

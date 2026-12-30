@@ -1,4 +1,4 @@
-// PLY: Gaussian splats and meshes.
+// PLY: Gaussian splats, meshes and point clouds.
 "use strict";
 
 const PlyTypes = {
@@ -14,10 +14,12 @@ function plyHeader(buffer, name) {
   const end = /end_header[ \t]*\r?\n/.exec(text);
   if (!text.startsWith("ply") || !end) throw new Error(`${name} isn't a PLY file`);
   let format = null;
-  const elements = [];
-  for (const line of text.slice(0, end.index).split(/\r?\n/)) {
+  const elements = [], textures = []; // textures: the files that a mesh's are in
+  for (const line of new TextDecoder().decode(bytes.subarray(0, end.index)).split(/\r?\n/)) {
     const w = line.trim().split(/\s+/);
-    if (w[0] === "format") format = w[1];
+    const texture = /^comment\s+TextureFile\s+(.*\S)/i.exec(line);
+    if (texture) textures.push(texture[1]);
+    else if (w[0] === "format") format = w[1];
     else if (w[0] === "element") elements.push({ name: w[1], count: Number(w[2]), props: [] });
     else if (w[0] === "property") {
       const e = elements[elements.length - 1];
@@ -28,7 +30,7 @@ function plyHeader(buffer, name) {
     }
   }
   if (!["ascii", "binary_little_endian", "binary_big_endian"].includes(format)) throw new Error(`${name}: unknown PLY format ${format}`);
-  return { name, format, elements, start: end.index + end[0].length, element: n => elements.find(e => e.name === n) };
+  return { name, format, elements, textures, start: end.index + end[0].length, element: n => elements.find(e => e.name === n) };
 }
 
 // Reads the elements in order. One without lists becomes a table (col(name) gives a function from row to value);
@@ -83,14 +85,23 @@ const skipList = (e, value) => {
   }
 };
 
-async function loadPly(buffer, name) {
+// The colors of an element's rows, as bytes: row => [red, green, blue], or null if it has none.
+function colorsOf(table) {
+  const names = [["red", "green", "blue"], ["diffuse_red", "diffuse_green", "diffuse_blue"]].find(set => set.every(c => table.has(c)));
+  if (!names) return null;
+  const cols = names.map(c => table.col(c)), scale = /^(float|double)/.test(table.type(names[0])) ? 255 : 1;
+  return i => cols.map(c => Math.max(0, Math.min(255, Math.round(c(i) * scale))));
+}
+
+// `find` finds the files that a mesh names as its textures (textures.js).
+async function loadPly(buffer, name, find = null) {
   const t0 = performance.now();
   const header = plyHeader(buffer, name);
   if (header.element("polygon") || header.element("soup_info")) return loadSoupPly(buffer, header, t0);
   const vertex = header.element("vertex"), face = header.element("face");
   if (!vertex || vertex.count === 0) throw new Error(`${name} has no vertices`);
   const names = new Set(vertex.props.map(p => p.name));
-  if (face && face.count > 0) return loadMesh(buffer, header, t0);
+  if (face && face.count > 0) return loadMesh(buffer, header, t0, find);
   if (["f_dc_0", "opacity", "scale_0", "rot_0"].every(n => names.has(n))) return loadSplats(buffer, header, t0);
   return loadPoints(buffer, header, t0);
 }
@@ -103,12 +114,8 @@ function loadPoints(buffer, header, t0) {
   const [x, y, z] = ["x", "y", "z"].map(need);
   const positions = new Float32Array(n * 3), color = new Uint8Array(n * 4), normal = new Int8Array(n * 4);
   for (let i = 0; i < n; i++) { positions[i * 3] = x(i); positions[i * 3 + 1] = y(i); positions[i * 3 + 2] = z(i); }
-  const colorNames = ["red", "green", "blue"].every(c => v.has(c)) ? ["red", "green", "blue"]
-    : ["diffuse_red", "diffuse_green", "diffuse_blue"].every(c => v.has(c)) ? ["diffuse_red", "diffuse_green", "diffuse_blue"] : null;
-  if (colorNames) {
-    const cols = colorNames.map(c => v.col(c)), scale = v.type(colorNames[0]).startsWith("float") || v.type(colorNames[0]).startsWith("double") ? 255 : 1;
-    for (let i = 0; i < n; i++) for (let ch = 0; ch < 3; ch++) color[i * 4 + ch] = Math.max(0, Math.min(255, Math.round(cols[ch](i) * scale)));
-  }
+  const colors = colorsOf(v);
+  if (colors) for (let i = 0; i < n; i++) color.set(colors(i), i * 4);
   for (let i = 0; i < n; i++) color[i * 4 + 3] = 255;
   const fileNormals = ["nx", "ny", "nz"].every(c => v.has(c));
   let withNormals = 0;
@@ -122,8 +129,8 @@ function loadPoints(buffer, header, t0) {
     }
   }
   const rows = [["File", header.name], ["Size", mb(buffer.byteLength)], ["Points", n.toLocaleString()],
-    ["Colors", colorNames ? "on points" : "none (matcap)"],
+    ["Colors", colors ? "on points" : "none (matcap)"],
     ["Normals", withNormals === n ? "the file's" : withNormals > 0 ? `the file's (${withNormals.toLocaleString()}; spheres elsewhere)` : "none: shaded as spheres"]];
-  return { kind: "points", name: header.name, count: n, centers: positions, color, normal, hasColors: !!colorNames, shDegree: 0,
+  return { kind: "points", name: header.name, count: n, centers: positions, color, normal, hasColors: !!colors, shDegree: 0,
     rows, decodeMs: performance.now() - t0 };
 }

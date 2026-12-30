@@ -1,9 +1,6 @@
-garden-soup.zsoup filter=lfs diff=lfs merge=lfs -text
-kids_room-soup.zsoup filter=lfs diff=lfs merge=lfs -text
 garden-splats.spz filter=lfs diff=lfs merge=lfs -text
 metasphere.mlod filter=lfs diff=lfs merge=lfs -text
 garden-mesh.zply filter=lfs diff=lfs merge=lfs -text
-truck-soup.zsoup filter=lfs diff=lfs merge=lfs -text
 truck-splats.spz filter=lfs diff=lfs merge=lfs -text
 truck-mesh.zply filter=lfs diff=lfs merge=lfs -text
 kids_room-splats.spz filter=lfs diff=lfs merge=lfs -text
@@ -11,3 +8,9 @@ kids_room-mesh.zply filter=lfs diff=lfs merge=lfs -text
 garden-soup-small.zsoup filter=lfs diff=lfs merge=lfs -text
 kids_room-soup-small.zsoup filter=lfs diff=lfs merge=lfs -text
 truck-soup-small.zsoup filter=lfs diff=lfs merge=lfs -text
+playroom-splats.spz filter=lfs diff=lfs merge=lfs -text
+playroom-mesh.zply filter=lfs diff=lfs merge=lfs -text
+playroom-soup-small.zsoup filter=lfs diff=lfs merge=lfs -text
+drjohnson-splats.spz filter=lfs diff=lfs merge=lfs -text
+drjohnson-mesh.zply filter=lfs diff=lfs merge=lfs -text
+drjohnson-soup-small.zsoup filter=lfs diff=lfs merge=lfs -text

@@ -4,6 +4,7 @@
 #include "bvh.hpp"
 #include "bytes.hpp"
 #include "capture.hpp"
+#include "formats/textures.hpp"
 #include "image.hpp"
 #include "model.hpp"
 #include "renderer.hpp"
@@ -50,8 +51,8 @@ struct Playback {
 
 // A pose that isn't the orbit's: the command line's camera, or a photo's.
 struct FixedCamera {
-    Mat3 R;
-    Vec3 T, eye;
+    Mat3 R{1, 0, 0, 0, 1, 0, 0, 0, 1};
+    Vec3 T{}, eye{};
     std::array<double, 4> lens{};
     uint32_t width = 0, height = 0;
     std::optional<Photo> photo;
@@ -64,9 +65,9 @@ struct Camera {
     std::optional<FixedCamera> fixed, given; // given: the command line's, which Reset view goes back to, whatever photo was looked at since
 };
 struct Projection {
-    Mat3 R;
-    Vec3 T, eye;
-    std::array<double, 4> lens;
+    Mat3 R{};
+    Vec3 T{}, eye{};
+    std::array<double, 4> lens{};
 };
 
 // A setting by its name, as metadata's settings have it.
@@ -88,6 +89,7 @@ struct Opening {
     std::shared_ptr<const Metadata> own; // the scene's metadata, if it's what named the file
     bool alone = false;                  // don't open the scene that metadata names
     std::string encoding;                // or open the one it has as this
+    std::vector<std::string> pictures;   // what was opened with it, that may be a mesh's textures
 };
 
 class Viewer
@@ -160,6 +162,18 @@ class Viewer
     std::optional<size_t> photoAt(double x, double y) const;
     // qw,qx,qy,qz,tx,ty,tz,fx,fy,cx,cy,width,height: a COLMAP camera, for the scenes that are opened from here on.
     void setColmap(const std::vector<double> &values);
+    // The same, for what's open now.
+    void lookFrom(const std::vector<double> &values);
+
+    // The settings and the camera, to go back to.
+    struct State {
+        Settings settings;
+        Camera camera;
+        Playback playback;
+        std::optional<std::string> upBefore;
+    };
+    State state() const { return {settings, camera, playback, upBefore}; }
+    void restore(const State &s);
 
     // ---------- Drawing
     // The room there is: in the page's pixels, and the screen's to one of those.
@@ -193,6 +207,7 @@ class Viewer
     struct Job;
     class Feed;
     void work(const std::shared_ptr<Job> &job);
+    std::optional<Picture> textureFor(const Job &job, const std::string &name, const std::function<void()> &check) const;
     void post(std::function<void()> fn);
     void place(const std::shared_ptr<Scene> &s, const Renderer::Staged &staged, const Job &job);
     void gotCameras(const std::shared_ptr<Metadata> &m, const Job &job);

@@ -1,8 +1,6 @@
 #include "gpu.hpp"
 #include "pool.hpp"
 
-#include <GLFW/glfw3.h>
-
 #include <cstring>
 #include <limits>
 
@@ -82,7 +80,7 @@ Gpu::Gpu(const Options &options) : window(options.window)
 {
     if (volkInitialize() != VK_SUCCESS) throw std::runtime_error("This viewer needs Vulkan, whose loader (libvulkan) isn't here");
     createInstance(options.validation);
-    if (window) VK_CHECK(glfwCreateWindowSurface(instance, window, nullptr, &surface));
+    if (window) surface = window->surface(instance);
     pickDevice(options.named);
     createDevice();
     if (window) createSwapchain();
@@ -122,12 +120,7 @@ void Gpu::createInstance(bool validation)
         validation = false;
     }
     std::vector<const char *> extensions;
-    if (window) {
-        uint32_t count = 0;
-        const char **names = glfwGetRequiredInstanceExtensions(&count);
-        if (!names) throw std::runtime_error("This window system can't show what Vulkan draws");
-        extensions.assign(names, names + count);
-    }
+    if (window) extensions = window->extensions;
     if (validation) extensions.push_back(VK_EXT_DEBUG_UTILS_EXTENSION_NAME);
     VkApplicationInfo app{VK_STRUCTURE_TYPE_APPLICATION_INFO};
     app.pApplicationName = "soupy";
@@ -232,12 +225,11 @@ void Gpu::createSwapchain()
             chosen = f;
             break;
         }
-    int width = 0, height = 0;
-    glfwGetFramebufferSize(window, &width, &height);
+    const auto [width, height] = window->size();
     VkExtent2D extent = caps.currentExtent;
     if (extent.width == UINT32_MAX) {
-        extent.width = std::clamp(uint32_t(width), caps.minImageExtent.width, caps.maxImageExtent.width);
-        extent.height = std::clamp(uint32_t(height), caps.minImageExtent.height, caps.maxImageExtent.height);
+        extent.width = std::clamp(width, caps.minImageExtent.width, caps.maxImageExtent.width);
+        extent.height = std::clamp(height, caps.minImageExtent.height, caps.maxImageExtent.height);
     }
     stale = !extent.width || !extent.height; // minimized: until it isn't
     if (stale) return;

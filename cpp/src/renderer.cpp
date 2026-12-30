@@ -31,7 +31,7 @@ constexpr VkBufferUsageFlags InStorage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, InV
 struct Renderer::Pipelines {
     Pipeline soup, splats, soupOpaque, splatsOpaque;
     std::array<Pipeline, 3> soupLayers, splatLayers; // the normals that Matcap and Normals blend
-    Pipeline shade, mesh, meshlets, points, overlay, resolve, filled, around;
+    Pipeline shade, mesh, textured, meshlets, points, overlay, resolve, filled, around;
     std::map<uint32_t, Pipeline> models; // made as they're needed: one that deforms or not, of triangles, lines or points, solid or see-through
     Pipeline keys, count, scan, scatter, seed, grow, shrink, blur;
 };
@@ -80,13 +80,14 @@ struct Renderer::Uploaded {
     std::unique_ptr<Sort> sort;
     BufferPtr poly, sh, opacity;       // a soup's, or Gaussians' in poly and sh
     ImagePtr atlas, over;
+    std::vector<ImagePtr> textures;    // a mesh's or model's, null for those that weren't found
+    std::vector<Part> parts;
     std::vector<BufferPtr> vertices;   // position, color, normal, texture coordinates
     BufferPtr indices;
     uint32_t version = 0, corners = 0, count = 0;
     // A model's: its corners are in vertices.
     const Model *model = nullptr;
     BufferPtr pose, materials, morphs;
-    std::vector<ImagePtr> textures; // by the model's, null for one that's missing
     std::vector<VkSampler> samplers;
     ImagePtr blank, environment;
 };
@@ -118,6 +119,7 @@ Renderer::Renderer(Gpu &g) : gpu(g), pipes(std::make_unique<Pipelines>())
     p.splatLayers[2] = quads(kSplatsVertParts, kSplatsFragParts, SplatBindings, true);
     p.shade = gpu.graphics({kScreenVert, kShadeFrag, {Uniform, Sampled, Sampled, Sampled}, TargetFormat, false, true, false, {}, false});
     p.mesh = gpu.graphics({kMeshVert, kMeshFrag, {Uniform}, TargetFormat, false, false, true, {Position, Color, Normal}, false});
+    p.textured = gpu.graphics({kTexturedVert, kTexturedFrag, {Uniform, Textured}, TargetFormat, false, false, true, {Position, Color, Normal, Uv}, false});
     // Meshlets: a mesh's corners with texture coordinates, drawn through the chosen meshlets' indices.
     p.meshlets = gpu.graphics({kMeshletVert, kMeshletFrag, {Uniform}, TargetFormat, false, false, true, {Position, Color, Normal, Uv}, false});
     // Points: one square each (an instance), opaque and depth-tested as meshes are.
@@ -188,7 +190,10 @@ Renderer::Staged Renderer::stage(const Scene &s) const
         }
         if (m.environment) for (const auto &level : m.environment->levels) add(level);
     }
-    else add(s.position, s.color, s.normal, s.uv);
+    else {
+        add(s.position, s.color, s.normal, s.uv);
+        for (const Texture &t : s.textures) add(t.pixels);
+    }
     return out;
 }
 
@@ -210,10 +215,21 @@ void Renderer::upload(Scene *s, const Staged &given)
     next->corners = uint32_t(s->corners);
     if (s->kind == Kind::Mesh || s->kind == Kind::Meshlets) {
         next->vertices = {made(s->position, InVertices), made(s->color, InVertices), made(s->normal, InVertices)};
-        if (s->kind == Kind::Meshlets) {
-            next->vertices.push_back(made(s->uv, InVertices));
-            next->indices = gpu.buffer(s->corners * 4, VK_BUFFER_USAGE_INDEX_BUFFER_BIT);
+        if (s->kind == Kind::Meshlets || !s->uv.empty()) next->vertices.push_back(made(s->uv, InVertices));
+        if (s->kind == Kind::Meshlets) next->indices = gpu.buffer(s->corners * 4, VK_BUFFER_USAGE_INDEX_BUFFER_BIT);
+        next->parts = s->parts;
+        for (Texture &t : s->textures) {
+            next->textures.emplace_back();
+            if (!t.found) continue;
+            // From the first level that the card takes.
+            uint32_t from = 0;
+            const auto size = [&](uint32_t level) { return std::array{std::max(1u, t.width >> level), std::max(1u, t.height >> level)}; };
+            while (std::max(size(from)[0], size(from)[1]) > gpu.properties.limits.maxImageDimension2D) from++;
+            const ImagePtr image = gpu.image(size(from)[0], size(from)[1], VK_FORMAT_R8G8B8A8_UNORM, VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT, 0, t.levels() - from);
+            for (uint32_t k = from; k < t.levels(); k++) gpu.copy(*staged.at(t.pixels.data()), t.levelAt(k), *image, 0, size(k)[0], size(k)[1], k - from);
+            next->textures.back() = image;
         }
+        for (Texture &t : s->textures) t.pixels = {};
     } else if (s->kind == Kind::Model) uploadModel(*s->model, *next, staged);
     else if (s->kind == Kind::Points) next->vertices = {made(s->centers, InVertices), made(s->color, InVertices), made(s->normal, InVertices)};
     else {
@@ -277,7 +293,7 @@ void Renderer::uploadModel(Model &m, Uploaded &next, const Staged &staged)
     const std::array<uint8_t, 4> white = {255, 255, 255, 255};
     gpu.copy(*gpu.staged(white.data(), 4), 0, *next.blank, 0, 1, 1);
     gpu.become(*next.blank, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
-    std::map<std::pair<const Picture *, bool>, ImagePtr> images; // an image may be in several textures
+    std::map<std::pair<const TextureImage *, bool>, ImagePtr> images; // an image may be in several textures
     for (Model::Texture &t : m.textures) {
         const auto wraps = [](int w) { return w == 33071 ? VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE : w == 33648 ? VK_SAMPLER_ADDRESS_MODE_MIRRORED_REPEAT : VK_SAMPLER_ADDRESS_MODE_REPEAT; };
         const int smaller = t.minFilter;
@@ -286,7 +302,7 @@ void Renderer::uploadModel(Model &m, Uploaded &next, const Staged &staged)
             next.textures.push_back(nullptr);
             continue;
         }
-        const Picture &p = *t.image;
+        const TextureImage &p = *t.image;
         ImagePtr &i = images[{&p, t.srgb}];
         if (!i) {
             const uint32_t levels = p.blocks ? uint32_t(p.levels.size()) : uint32_t(std::bit_width(std::max(p.width, p.height)));
@@ -483,9 +499,13 @@ void Renderer::draw(const View &v, std::function<void(double)> done)
     }
     if (scene) switch (scene->kind) {
         case Kind::Mesh:
-            gpu.bind(pipes->mesh, {viewBuffer});
             vertices();
-            vkCmdDraw(gpu.cmd(), scene->corners, 1, 0, 0);
+            for (const Part &p : scene->parts) {
+                const ImagePtr texture = p.texture < 0 ? nullptr : scene->textures[size_t(p.texture)];
+                if (texture) gpu.bind(pipes->textured, {viewBuffer, Resource(texture, gpu.sampler({true, true, true, true, VK_SAMPLER_ADDRESS_MODE_REPEAT, VK_SAMPLER_ADDRESS_MODE_REPEAT, true}))});
+                else gpu.bind(pipes->mesh, {viewBuffer});
+                vkCmdDraw(gpu.cmd(), p.count, 1, p.first, 0);
+            }
             break;
         case Kind::Meshlets:
             gpu.bind(pipes->meshlets, {viewBuffer});

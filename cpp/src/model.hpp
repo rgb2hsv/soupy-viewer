@@ -22,7 +22,7 @@ constexpr size_t MaterialFloats = 60;
 constexpr size_t EnvironmentTexels = 12;
 
 // An image as the graphics card takes it: RGBA, or BC7's blocks, the largest level first.
-struct Picture {
+struct TextureImage {
     uint32_t width = 0, height = 0;
     bool blocks = false;
     std::vector<Bytes> levels;
@@ -75,7 +75,7 @@ struct Model {
         uint32_t source = 0;
         bool srgb = false;
         int wrapS = 10497, wrapT = 10497, magFilter = 9729, minFilter = 9987; // GL's numbers
-        std::shared_ptr<const Picture> image; // null: missing
+        std::shared_ptr<const TextureImage> image; // null: missing
     };
     struct Channel {
         uint32_t node = 0;

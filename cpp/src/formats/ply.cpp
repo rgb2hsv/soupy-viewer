@@ -52,6 +52,12 @@ PlyHeader plyHeader(ByteSpan bytes, const std::string &name)
             while (i < end && !space(text[i])) i++;
             if (i > from) w.emplace_back(text.substr(from, i - from));
         }
+        if (w.size() > 2 && w[0] == "comment" && lower(w[1]) == "texturefile") { // the rest of the line, as it may have spaces
+            const size_t from = text.find(w[2], text.find(w[1], at + 7) + w[1].size());
+            std::string_view file = text.substr(from, end - from);
+            while (space(file.back())) file.remove_suffix(1);
+            h.textures.emplace_back(file);
+        }
         at = end + 1;
         if (w.empty()) continue;
         w.resize(std::max<size_t>(w.size(), 5));
@@ -188,7 +194,7 @@ const PlyTable &vertexTable(const PlyTables &tables, const PlyHeader &header)
     return found->second;
 }
 
-std::shared_ptr<Scene> loadPly(ByteSpan bytes, const std::string &name)
+std::shared_ptr<Scene> loadPly(ByteSpan bytes, const std::string &name, const FindTexture &find)
 {
     const double t0 = nowMs();
     const PlyHeader header = plyHeader(bytes, name);
@@ -196,7 +202,7 @@ std::shared_ptr<Scene> loadPly(ByteSpan bytes, const std::string &name)
     const PlyElement *vertex = header.element("vertex"), *face = header.element("face");
     if (!vertex || !vertex->count) throw std::runtime_error(name + " has no vertices");
     if (vertex->count > 0x7fffffff) throw std::runtime_error(name + " has too many vertices for this viewer");
-    if (face && face->count) return loadMesh(bytes, header, t0);
+    if (face && face->count) return loadMesh(bytes, header, t0, find);
     for (const char *n : {"f_dc_0", "opacity", "scale_0", "rot_0"}) if (!vertex->find(n)) return loadPoints(bytes, header, t0);
     return loadSplats(bytes, header, t0);
 }

@@ -42,10 +42,17 @@ Gsplats open from a 3DGS `.ply` or from an `.spz`, [Niantic's compressed splats]
 its gzip versions, 1 to 3. antsy-library's `gsoup.CompressSplats` writes them, about a tenth of the PLY's size. Version 4, which is
 zstd, doesn't open. `node tests/spz.mjs` checks this in Chrome, with WebGL2 and WebGPU (Node 22 or later).
 
-A `.zply` is a zip with one `.ply` in it, of any kind that opens by itself. Meshes come to about 60% of their size. `zip` makes one:
+A mesh's `.ply` can have colors on its vertices or faces, or textures: the pictures that its header's `comment TextureFile` lines name
+(PNG, JPEG or WebP), with coordinates in the faces' `texcoord` lists, as MeshLab writes them (and `texnumber`, if there are several), or
+on the vertices as `u` and `v`, `s` and `t`, or `texture_u` and `texture_v`. They're looked for beside the `.ply`, if it's at a URL; from a
+disk, drop or pick the mesh and its pictures together, or put them all in a `.zply`. Without them the mesh still opens, and says what's
+missing. `node tests/textures.mjs` checks them, and vertex colors and point clouds, in Chrome, with WebGL2 and WebGPU.
+
+A `.zply` is a zip with one `.ply` in it, of any kind that opens by itself, and a mesh's textures if it has any. Meshes come to about 60% of their size. `zip` makes one:
 
 ```bash
 zip -9 -X -j garden-mesh.zply garden-mesh.ply
+zip -9 -X -j statue.zply statue.ply statue.png
 ```
 
 `node tests/zply.mjs` checks them in Chrome, with WebGL2 and WebGPU.
@@ -235,19 +242,23 @@ To add an example, put its files and metadata in the folder, with a line for eac
 
 A row with `"phone": "qsoup"` is the one phones start with, in that encoding.
 
-A file that's opened by its own URL finds its metadata by name: `garden-metadata.json` for `garden-soup.zsoup` and any other
+A file that's opened by its own URL finds its metadata by name: `garden-metadata.json` for `garden-soup-small.zsoup` and any other
 `garden-*`.
 
 ```bash
 python3 -m http.server --directory docs
 ```
 
-The page opens the smaller qsoups, `*-soup-small.zsoup`, which antsy-library's `gsoup.CompactSpringlSoup` made from the full-size ones, `*-soup.zsoup`.
+The qsoups, `*-soup-small.zsoup`, were compacted to about 40 MB each by antsy-library's `gsoup.CompactSpringlSoup`.
 
-- Garden, 185 photos of the Mip-NeRF 360 scene: 727,547 quads (39 MB; 93 MB at full size), 786,277 gsplats (28 MB) and a mesh (6 MB). Its
+- Garden, 185 photos of the Mip-NeRF 360 scene: 727,547 quads (39 MB), 786,277 gsplats (28 MB) and a mesh (6 MB). Its
   metadata sets Fill gaps to 10 px.
-- Kids room, 188 rendered photos: 303,448 quads (39 MB; 43 MB at full size), 86,017 gsplats (2.6 MB) and a mesh (14 MB). Its metadata opens it from its open side and turns
-  Fill gaps off.
-- Truck, 251 photos of the Tanks and Temples scene: 475,861 quads (39 MB; 47 MB at full size), 168,198 gsplats (6 MB) and a mesh (39 MB).
+- Truck, 251 photos of the Tanks and Temples scene: 475,861 quads (39 MB), 168,198 gsplats (6 MB) and a mesh (39 MB).
+- Playroom, 225 photos of the Deep Blending scene: 580,097 quads (39 MB), 181,748 gsplats (6 MB) and a mesh (18 MB). Its metadata
+  opens it at eye level, from a photo that shows the room's corner, with the floor level.
+- Dr Johnson, 263 photos of the Deep Blending scene: 438,396 quads (39 MB), 271,574 gsplats (9 MB) and a mesh (1.8 MB). Its metadata opens it at
+  eye level, with the floor level.
+- Kids room, 188 rendered photos: 303,448 quads (39 MB), 86,017 gsplats (2.6 MB) and a mesh (14 MB). Its metadata opens it from its open side and turns
+  Fill gaps off. It isn't in the box; open it by its URL: <http://localhost:8000/?file=examples/kids_room-metadata.json>.
 - `metasphere.mlod` isn't in the box; open it by its URL: <http://localhost:8000/?file=examples/metasphere.mlod>. meshlet-viewer's `metasphere.ply` (132,524
   triangles) in 11 levels of detail, built by `meshlet-optimizer metasphere.ply -o metasphere.mlod`.

@@ -4,6 +4,8 @@
 
 #include <imgui.h>
 
+struct GLFWwindow;
+
 namespace soupy
 {
 class Ui

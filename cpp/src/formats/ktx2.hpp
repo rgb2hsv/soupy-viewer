@@ -6,5 +6,5 @@ namespace soupy
 {
 bool isKtx2(ByteSpan bytes);
 // As BC7's blocks if the card reads them, or as pixels. Levels wider or higher than `largest` are left out.
-Picture decodeKtx2(ByteSpan bytes, bool bc7, uint32_t largest, const std::string &name);
+TextureImage decodeKtx2(ByteSpan bytes, bool bc7, uint32_t largest, const std::string &name);
 } // namespace soupy

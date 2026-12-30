@@ -11,7 +11,7 @@ static Task<std::shared_ptr<Bvh>> treeOf(const std::shared_ptr<const Scene> &sce
     return Task<std::shared_ptr<Bvh>>([scene, n = scene->capacity, &sink] { return buildBvh(*scene, n, [&sink] { sink.check(); }); });
 }
 
-std::shared_ptr<Metadata> loadFile(ByteSource &source, Sink &sink)
+std::shared_ptr<Metadata> loadFile(ByteSource &source, Sink &sink, const FindTexture &find)
 {
     const double t0 = nowMs();
     const std::string &name = source.name;
@@ -21,7 +21,8 @@ std::shared_ptr<Metadata> loadFile(ByteSource &source, Sink &sink)
         loadZsoup(source, sink);
         return nullptr;
     }
-    Bytes bytes = zply ? unzipPly(source) : source.all();
+    FindTexture within;
+    Bytes bytes = zply ? unzipPly(source, within) : source.all();
     sink.check();
     const size_t size = bytes.size();
     sink.stage("Decoding " + megabytes(double(size)), -1);
@@ -29,7 +30,7 @@ std::shared_ptr<Metadata> loadFile(ByteSource &source, Sink &sink)
     const std::string start = startOf(bytes, 5);
     const std::string text = start.starts_with("\xef\xbb\xbf") ? start.substr(3) : start;
     const size_t first = text.find_first_not_of(" \t\r\n");
-    if (zply || start.starts_with("ply")) scene = loadPly(bytes, name);
+    if (zply || start.starts_with("ply")) scene = loadPly(bytes, name, zply ? within : find);
     else if (start.starts_with("\x1f\x8b") || start.starts_with("NGSP")) { // gzip, or unzipped already (or version 4)
         // The tree is built while the harmonics are unpacked: from what the scene has at the start, which stays.
         struct Through : Sink {

@@ -13,7 +13,7 @@ bool isKtx2(ByteSpan bytes)
     return bytes.size() >= sizeof Start && std::equal(std::begin(Start), std::end(Start), bytes.begin());
 }
 
-Picture decodeKtx2(ByteSpan bytes, bool bc7, uint32_t largest, const std::string &name)
+TextureImage decodeKtx2(ByteSpan bytes, bool bc7, uint32_t largest, const std::string &name)
 {
     static std::once_flag begun;
     std::call_once(begun, [] { basist::basisu_transcoder_init(); });
@@ -22,7 +22,7 @@ Picture decodeKtx2(ByteSpan bytes, bool bc7, uint32_t largest, const std::string
     if (bytes.size() > UINT32_MAX || !file.init(bytes.data(), uint32_t(bytes.size())) || file.get_width() > Most || file.get_height() > Most || !file.start_transcoding())
         throw std::runtime_error(name + " isn't a KTX2 texture of Basis Universal's, or it's damaged");
     // Blocks are 4 pixels wide and high, and so is what they fill.
-    Picture out;
+    TextureImage out;
     out.blocks = bc7 && file.get_width() % 4 == 0 && file.get_height() % 4 == 0;
     out.compressed = out.blocks ? "KTX2 as BC7" : "KTX2 as RGBA";
     const uint32_t levels = std::min(std::max(1u, file.get_levels()), uint32_t(std::bit_width(std::max(file.get_width(), file.get_height())))); // no more than halving it gives, whatever it says

@@ -172,17 +172,24 @@ bool isZply(ByteSource &source)
     return endsWith(lower(std::string(reinterpret_cast<const char *>(start.data()) + 30, start.size() - 30)), ".ply");
 }
 
-Bytes unzipPly(ByteSource &source)
+Bytes unzipPly(ByteSource &source, FindTexture &find)
 {
     Bytes ply;
     bool found = false;
+    std::string folder;
+    std::vector<Picture> pictures;
     ZipReader zip(source);
     while (zip.next()) {
-        if (found || !endsWith(lower(zip.file), ".ply") || zip.file.starts_with("__MACOSX/")) continue;
+        if (zip.file.starts_with("__MACOSX/")) continue;
+        const std::string name = zip.file;
+        if (isPicture(name)) pictures.push_back({name, zip.gather()});
+        if (found || !endsWith(lower(name), ".ply")) continue;
         ply = zip.gather();
+        folder = name.substr(0, name.rfind('/') + 1);
         found = true;
     }
     if (!found) throw std::runtime_error(source.name + " holds no .ply");
+    find = texturesAmong(std::move(pictures), folder);
     return ply;
 }
 } // namespace soupy

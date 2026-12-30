@@ -186,7 +186,7 @@ class Loader
     void readSkins();
     void fillCorners();
     void readClips();
-    std::vector<std::shared_ptr<const Picture>> decodeImages(const std::vector<uint32_t> &which);
+    std::vector<std::shared_ptr<const TextureImage>> decodeImages(const std::vector<uint32_t> &which);
     void readEnvironment(const Json &light, const std::vector<std::array<uint32_t, 6>> &faces);
 
     const Json &json;
@@ -206,7 +206,7 @@ class Loader
     std::map<std::tuple<uint32_t, bool, int, int, int, int>, int> textureOf;
     std::map<uint32_t, std::vector<Primitive>> primitives;
     std::vector<std::pair<uint32_t, Primitive *>> drawn; // by draw: its skin, or UINT32_MAX, and what it draws
-    std::map<uint32_t, std::shared_ptr<const Picture>> images;
+    std::map<uint32_t, std::shared_ptr<const TextureImage>> images;
     std::vector<std::string> missing;
     size_t vertices = 0, morphTexels = 0;
 };
@@ -722,9 +722,9 @@ void Loader::readClips()
 }
 
 // Half as wide and high, each pixel the middle of 4.
-Picture halved(const Picture &p)
+TextureImage halved(const TextureImage &p)
 {
-    Picture out;
+    TextureImage out;
     out.width = std::max(1u, p.width / 2);
     out.height = std::max(1u, p.height / 2);
     Bytes &to = out.levels.emplace_back(size_t(out.width) * out.height * 4);
@@ -740,14 +740,14 @@ Picture halved(const Picture &p)
 }
 
 // Images by their places in the file, each once, null for one that's missing. They're read one by one, and decoded at the same time.
-std::vector<std::shared_ptr<const Picture>> Loader::decodeImages(const std::vector<uint32_t> &which)
+std::vector<std::shared_ptr<const TextureImage>> Loader::decodeImages(const std::vector<uint32_t> &which)
 {
     struct Job {
         uint32_t image;
         std::string called;
         Bytes file;
         ByteSpan bytes;
-        std::shared_ptr<const Picture> out;
+        std::shared_ptr<const TextureImage> out;
     };
     std::vector<Job> jobs;
     for (const uint32_t i : which) {
@@ -777,7 +777,7 @@ std::vector<std::shared_ptr<const Picture>> Loader::decodeImages(const std::vect
             Job &job = jobs[k];
             const ByteSpan bytes = job.file.empty() ? job.bytes : ByteSpan(job.file);
             if (isKtx2(bytes)) {
-                job.out = std::make_shared<const Picture>(decodeKtx2(bytes, card.bc7, card.largest, name + "'s " + job.called));
+                job.out = std::make_shared<const TextureImage>(decodeKtx2(bytes, card.bc7, card.largest, name + "'s " + job.called));
                 continue;
             }
             Image image;
@@ -786,16 +786,16 @@ std::vector<std::shared_ptr<const Picture>> Loader::decodeImages(const std::vect
             } catch (const std::runtime_error &e) {
                 fail("has an image that can't be read (" + job.called + ": " + e.what() + ")");
             }
-            Picture p;
+            TextureImage p;
             p.width = image.width;
             p.height = image.height;
             p.levels.push_back(std::move(image.pixels));
             while (std::max(p.width, p.height) > card.largest) p = halved(p);
-            job.out = std::make_shared<const Picture>(std::move(p));
+            job.out = std::make_shared<const TextureImage>(std::move(p));
         }
     }, 1);
     for (Job &job : jobs) images[job.image] = std::move(job.out);
-    std::vector<std::shared_ptr<const Picture>> out;
+    std::vector<std::shared_ptr<const TextureImage>> out;
     for (const uint32_t i : which) out.push_back(images.at(i));
     return out;
 }
