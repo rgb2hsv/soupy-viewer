@@ -76,7 +76,7 @@ kbd { background: var(--raised); border: 1px solid var(--line-strong); border-ra
 #tools #toggle:hover { color: var(--text); }
 .pick { display: inline-flex; align-items: center; gap: 8px; padding: 0 8px; color: var(--dim); font-size: 12px; font-weight: 500; }
 #tools i { width: 1px; height: 18px; margin: 0 6px; background: var(--line-strong); }
-#tools b { flex: 1 1 0; }
+#tools > .pick { margin-right: auto; } /* Shading at the left, the buttons at the right */
 #toggle .in, body.hidden-panel #toggle .out { display: none; }
 body.hidden-panel #toggle .in { display: inline; }
 @container (max-width: 520px) {

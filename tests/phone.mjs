@@ -18,6 +18,8 @@ async function checks(webgl) {
     [...$("tools").children].filter(shows).map(e => e.id || e.className));
   check("their names are short", ["outlineTool", "reset"].map(id => $(id).innerText.trim()).join() === "Polys,Reset", ["outlineTool", "reset"].map(id => $(id).innerText));
   check("they fit", $("tools").scrollWidth <= $("tools").clientWidth && document.documentElement.scrollWidth <= innerWidth, [$("tools").scrollWidth, $("tools").clientWidth]);
+  const bar = $("tools").getBoundingClientRect(), left = $("mode").getBoundingClientRect().left - $("menu").getBoundingClientRect().right, right = bar.right - $("reset").getBoundingClientRect().right;
+  check("Shading is at the left, by the menu, and Reset at the right", left >= 0 && left < 12 && right >= 0 && right < 12, [left, right]);
   check("the panel is hidden", !shows($("panel")) && !shows($("open")));
   $("menu").click();
   check("without examples, the menu has Open", shows($("open")) && !shows($("examples")));

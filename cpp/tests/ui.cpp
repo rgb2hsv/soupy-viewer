@@ -135,6 +135,8 @@ void runs(GLFWwindow *window, Gpu &gpu, const Folder &folder)
     hand.click("mode");
     hand.click("mode/Color");
     check(s.mode == 0, "and goes back");
+    const auto gap = [&](const char *left, const char *right) { return ui.places[right][0] - ui.places[left][2]; };
+    check(gap("mode", "outline") > 40 && gap("outline", "spin") < 10 && gap("reset", "save") < 10, "Shading is at the left, and the buttons at the right");
     hand.click("outline");
     check(s.outline, "Polys turns on");
     hand.click("outline");

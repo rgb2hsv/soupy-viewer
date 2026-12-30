@@ -469,7 +469,13 @@ void Ui::toolbar(float width)
     ImGui::PopStyleVar();
     ImGui::PopFont();
     ImGui::SameLine(0, 10 * u);
-    ImGui::SetCursorPosY(6 * u);
+    // Shading is at the left, the buttons at the right.
+    float rest = 0;
+    ImGui::PushFont(nullptr, 12);
+    for (const char *t : {"Polys", "Orbit", "Frustums", "Reset view", "Save PNG"})
+        if (viewer.cameras || t != std::string_view("Frustums")) rest += 34 * u + (compact ? 0 : 6 * u + ImGui::CalcTextSize(t).x) + 2 * u;
+    ImGui::PopFont();
+    ImGui::SetCursorPos({std::max(ImGui::GetCursorPosX(), width - rest - 5 * u), 6 * u});
     const char *wire = !s ? "" : s->kind == Kind::Soup ? "Outline each quad" : s->kind == Kind::Splats ? "Outline each Gaussian's 2σ ellipse" : s->kind == Kind::Mesh ? "Draw the polygons' edges"
         : s->kind == Kind::Points ? "Draw a ring around each point" : "Draw the triangles' edges";
     if (tool("outline", IconWire, "Polys", wire, viewer.settings.outline)) viewer.settings.outline = !viewer.settings.outline, viewer.redraw();
@@ -479,11 +485,6 @@ void Ui::toolbar(float width)
         viewer.showFrustums(!viewer.settings.frustums);
         viewer.showCapture();
     }
-    float rest = 0;
-    ImGui::PushFont(nullptr, 12);
-    for (const char *t : {"Reset view", "Save PNG"}) rest += 34 * u + (compact ? 0 : 6 * u + ImGui::CalcTextSize(t).x) + 2 * u;
-    ImGui::PopFont();
-    ImGui::SetCursorPosX(std::max(ImGui::GetCursorPosX(), width - rest - 5 * u));
     if (tool("reset", IconReset, "Reset view", "Frame the scene again, or go back to the command line's camera")) viewer.reset();
     if (tool("save", IconSave, "Save PNG", "Save the view as a PNG")) save();
     ImGui::NewLine();
