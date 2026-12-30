@@ -45,7 +45,6 @@ class Renderer
     std::vector<uint32_t> order();
 
     std::optional<double> sortMs, drawMs;
-    const char *blending() const { return float32 ? "32-bit float" : "16-bit float"; }
 
   private:
     struct Pipelines;
@@ -56,8 +55,6 @@ class Renderer
     void prepare(uint32_t width, uint32_t height);
 
     Gpu &gpu;
-    bool float32 = true;
-    VkFormat targetFormat;
     std::unique_ptr<Pipelines> pipes;
     std::unique_ptr<Uploaded> scene;
     std::unique_ptr<Targets> targets;

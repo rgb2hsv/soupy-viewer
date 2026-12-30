@@ -937,7 +937,7 @@ void Ui::statsSection()
         statsAt = nowMs();
         const Renderer &r = viewer.renderer;
         const auto ms = [](const std::optional<double> &v) { return v ? format("%.2f ms", *v) : std::string("—"); };
-        stats = {{"Renderer", "Vulkan", gpu.properties.deviceName}, {"Graphics card", gpu.properties.deviceName, ""}, {"Depth sort", "GPU radix sort", ""}, {"Blending", r.blending(), ""}, {"Canvas", format("%u × %u", viewer.W, viewer.H), ""},
+        stats = {{"Renderer", "Vulkan", gpu.properties.deviceName}, {"Graphics card", gpu.properties.deviceName, ""}, {"Depth sort", "GPU radix sort", ""}, {"Blending", "16-bit float", ""}, {"Canvas", format("%u × %u", viewer.W, viewer.H), ""},
             {"Sort (GPU)", ms(r.sortMs), ""}, {"Draw (GPU)", ms(r.drawMs), ""}, {"Redraws", format("%.0f /s", viewer.redraws), ""}};
         if (viewer.scene && viewer.inView) stats.push_back({"Drawn", grouped(*viewer.inView) + " of " + grouped(viewer.scene->count), ""});
         if (viewer.scene) stats.push_back({"Drawn with", viewer.drawnWith, ""});

@@ -19,6 +19,9 @@ std::vector<Binding> withMean(std::vector<Binding> b)
     return b;
 }
 const VertexInput Position{12, {{VK_FORMAT_R32G32B32_SFLOAT, 0}}}, Color{4, {{VK_FORMAT_R8G8B8A8_UNORM, 0}}}, Normal{4, {{VK_FORMAT_R8G8B8A8_SNORM, 0}}}, Uv{8, {{VK_FORMAT_R32G32_SFLOAT, 0}}};
+// What's drawn is blended in 16-bit floats, which every card can. The trainer composites in 32-bit ones, but Gaussians take about
+// twice as long to draw with those, for pictures that differ by a step or two of 255.
+constexpr VkFormat TargetFormat = VK_FORMAT_R16G16B16A16_SFLOAT;
 constexpr VkBufferUsageFlags InStorage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, InVertices = VK_BUFFER_USAGE_VERTEX_BUFFER_BIT;
 } // namespace
 
@@ -87,12 +90,9 @@ struct Renderer::Targets {
 
 Renderer::Renderer(Gpu &g) : gpu(g), pipes(std::make_unique<Pipelines>())
 {
-    // Blending in 32-bit floats where the GPU can, as the trainer composites; else 16-bit.
-    float32 = gpu.blends(VK_FORMAT_R32G32B32A32_SFLOAT);
-    targetFormat = float32 ? VK_FORMAT_R32G32B32A32_SFLOAT : VK_FORMAT_R16G16B16A16_SFLOAT;
     Pipelines &p = *pipes;
     const auto quads = [&](const Shader &vertex, const Shader &fragment, const std::vector<Binding> &bindings, bool blended) {
-        return gpu.graphics({vertex, fragment, bindings, targetFormat, true, blended, true, {}, false});
+        return gpu.graphics({vertex, fragment, bindings, TargetFormat, true, blended, true, {}, false});
     };
     p.soup = quads(kSoupVert, kSoupFrag, SoupBindings, true);
     p.splats = quads(kSplatsVert, kSplatsFrag, SplatBindings, true);
@@ -106,14 +106,14 @@ Renderer::Renderer(Gpu &g) : gpu(g), pipes(std::make_unique<Pipelines>())
     p.splatLayers[0] = quads(kSplatsVertMean, kSplatsFragMean, SplatBindings, true);
     p.splatLayers[1] = quads(kSplatsVertAway, kSplatsFragAway, withMean(SplatBindings), true);
     p.splatLayers[2] = quads(kSplatsVertParts, kSplatsFragParts, SplatBindings, true);
-    p.shade = gpu.graphics({kScreenVert, kShadeFrag, {Uniform, Sampled, Sampled, Sampled}, targetFormat, false, true, false, {}, false});
-    p.mesh = gpu.graphics({kMeshVert, kMeshFrag, {Uniform}, targetFormat, false, false, true, {Position, Color, Normal}, false});
+    p.shade = gpu.graphics({kScreenVert, kShadeFrag, {Uniform, Sampled, Sampled, Sampled}, TargetFormat, false, true, false, {}, false});
+    p.mesh = gpu.graphics({kMeshVert, kMeshFrag, {Uniform}, TargetFormat, false, false, true, {Position, Color, Normal}, false});
     // Meshlets: a mesh's corners with texture coordinates, drawn through the chosen meshlets' indices.
-    p.meshlets = gpu.graphics({kMeshletVert, kMeshletFrag, {Uniform}, targetFormat, false, false, true, {Position, Color, Normal, Uv}, false});
+    p.meshlets = gpu.graphics({kMeshletVert, kMeshletFrag, {Uniform}, TargetFormat, false, false, true, {Position, Color, Normal, Uv}, false});
     // Points: one square each (an instance), opaque and depth-tested as meshes are.
-    p.points = gpu.graphics({kPointsVert, kPointsFrag, {Uniform}, targetFormat, true, false, true, {Position, Color, Normal}, true});
+    p.points = gpu.graphics({kPointsVert, kPointsFrag, {Uniform}, TargetFormat, true, false, true, {Position, Color, Normal}, true});
     // The capture's cameras: a line or a ball each instance, opaque, drawn first, so what's in front of them covers them.
-    p.overlay = gpu.graphics({kOverlayVert, kOverlayFrag, {Uniform}, targetFormat, true, false, true,
+    p.overlay = gpu.graphics({kOverlayVert, kOverlayFrag, {Uniform}, TargetFormat, true, false, true,
         {{OverlayFloats * 4, {{VK_FORMAT_R32G32B32A32_SFLOAT, 0}, {VK_FORMAT_R32G32B32_SFLOAT, 16}, {VK_FORMAT_R32G32B32_SFLOAT, 28}}}}, true});
     p.resolve = gpu.graphics({kScreenVert, kResolveFrag, {Uniform, Sampled}, VK_FORMAT_R8G8B8A8_UNORM, false, false, false, {}, false});
     p.filled = gpu.graphics({kScreenVert, kResolveFragFill, {Uniform, Sampled, Sampled}, VK_FORMAT_R8G8B8A8_UNORM, false, false, false, {}, false});
@@ -145,7 +145,7 @@ Renderer::~Renderer()
 
 BufferPtr Renderer::stageCenters(const Scene &s, uint32_t from, uint32_t to, const std::vector<uint32_t> *items) const
 {
-    const BufferPtr b = gpu.buffer(VkDeviceSize(to - from) * 16, VK_BUFFER_USAGE_TRANSFER_SRC_BIT, true);
+    const BufferPtr b = gpu.buffer(VkDeviceSize(to - from) * 16, VK_BUFFER_USAGE_TRANSFER_SRC_BIT, Memory::Upload);
     parallelFor(to - from, [&, out = static_cast<float *>(b->mapped)](size_t first, size_t last) {
         for (size_t i = first; i < last; i++) {
             const uint32_t p = items ? (*items)[from + i] : from + uint32_t(i);
@@ -296,7 +296,7 @@ void Renderer::prepare(uint32_t width, uint32_t height)
     auto t = std::make_unique<Targets>();
     t->width = width;
     t->height = height;
-    t->color = gpu.image(width, height, targetFormat, Drawn);
+    t->color = gpu.image(width, height, TargetFormat, Drawn);
     t->depth = gpu.image(width, height, VK_FORMAT_D32_SFLOAT, VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT);
     canvas = gpu.image(width, height, VK_FORMAT_R8G8B8A8_UNORM, Drawn | VK_IMAGE_USAGE_TRANSFER_SRC_BIT);
     targets = std::move(t);
@@ -377,7 +377,7 @@ void Renderer::draw(const View &v, std::function<void(double)> done)
     gpu.endRendering();
     if (shaded) {
         const size_t count = v.outline || v.cells ? 3 : 2;
-        while (t.layers.size() < count) t.layers.push_back(gpu.image(v.W, v.H, targetFormat, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT));
+        while (t.layers.size() < count) t.layers.push_back(gpu.image(v.W, v.H, TargetFormat, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT));
         for (size_t k = 0; k < count; k++) {
             gpu.become(*t.layers[k], VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, true);
             gpu.become(*t.depth, VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL); // the overlay's

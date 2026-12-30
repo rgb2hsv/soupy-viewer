@@ -42,6 +42,8 @@ struct GpuImage {
     GpuImage(const GpuImage &) = delete;
     ~GpuImage();
 };
+// Where a buffer is: the card's own memory, or the computer's, mapped, to write once and copy from or to read back.
+enum class Memory { Card, Upload, Readback };
 using BufferPtr = std::shared_ptr<GpuBuffer>;
 using ImagePtr = std::shared_ptr<GpuImage>;
 
@@ -110,7 +112,7 @@ class Gpu
     ~Gpu();
     Gpu(const Gpu &) = delete;
 
-    BufferPtr buffer(VkDeviceSize size, VkBufferUsageFlags usage, bool host = false);
+    BufferPtr buffer(VkDeviceSize size, VkBufferUsageFlags usage, Memory memory = Memory::Card);
     ImagePtr image(uint32_t width, uint32_t height, VkFormat format, VkImageUsageFlags usage, uint32_t layers = 0); // layers: 0 for one that isn't an array
     Pipeline compute(const Shader &shader, std::vector<Binding> bindings, uint32_t pushBytes = 0);
     Pipeline graphics(const Drawing &drawing);
@@ -184,7 +186,6 @@ class Gpu
     uint32_t family = 0;
     VkPhysicalDeviceProperties properties{};
     Swapchain swapchain;
-    bool blends(VkFormat format) const;
 
   private:
     struct Batch {
@@ -202,8 +203,8 @@ class Gpu
     void createSwapchain();
     void destroyViews();
     void finish(std::unique_ptr<Batch> b);
-    uint32_t memoryType(uint32_t bits, VkMemoryPropertyFlags flags, bool notOnDevice) const;
-    VkDeviceMemory allocate(const VkMemoryRequirements &need, bool host);
+    uint32_t memoryType(uint32_t bits, Memory memory) const;
+    VkDeviceMemory allocate(const VkMemoryRequirements &need, Memory memory);
 
     GLFWwindow *window = nullptr;
     VkDebugUtilsMessengerEXT messenger = VK_NULL_HANDLE;

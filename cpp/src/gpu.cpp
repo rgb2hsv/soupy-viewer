@@ -199,14 +199,6 @@ void Gpu::createDevice()
     vkGetDeviceQueue(device, family, 0, &queue);
 }
 
-bool Gpu::blends(VkFormat format) const
-{
-    VkFormatProperties p;
-    vkGetPhysicalDeviceFormatProperties(physical, format, &p);
-    constexpr VkFormatFeatureFlags Need = VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BLEND_BIT | VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT;
-    return (p.optimalTilingFeatures & Need) == Need;
-}
-
 // ---------- The swapchain ----------
 void Gpu::destroyViews()
 {
@@ -339,23 +331,28 @@ void Gpu::present(const Acquired &a)
 }
 
 // ---------- Memory ----------
-uint32_t Gpu::memoryType(uint32_t bits, VkMemoryPropertyFlags flags, bool notOnDevice) const
+uint32_t Gpu::memoryType(uint32_t bits, Memory memory) const
 {
+    const VkMemoryPropertyFlags flags = memory == Memory::Card ? VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT : VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
+    // What's better, if there is any: the card's own memory is scarce, and reading what isn't cached is many times slower.
+    const auto better = [&](VkMemoryPropertyFlags has) {
+        return memory == Memory::Upload ? !(has & VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT) : memory == Memory::Readback ? (has & VK_MEMORY_PROPERTY_HOST_CACHED_BIT) != 0 : true;
+    };
     VkPhysicalDeviceMemoryProperties m;
     vkGetPhysicalDeviceMemoryProperties(physical, &m);
     for (const bool strict : {true, false})
         for (uint32_t i = 0; i < m.memoryTypeCount; i++) {
             const VkMemoryPropertyFlags has = m.memoryTypes[i].propertyFlags;
-            if ((bits & 1u << i) && (has & flags) == flags && !(strict && notOnDevice && (has & VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT))) return i;
+            if ((bits & 1u << i) && (has & flags) == flags && (!strict || better(has))) return i;
         }
     throw std::runtime_error("The graphics card has no memory of a kind that's needed");
 }
 
-VkDeviceMemory Gpu::allocate(const VkMemoryRequirements &need, bool host)
+VkDeviceMemory Gpu::allocate(const VkMemoryRequirements &need, Memory kind)
 {
     VkMemoryAllocateInfo info{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
     info.allocationSize = need.size;
-    info.memoryTypeIndex = memoryType(need.memoryTypeBits, host ? VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT : VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, host);
+    info.memoryTypeIndex = memoryType(need.memoryTypeBits, kind);
     VkDeviceMemory memory = VK_NULL_HANDLE;
     VkResult result = vkAllocateMemory(device, &info, nullptr, &memory);
     if (result == VK_ERROR_OUT_OF_DEVICE_MEMORY && std::this_thread::get_id() == owner) { // what's to be freed may be enough
@@ -366,7 +363,7 @@ VkDeviceMemory Gpu::allocate(const VkMemoryRequirements &need, bool host)
     return memory;
 }
 
-BufferPtr Gpu::buffer(VkDeviceSize size, VkBufferUsageFlags usage, bool host)
+BufferPtr Gpu::buffer(VkDeviceSize size, VkBufferUsageFlags usage, Memory memory)
 {
     auto b = std::make_shared<GpuBuffer>(*this);
     b->size = std::max<VkDeviceSize>(16, (size + 3) / 4 * 4);
@@ -378,9 +375,9 @@ BufferPtr Gpu::buffer(VkDeviceSize size, VkBufferUsageFlags usage, bool host)
     VK_CHECK(vkCreateBuffer(device, &info, nullptr, &b->buffer));
     VkMemoryRequirements need;
     vkGetBufferMemoryRequirements(device, b->buffer, &need);
-    b->memory = allocate(need, host);
+    b->memory = allocate(need, memory);
     VK_CHECK(vkBindBufferMemory(device, b->buffer, b->memory, 0));
-    if (host) VK_CHECK(vkMapMemory(device, b->memory, 0, VK_WHOLE_SIZE, 0, &b->mapped));
+    if (memory != Memory::Card) VK_CHECK(vkMapMemory(device, b->memory, 0, VK_WHOLE_SIZE, 0, &b->mapped));
     return b;
 }
 
@@ -404,7 +401,7 @@ ImagePtr Gpu::image(uint32_t width, uint32_t height, VkFormat format, VkImageUsa
     VK_CHECK(vkCreateImage(device, &info, nullptr, &i->image));
     VkMemoryRequirements need;
     vkGetImageMemoryRequirements(device, i->image, &need);
-    i->memory = allocate(need, false);
+    i->memory = allocate(need, Memory::Card);
     VK_CHECK(vkBindImageMemory(device, i->image, i->memory, 0));
     VkImageViewCreateInfo view{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
     view.image = i->image;
@@ -594,7 +591,7 @@ void Gpu::write(const GpuBuffer &to, VkDeviceSize offset, const void *data, VkDe
 
 BufferPtr Gpu::staged(const void *data, VkDeviceSize bytes)
 {
-    const BufferPtr b = buffer(bytes, VK_BUFFER_USAGE_TRANSFER_SRC_BIT, true);
+    const BufferPtr b = buffer(bytes, VK_BUFFER_USAGE_TRANSFER_SRC_BIT, Memory::Upload);
     parallelFor(size_t(bytes), [&](size_t from, size_t to) { std::memcpy(static_cast<uint8_t *>(b->mapped) + from, static_cast<const uint8_t *>(data) + from, to - from); }, size_t(4) << 20);
     return b;
 }
@@ -636,7 +633,7 @@ void Gpu::zero(GpuImage &i)
 
 std::vector<uint8_t> Gpu::read(const GpuBuffer &from, VkDeviceSize bytes)
 {
-    const BufferPtr to = buffer(bytes, 0, true);
+    const BufferPtr to = buffer(bytes, 0, Memory::Readback);
     barrier();
     const VkBufferCopy copy{0, 0, bytes};
     if (bytes) vkCmdCopyBuffer(cmd(), from.buffer, to->buffer, 1, &copy);
@@ -648,7 +645,7 @@ std::vector<uint8_t> Gpu::read(const GpuBuffer &from, VkDeviceSize bytes)
 std::vector<uint8_t> Gpu::read(GpuImage &from)
 {
     const VkDeviceSize bytes = VkDeviceSize(from.width) * from.height * 4;
-    const BufferPtr to = buffer(bytes, 0, true);
+    const BufferPtr to = buffer(bytes, 0, Memory::Readback);
     const VkImageLayout before = from.layout;
     become(from, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
     VkBufferImageCopy copy{};

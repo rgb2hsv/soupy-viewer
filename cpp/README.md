@@ -4,6 +4,8 @@ The [page](../README.md)'s viewer as a desktop program, in C++20 and Vulkan 1.3.
 same pictures: `.zsoup` files, soup PLYs, gsplats (`.ply` or `.spz`), meshes, point clouds, `.zply`, meshlet hierarchies (`.mlod`), and a
 capture's cameras or a scene's `metadata.json`. The root README says what each setting does.
 
+![The viewer's window, with the garden example's qsoup open and the panel beside it](screenshot.jpg)
+
 ## Building
 
 It needs CMake 3.22, a C++20 compiler, and a graphics driver with Vulkan 1.3 to run. Everything else is in `external`, including the shaders'
@@ -15,7 +17,7 @@ cmake -S cpp -B cpp/build
 cmake --build cpp/build --config Release --parallel
 ```
 
-It's built and tested on Linux with GCC 15 and Clang 21. It's written for MSVC too, but hasn't been built with it yet.
+It's built and tested on Linux with GCC 15 and Clang 21, and on Windows with MSVC 2022, whose programs are in `cpp/build/Release`; there, `ctest` needs `-C Release`.
 
 ## Using it
 
