@@ -1,7 +1,6 @@
 {
-    "scene": "garden-soup.zsoup",
-    "encodings": {"qsoup": "garden-soup.zsoup", "gsplats": "garden-splats.spz", "mesh": "garden-mesh.zply"},
-    "web": {"qsoup": "garden-soup-small.zsoup"},
+    "scene": "garden-soup-small.zsoup",
+    "encodings": {"qsoup": "garden-soup-small.zsoup", "gsplats": "garden-splats.spz", "mesh": "garden-mesh.zply"},
     "pose": {
         "rotation": [[0.9999120831489563, 0.013118812814354897, 0.0019250160548835993], [-0.013118812814354897, 0.9577581286430359, 0.28727567195892336], [0.0019250160548835993, -0.28727567195892336, 0.9578459858894348]],
         "translation": [-0.32814550399780276, -1.8115416765213013, -0.290822833776474]
