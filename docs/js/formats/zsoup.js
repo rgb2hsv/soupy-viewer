@@ -1,9 +1,9 @@
 // The compressed soup (.zsoup): a zip of a glTF, its buffers and its atlas pages.
 "use strict";
 
-// Drawn as it comes. A version 5 file has everything in the order it's needed: the springls in chunks, the pages of their colors, then their
-// harmonics and colors past 0 to 1. Versions 3 and 4 have one buffer before the pages, with all the springls first, then the rest.
-const Extension = "GSOUP_springl_atlas", Versions = [3, 4, 5];
+// Drawn as it comes. A version 5 or 6 file has everything in the order it's needed: the springls in chunks, the pages of their colors, then their
+// harmonics and colors past 0 to 1. Version 6 is for quads whose texels have opacities (opacities.js), which come before the harmonics. Versions 3 and 4 have one buffer before the pages, with all the springls first, then the rest.
+const Extension = "GSOUP_springl_atlas", Versions = [3, 4, 5, 6];
 
 // Reads a soup from a ByteSource, giving its parts to `out` as they're ready:
 //   begin(scene)          the scene with its first springls: scene.count of scene.capacity. What isn't there yet is empty: springls
@@ -11,6 +11,7 @@ const Extension = "GSOUP_springl_atlas", Versions = [3, 4, 5];
 //   springls(from, to)    more of them, in scene.poly and scene.centers; scene.count is `to`
 //   page(layer, bitmap)   an atlas page, for `out` to close
 //   harmonics(row, data)  15 texels of 4 floats a side, from a side's row on
+//   opacities(words)      every quad's texels' opacities (opacities.js)
 //   over(layer, data)     a page's colors past 0 to 1: 4 int16s a texel of the page
 // Anything it throws stops the file. Resolves to the scene once it's complete.
 async function loadZsoup(source, out) {
@@ -64,8 +65,10 @@ function zsoupReader(doc, source, out) {
   const expect = (key, length) => { if (arrays[key].bytes.length !== length) throw new Error(`The soup's ${key} has the wrong size`); };
   const perSpringl = x.version === 3 ? [["centers", 12], ["offsets", x.offsetBits <= 8 ? 6 : 12], ["opacity", 1], ["sideSizes", sides], ["sideHarmonics", sides], ["sideTiles", 4 * sides]]
     : springlArrays(info, sides), springlBytes = perSpringl.reduce((sum, [, n]) => sum + n, 0);
-  if (x.version === 5) expect("springls", polygons * springlBytes); else for (const [key, n] of perSpringl) expect(key, polygons * n);
+  if (x.version >= 5) expect("springls", polygons * springlBytes); else for (const [key, n] of perSpringl) expect(key, polygons * n);
   expect("harmonics", Math.ceil(withHarmonics * rest * x.harmonicsBits / 8));
+  if (!info.texelOpacity !== (x.version < 6)) throw new Error(`${name} has opacities for its texels or not, but its version says otherwise`);
+  if (info.texelOpacity && !arrays.texelOpacities) throw new Error("The soup has no texelOpacities");
 
   // The scene, in the file's units: COLMAP's (world = scene / sceneScale + sceneTranslation) unless saved in scene units.
   const world = info.sceneUnits === 0, scale = world ? 1 / info.sceneScale : 1, shift = world ? info.sceneTranslation : [0, 0, 0];
@@ -74,10 +77,12 @@ function zsoupReader(doc, source, out) {
   const scene = {
     kind: "soup", name, bytes: source.total, info, polygons, sides, withHarmonics, overflowCells: x.overflowCells,
     sigma, beyond: info.gridReach * sigma, blend: !!info.blendCells, pictureBlur: blur, exponent, j: fogMoments(exponent),
-    // 6 texels a springl: center and optical depth, corners 0 and 1 from it, each side's cells, layer and texel, and each side's row of harmonics.
+    // 6 texels a springl: center and optical depth, corners 0 and 1 from it, each side's cells, layer and texel, and each side's row of harmonics,
+    // then its grid of opacities: the cells along it, 0 for none, and its first word.
     poly: new Float32Array(polygons * 24), centers: new Float32Array(polygons * 3), dataWidth, layers,
     atlasWidth: Math.max(1, ...layers.map(l => l.width)), atlasHeight: Math.max(1, ...layers.map(l => l.height)),
     count: 0, capacity: polygons, partial: true, shDegree: info.shDegree, overStep: 1 / 255,
+    opacityRoom: info.texelOpacity ? Math.ceil(arrays.texelOpacities.bytes.length / 4) + polygons : 0, // words: each quad's last one can be part empty
     rows: [["File", name], ...(source.total ? [["Size", mb(source.total)]] : []), ["Format", `version ${x.version}`], ["Quads", polygons.toLocaleString()],
       ["Atlas pages", `${layers.length} (${[...new Set(layers.map(l => l.cells))].join(", ")} cells)`], ...pictureBlurRow(blur)],
   };
@@ -91,11 +96,13 @@ function zsoupReader(doc, source, out) {
 
   // Springls after those there are. Harmonics' rows count up over the sides that have them.
   const sideSizes = new Uint8Array(allSides), sideTiles = new Uint32Array(allSides);
-  let rows = 0;
+  const opacitySides = new Uint8Array(info.texelOpacity ? polygons : 0);
+  let rows = 0, words = 0, opacityTexels = 0;
   const addSpringls = ({ count, centers, offsets, opacity, ...side }) => {
     const { poly, centers: at, count: from } = scene;
     sideSizes.set(side.sideSizes, from * sides);
     sideTiles.set(side.sideTiles, from * sides);
+    if (info.texelOpacity) opacitySides.set(side.opacitySides, from);
     for (let i = 0; i < count; i++) {
       const p = from + i, o = p * 24;
       for (let a = 0; a < 3; a++) {
@@ -105,18 +112,26 @@ function zsoupReader(doc, source, out) {
       }
       const a0 = Math.min(Math.max(opacity[i] / 255, 0.5 / 255), 1 - 0.5 / 255);
       poly[o + 3] = -Math.log(1 - a0);
+      if (info.texelOpacity && side.opacitySides[i] > 0) {
+        poly[o + 22] = side.opacitySides[i];
+        poly[o + 23] = words;
+        words += opacityWords(side.opacitySides[i]);
+        opacityTexels += side.opacitySides[i] ** 2;
+      }
       const row = [-1, -1];
       for (let s = 0; s < sides; s++) if (side.sideHarmonics[i * sides + s]) row[s] = rows++;
       for (let s = 0; s < 2; s++) {
-        // A side with no cells of its own (packed soups) shows the other's; one-sided soups show theirs on both.
+        // A side with no cells of its own (packed soups) shows the other's, without its harmonics, which only fit the directions that side was seen from;
+        // one-sided soups show theirs on both.
         let from = Math.min(s, sides - 1);
         if (side.sideSizes[i * sides + from] === 0 && sides === 2) from = 1 - s;
         const n = side.sideSizes[i * sides + from];
         if (n > 0) poly.set([n, ...place(n, side.sideTiles[i * sides + from])], o + 12 + s * 4);
-        poly[o + 20 + s] = row[from];
+        poly[o + 20 + s] = row[Math.min(s, sides - 1)];
       }
     }
     scene.count = from + count;
+    if (info.texelOpacity && scene.count === polygons && Math.ceil(opacityTexels / 4) !== arrays.texelOpacities.bytes.length) throw new Error("The soup's texelOpacities don't match its quads");
     if (rows > withHarmonics || scene.count === polygons && rows !== withHarmonics) throw new Error("The soup's harmonics don't match its sides");
     if (started) out.springls(from, scene.count);
     else { started = true; out.begin(scene); begun(); }
@@ -135,12 +150,27 @@ function zsoupReader(doc, source, out) {
     harmonicsRow = to;
   };
 
+  // Texels' opacities: 2 bits each, quad after quad with nothing between them.
+  let hasOpacities = !info.texelOpacity;
+  const addOpacities = async () => {
+    hasOpacities = true;
+    const { bytes } = arrays.texelOpacities, data = new Uint32Array(words);
+    for (let p = 0, at = 0, first = 0; p < polygons; p++) {
+      const n = opacitySides[p];
+      packOpacities(data, first, n, cell => bytes[at + cell >> 2] >> (at + cell & 3) * 2 & 3);
+      at += n * n;
+      first += opacityWords(n);
+      if (p % 65536 === 65535) await breathe();
+    }
+    if (data.length) out.opacities(data);
+  };
+
   // Everything that can be decoded from what's come.
   const before = beforeSpringls(), RowsAtOnce = 8192;
   let pageError = null;
   const advance = async () => {
     if (pageError) throw pageError;
-    if (x.version === 5) {
+    if (x.version >= 5) {
       const { bytes, got } = arrays.springls;
       while (scene.count < polygons) {
         const from = scene.count, count = Math.min(x.chunkSpringls, polygons - from), start = from * springlBytes;
@@ -157,6 +187,7 @@ function zsoupReader(doc, source, out) {
       addSpringls(x.version === 3 ? springls3(x, bytes, polygons, sides) : springls4(x, bytes, polygons, sides, before));
       await breathe();
     }
+    if (!hasOpacities && scene.count === polygons && has("texelOpacities")) await addOpacities();
     // As many sides at once as make the copies worth it, or the last ones.
     while (started && rest > 0 && harmonicsRow < withHarmonics && has("harmonicsScales")) {
       const here = has("harmonics") ? withHarmonics : Math.floor(arrays.harmonics.got * 8 / (rest * x.harmonicsBits)), to = Math.min(here, harmonicsRow + RowsAtOnce);
@@ -261,6 +292,7 @@ function zsoupReader(doc, source, out) {
         partial: false, bytes: source.got, loadMs: performance.now() - t0,
         rows: [...scene.rows.filter(([k]) => k !== "Size"), ["Harmonics", `degree ${info.shDegree}`],
           ["Colors past 0–1", `${x.overflowCells.toLocaleString()} cells`],
+          ...(info.texelOpacity ? [opacityRow(opacitySides)] : []),
           ["Sigma", sigma.toPrecision(3)], ["Falloff", exponent === 0 ? "smoothstep" : `exponent ${exponent}`], ["Training step", info.step.toLocaleString()]].toSpliced(1, 0, ["Size", mb(source.got)]),
       });
     },

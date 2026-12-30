@@ -49,6 +49,7 @@ function draw() {
   // Only a soup's own colors: its shading isn't what it was trained to look like, and lines would blur with it. In the canvas's
   // pixels, as it was in the photos'.
   const mode = settings.mode;
+  showLegend();
   const blurs = soup && renderer.keepsCoverage && mode === 0 && !settings.outline && !settings.cells;
   renderer.draw({
     normalize: soup && settings.normalize,
@@ -60,7 +61,7 @@ function draw() {
     partial: soup && s.partial, cells: soup && settings.cells, blend: soup && s.blend, overflow: settings.overflow, opacity: settings.opacity, blur: settings.blur,
     sigma: soup ? s.sigma : 1, exponent: soup ? s.exponent : 2, beyond: soup ? s.beyond : 0, j: soup ? s.j : [1, 1, 1],
     bases: s && settings.harmonics ? (Math.min(settings.degree, s.shDegree) + 1) ** 2 : 1, shTexels: s && s.shTexels || 0,
-    depthRange: s && settings.mode === 3 ? depthRange(s, R, T) : [0, 1],
+    depthRange: s && mode === 3 ? depthRange(s, R, T) : soup && mode === QuadViews.area ? areaRange(s) : [0, 1],
     linePixels: 2 * W / (canvas.clientWidth || W), // 2 of the page's pixels
     near: s ? s.bounds.size * 1e-3 : capture ? capture.size * 1e-3 : 0.01, lineWidth: lineWidthOf(s), pointRadius: pointRadiusOf(s), pointShape: settings.pointShape, hasColors: !!(s && s.hasColors), overStep: s && s.overStep || 1 / 255,
   });

@@ -16,7 +16,7 @@ function showInfo(s) {
   $("outlineTool").title = { soup: "Outline each quad", splats: "Outline each Gaussian's 2σ ellipse", mesh: "Draw the polygons' edges", points: "Draw a ring around each point", meshlets: "Draw the triangles' edges" }[s.kind];
   // Meshlets' own colors are their levels', and only they have the triangles' colors.
   $("mode").options[0].textContent = s.kind === "meshlets" ? "LOD levels" : "Color";
-  if (settings.mode === 4 && s.kind !== "meshlets") setMode(0);
+  if (!modeFits(settings.mode, s.kind)) setMode(0);
   if (s.kind === "meshlets") {
     settings.lodLevel = Math.min(settings.lodLevel, s.levels - 1);
     lodCamera.frozen = $("lodFreeze").checked = false;
@@ -31,7 +31,7 @@ function showNoInfo() {
   for (const [e, display] of rowsAtFirst) e.style.display = display;
   $("outlineTool").title = "";
   $("mode").options[0].textContent = "Color";
-  if (settings.mode === 4) setMode(0); // only meshlets have it
+  if (settings.mode >= 4) setMode(0); // only some scenes have those
 }
 function showLod() {
   const s = scene, auto = settings.lodAuto;

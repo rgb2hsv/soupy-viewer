@@ -86,6 +86,14 @@ function createGlRenderer() {
     }
   };
 
+  // The same of whole numbers, from the first on.
+  const writeWords = (t, width, data) => {
+    const down = Math.floor(data.length / width), rest = data.length - down * width;
+    gl.bindTexture(gl.TEXTURE_2D, t);
+    if (down) gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, width, down, gl.RED_INTEGER, gl.UNSIGNED_INT, data, 0);
+    if (rest) gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, down, rest, 1, gl.RED_INTEGER, gl.UNSIGNED_INT, data, down * width);
+  };
+
   // Far to near: a radix sort of the camera depths (the trainer sorts by its corners' mean depth: the center's).
   const sortByDepth = (R, T) => {
     const t0 = performance.now(), n = scene.n, c = scene.centers, keys = scene.keys, f = new Float32Array(1), u = new Uint32Array(f.buffer);
@@ -222,10 +230,13 @@ function createGlRenderer() {
           const size = [s.atlasWidth, s.atlasHeight], layers = [gl.TEXTURE_2D_ARRAY, s.layers.length];
           const atlas = s.atlasHalf ? texture(s.atlasHalf, ...size, gl.RGBA16F, gl.RGBA, gl.HALF_FLOAT, ...layers) : texture(null, ...size, gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE, ...layers);
           const over = texture(s.over || null, ...size, gl.RGBA16I, gl.RGBA_INTEGER, gl.SHORT, ...layers);
-          s.atlasHalf = s.over = null;
-          Object.assign(next, { poly, sh, atlas, over });
-          owned.textures.push(poly, sh, atlas, over);
-          next.units = [[gl.TEXTURE_2D, "uPoly", poly], [gl.TEXTURE_2D, "uSh", sh], [gl.TEXTURE_2D_ARRAY, "uAtlas", atlas], [gl.TEXTURE_2D_ARRAY, "uOver", over]];
+          // Quads' grids of opacities. What isn't in yet is 0, which is solid.
+          const opacity = texture(null, width, rowsFor(s.opacityRoom || (s.opacities ? s.opacities.length : 0)), gl.R32UI, gl.RED_INTEGER, gl.UNSIGNED_INT);
+          if (s.opacities) writeWords(opacity, width, s.opacities);
+          s.atlasHalf = s.over = s.opacities = null;
+          Object.assign(next, { poly, sh, atlas, over, opacity });
+          owned.textures.push(poly, sh, atlas, over, opacity);
+          next.units = [[gl.TEXTURE_2D, "uPoly", poly], [gl.TEXTURE_2D, "uSh", sh], [gl.TEXTURE_2D_ARRAY, "uAtlas", atlas], [gl.TEXTURE_2D_ARRAY, "uOver", over], [gl.TEXTURE_2D, "uTexelOpacity", opacity]];
         } else {
           const splat = texture(s.splat, s.dataWidth, s.splatRows, gl.RGBA32F, gl.RGBA, gl.FLOAT);
           const sh = texture(s.sh, s.dataWidth, s.shRows, gl.RGBA32UI, gl.RGBA_INTEGER, gl.UNSIGNED_INT);
@@ -251,6 +262,7 @@ function createGlRenderer() {
       gl.texSubImage3D(gl.TEXTURE_2D_ARRAY, 0, 0, 0, layer, bitmap.width, bitmap.height, 1, gl.RGBA, gl.UNSIGNED_BYTE, bitmap);
     },
     addHarmonics(row, data) { writeTexels(scene.sh, scene.dataWidth, row * 15, data); },
+    addOpacities(words) { writeWords(scene.opacity, scene.dataWidth, words); },
     addOver(layer, texels, width, height) {
       unpackPlainly();
       gl.bindTexture(gl.TEXTURE_2D_ARRAY, scene.over);

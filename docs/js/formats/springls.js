@@ -8,10 +8,10 @@ function springls3(x, bytes, count, sides) {
     sideSizes: bytes("sideSizes"), sideHarmonics: bytes("sideHarmonics"), sideTiles: array("sideTiles", Uint32Array) };
 }
 
-// Bytes a springl of versions 4 and 5 takes in each array, in the order a chunk has them.
-const springlArrays = (info, sides) => [["centers", 12], ["rotations", 8], ["sizes", 4], ["opacity", 1], ["sideSizes", sides], ["sideHarmonics", sides], ...(info.ownGrids ? [["gridSides", 1]] : [])];
+// Bytes a springl of versions 4 to 6 takes in each array, in the order a chunk has them.
+const springlArrays = (info, sides) => [["centers", 12], ["rotations", 8], ["sizes", 4], ["opacity", 1], ["sideSizes", sides], ["sideHarmonics", sides], ...(info.ownGrids ? [["gridSides", 1]] : []), ...(info.texelOpacity ? [["opacitySides", 1]] : [])];
 
-// Versions 4 and 5's: sorted by place, in arrays whose bytes are in planes (every row's lowest byte of the first column, then the next bytes,
+// Versions 4 to 6's: sorted by place, in arrays whose bytes are in planes (every row's lowest byte of the first column, then the next bytes,
 // then the next column). Centers are differences of whole steps from the one before; a rectangle is a rotation and half its two sides'
 // lengths. `count` of them, bytes(key) an array's; `before` is what the ones before them came to, and goes on to the next.
 const beforeSpringls = () => ({ steps: new Uint32Array(3), tiles: new Uint32Array(256) });
@@ -48,5 +48,5 @@ function springls4(x, bytes, count, sides, before) {
   }
   // Tiles count up for each cell size.
   const sideSizes = planes("sideSizes", Uint8Array, sides);
-  return { count, centers, offsets, opacity: bytes("opacity"), sideSizes, sideHarmonics: planes("sideHarmonics", Uint8Array, sides), sideTiles: Uint32Array.from(sideSizes, n => n > 0 ? before.tiles[n]++ : 0) };
+  return { count, centers, offsets, opacity: bytes("opacity"), opacitySides: x.info.texelOpacity ? bytes("opacitySides") : null, sideSizes, sideHarmonics: planes("sideHarmonics", Uint8Array, sides), sideTiles: Uint32Array.from(sideSizes, n => n > 0 ? before.tiles[n]++ : 0) };
 }

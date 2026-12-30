@@ -16,7 +16,7 @@ antsy-agent does:
 node scripts/single-file.mjs soupy.html
 ```
 
-A `.zsoup` is antsy-library's compressed qsoup, `gsoup.CompressSpringlSoup`'s output. Versions 3 to 5 of the format
+A `.zsoup` is antsy-library's compressed qsoup, `gsoup.CompressSpringlSoup`'s output. Versions 3 to 6 of the format
 open. `node tests/zsoup.mjs` checks them in Chrome, with WebGL2 and WebGPU (Node 22 or later).
 
 A `.zsoup` is drawn as it downloads, under a see-through progress box:
@@ -26,7 +26,7 @@ A `.zsoup` is drawn as it downloads, under a see-through progress box:
   and cover the most.
 - Their view-dependent color and their colors past 0 to 1 come last.
 
-That's version 5, whose parts are in this order. Versions 3 and 4 open the same way, but all their quads and harmonics come
+That's versions 5 and 6, whose parts are in this order. Versions 3 and 4 open the same way, but all their quads and harmonics come
 before the first page, so they show later. If the download breaks off, the page says so and keeps what came. Opening another file
 stops it. `node tests/stream.mjs` checks all this.
 
@@ -70,6 +70,20 @@ orbits, two zoom and pan. The canvas has at most 2 pixels across one of the page
 
 Colors blend between the centers of a quad's cells if its file says it was trained that way (`grid_blend` in a PLY's
 `soup_info`, `blendCells` in a .zsoup). Otherwise each cell is a square of one color.
+
+A quad can also have a grid of opacities for its texels, the same for both its sides (`texel_side` and `texel_opacity` in a PLY,
+version 6 of the .zsoup). Each is 0, 1/3, 2/3 or 1; they blend between the texels' centers and multiply the quad's own opacity. A quad
+without one has its own opacity all over.
+
+With a qsoup, Shading also shows what its quads store, with a legend under the picture:
+
+- Double-sided: whether a quad's sides each have colors of their own.
+- View-dependent: whether the side you see has harmonics.
+- Grid size: the color cells along a side, from 1 to 32.
+- Texel opacity: each texel's share of its quad's opacity, on every quad that has a grid. Texels that are clear show too.
+- Quad area: from the 2nd to the 98th percentile of the scene's quads, on a logarithmic scale.
+
+`node tests/texel-opacity.mjs` checks these.
 
 A soup that was trained with its picture blurred is drawn that way, as gsoup-viewer draws it: by a Gaussian of as many of the
 canvas's pixels as its file says (`picture_blur` in a PLY's `soup_info`, `pictureBlur` in a .zsoup), at most 4. Files that don't say

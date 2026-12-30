@@ -7,9 +7,9 @@ struct View {
   lens: vec4f,                               // fx, fy, cx, cy in pixels (pixel centers at +0.5)
   size: vec4f,                               // width, height, sigma, exponent
   shape: vec4f,                              // blur, opacity, beyond, bases (1, 4, 9 or 16)
-  j: vec4f,                                  // makeFogConst's j[0..2], shading (0 color, 1 matcap, 2 normals, 3 depth)
+  j: vec4f,                                  // makeFogConst's j[0..2], shading (0 color, 1 matcap, 2 normals, 3 depth, 5 to 9 what a quad stores)
   flags: vec4f,                              // colors past 0 to 1, outline cells, wireframe, the mesh has colors (or some of a soup's pages aren't in yet)
-  depth: vec4f,                              // the depth range the depth shading spans, the mesh's near plane, the step of over
+  depth: vec4f,                              // the range the depth (or area) shading spans, the mesh's near plane, the step of over
   counts: vec4u,                             // springls or Gaussians, workgroups across, harmonics texels a Gaussian, whether springls' colors blend between cells
   line: vec4f,                               // the wireframe's width in world units, a point's radius, its shape (0 disc, 1 cone, 2 sphere), the overlay's lines' width in pixels
   meshlet: vec4f,                            // the meshlets' outlines' width, the UV grid's cells a unit (each 0: off)

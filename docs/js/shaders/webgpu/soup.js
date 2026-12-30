@@ -7,6 +7,7 @@ Shaders["gpu-soup"] = `
 @group(0) @binding(3) var<storage, read> order: array<u32>;   // far to near
 @group(0) @binding(4) var atlas: texture_2d_array<f32>;
 @group(0) @binding(5) var over: texture_2d_array<i32>;
+@group(0) @binding(6) var<storage, read> opacity: array<u32>; // 16 to a word: how much of the quad's opacity each texel is missing, in thirds (opacities.js)
 
 struct Out {
   @builtin(position) position: vec4f,
@@ -22,6 +23,8 @@ struct Out {
   @location(9) @interpolate(flat) e1: vec3f,
   @location(10) @interpolate(flat) normal: vec3f,
   @location(11) @interpolate(flat) normalCamera: vec3f,
+  @location(12) @interpolate(flat) opacities: vec2u, // the cells along the grid of opacities, 0 for none, and its first word
+  @location(13) @interpolate(flat) stores: vec3f, // whether each side has its own colors, whether the seen one's have harmonics, and the area's logarithm
 }
 
 @vertex
@@ -48,6 +51,8 @@ fn vertexMain(@builtin(vertex_index) vertex: u32, @builtin(instance_index) insta
   o.tile = select(poly[base + 3u], poly[base + 4u], back);
   let rows = poly[base + 5u];
   let row = select(rows.x, rows.y, back);
+  o.opacities = vec2u(rows.zw);
+  o.stores = vec3f(select(0.0, 1.0, any(poly[base + 3u] != poly[base + 4u])), select(0.0, 1.0, row >= 0.0), log(max(2.0 * length(cross(o0, o1)), 1e-30)));
   let bases = u32(V.shape.w);
   o.harmonic = vec3f(0.0);
   if (row >= 0.0 && bases > 1u) {
@@ -144,12 +149,43 @@ fn cellColor(tile: vec4f, harmonic: vec3f, cell: vec2i) -> vec3f {
   return max(color + harmonic, vec3f(0.0));
 }
 
+// How much of the quad's opacity there is at (u, v) of its grid, blended between the centers of its cells.
+fn cellOpacity(grid: vec2u, cell: vec2i) -> f32 {
+  let at = u32(cell.y) * grid.x + u32(cell.x);
+  return 1.0 - f32((opacity[grid.y + at / 16u] >> (at % 16u * 2u)) & 3u) / 3.0;
+}
+fn texelOpacity(grid: vec2u, uv: vec2f) -> f32 {
+  if (grid.x == 0u) { return 1.0; }
+  let most = i32(grid.x) - 1;
+  let at = clamp(uv * f32(grid.x) - 0.5, vec2f(0.0), vec2f(f32(most)));
+  let part = fract(at);
+  let low = vec2i(at);
+  let high = min(low + 1, vec2i(most));
+  return mix(mix(cellOpacity(grid, low), cellOpacity(grid, vec2i(high.x, low.y)), part.x), mix(cellOpacity(grid, vec2i(low.x, high.y)), cellOpacity(grid, high), part.x), part.y);
+}
+
+// Turbo without its darkest blue, which is lost on a dark background.
+fn scaleColor(x: f32) -> vec3f { return turbo((1.0 + 8.0 * clamp(x, 0.0, 1.0)) / 9.0); }
+// What the quad stores, in the legend's colors (quad-views.js). share: the texels' part of its opacity here.
+fn quadView(i: Out, mode: u32, share: f32) -> vec3f {
+  if (mode == 5u) { return select(vec3f(0.25, 0.45, 0.70), vec3f(0.95, 0.55, 0.15), i.stores.x > 0.0); }
+  if (mode == 6u) { return select(vec3f(0.30, 0.35, 0.40), vec3f(0.95, 0.35, 0.55), i.stores.y > 0.0); }
+  if (mode == 7u) { return scaleColor(log2(max(i.tile.x, 1.0)) / 5.0); }
+  if (mode == 8u) {
+    if (i.opacities.x == 0u) { return vec3f(0.20, 0.35, 0.50); }
+    if (share < 0.5) { return mix(vec3f(0.85, 0.10, 0.10), vec3f(1.0, 0.85, 0.30), share * 2.0); }
+    return mix(vec3f(1.0, 0.85, 0.30), vec3f(1.0), share * 2.0 - 1.0);
+  }
+  return scaleColor((i.stores.z - V.depth.x) / max(V.depth.y - V.depth.x, 1e-9));
+}
+
 @fragment
 fn fragmentMain(i: Out) -> @location(0) vec4f {
   let p = i.position.xy - 0.5; // from the top left, whole numbers at pixel centers, as the trainer numbers them
   let n = max(i32(i.tile.x), 1);
   let hit = planeHit(i, vec3f((p.x - (V.lens.z - 0.5)) / V.lens.x, (p.y - (V.lens.w - 0.5)) / V.lens.y, 1.0));
-  let uv = gridUV(i, hit, V.shape.z) * f32(n);
+  let across = gridUV(i, hit, V.shape.z);
+  let uv = across * f32(n);
   let uvWidth = fwidth(uv);
   // The hit's world distance to the rectangle's edges, in its plane (before any discard, for the derivative).
   let o = hit - i.p0;
@@ -194,13 +230,15 @@ fn fragmentMain(i: Out) -> @location(0) vec4f {
       tau *= exp(-0.5 * un);
     }
   }
-  var alpha = -expm1(-tau);
-
   let mode = u32(V.j.w);
+  let share = texelOpacity(i.opacities, across);
+  var alpha = -expm1(-tau) * select(share, 1.0, mode == 8u); // its view shows the texels that are clear too
+
   var color: vec3f;
   if (mode == 1u) { color = matcap(normalize(i.normalCamera)); }
   else if (mode == 2u) { color = 0.5 + 0.5 * normalize(i.normal); }
   else if (mode == 3u) { color = depthColor(hit.z); }
+  else if (mode >= 5u) { color = quadView(i, mode, share); }
   else {
     if (i.tile.x == 0.0) { color = max(0.5 + i.harmonic, vec3f(0.0)); }
     // A page that isn't in yet is empty.

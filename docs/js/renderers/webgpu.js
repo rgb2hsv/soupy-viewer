@@ -214,11 +214,13 @@ async function createGpuRenderer() {
           const over = device.createTexture({ size, format: "rgba16sint", usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST });
           if (s.atlasHalf) device.queue.writeTexture({ texture: atlas }, s.atlasHalf, layout, size);
           if (s.over) device.queue.writeTexture({ texture: over }, s.over, layout, size);
-          s.atlasHalf = s.over = null;
-          owned.push(poly, sh, atlas, over);
-          Object.assign(next, { poly, sh, atlas, over });
+          // Quads' grids of opacities. What isn't in yet is 0, which is solid.
+          const opacity = room((s.opacityRoom || (s.opacities ? s.opacities.length : 0)) * 4, s.opacities);
+          s.atlasHalf = s.over = s.opacities = null;
+          owned.push(poly, sh, atlas, over, opacity);
+          Object.assign(next, { poly, sh, atlas, over, opacity });
           next.drawGroup = group(soupPipeline, [viewBuffer, poly, sh, next.sort.sorted,
-            atlas.createView({ dimension: "2d-array" }), over.createView({ dimension: "2d-array" })]);
+            atlas.createView({ dimension: "2d-array" }), over.createView({ dimension: "2d-array" }), opacity]);
         } else {
           const splat = storage(s.splat.subarray(0, s.count * 16)), sh = storage(s.sh.subarray(0, s.count * s.shTexels * 4));
           owned.push(splat, sh);
@@ -237,6 +239,7 @@ async function createGpuRenderer() {
       device.queue.copyExternalImageToTexture({ source: bitmap }, { texture: scene.atlas, origin: [0, 0, layer], premultipliedAlpha: false }, [bitmap.width, bitmap.height]);
     },
     addHarmonics(row, data) { device.queue.writeBuffer(scene.sh, row * 240, data); },
+    addOpacities(words) { device.queue.writeBuffer(scene.opacity, 0, words); },
     addOver(layer, texels, width, height) {
       device.queue.writeTexture({ texture: scene.over, origin: [0, 0, layer] }, texels, { bytesPerRow: width * 8, rowsPerImage: height }, [width, height, 1]);
     },

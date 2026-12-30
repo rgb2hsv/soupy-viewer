@@ -212,6 +212,7 @@ async function open(from, name, { url = null, example = false, alone = false, me
     springls(from, to) { current(); renderer.addSpringls(scene, from, to); grown = true; },
     page(layer, bitmap) { current(); renderer.addPage(layer, bitmap); bitmap.close(); grown = true; },
     harmonics(row, data) { current(); renderer.addHarmonics(row, data); grown = true; },
+    opacities(words) { current(); renderer.addOpacities(words); grown = true; },
     over(layer, texels) { current(); const { width, height } = scene.layers[layer]; renderer.addOver(layer, texels, width, height); grown = true; },
   };
   try {

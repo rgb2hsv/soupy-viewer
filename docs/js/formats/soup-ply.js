@@ -81,6 +81,30 @@ function loadSoupPly(buffer, header, t0) {
     restAt = (k, b, ch) => fr[(k % sides) * rest + ch * perSide + b](Math.floor(k / sides));
   }
 
+  // Each quad's grid of its texels' opacities, 0 cells along it for none (texel_side and texel_opacity: a byte for each texel).
+  const opacitySide = t.col("texel_side"), opacityTable = tables.texel_opacity, opacitySides = new Uint8Array(opacitySide ? polygons : 0);
+  let opacities = null;
+  if (opacitySide) {
+    const share = opacityTable && opacityTable.col("opacity");
+    if (!share) throw new Error(`${name}'s polygons have grids of opacities, but it has no texel_opacity`);
+    let texels = 0, words = 0;
+    for (let p = 0; p < polygons; p++) {
+      const n = opacitySide(p);
+      if (!(n >= 0 && n <= 32)) throw new Error(`${name}'s polygon ${p} has a texel_side of ${n}`);
+      opacitySides[p] = n;
+      texels += n * n;
+      words += opacityWords(n);
+    }
+    if (texels !== opacityTable.count) throw new Error(`${name}'s polygons have ${texels} opacities, but its texel_opacity has ${opacityTable.count}`);
+    opacities = new Uint32Array(words);
+    for (let p = 0, at = 0, first = 0; p < polygons; p++) {
+      const n = opacitySides[p];
+      packOpacities(opacities, first, n, cell => Math.round(share(at + cell) / 85));
+      at += n * n;
+      first += opacityWords(n);
+    }
+  }
+
   // Every side's tile, (n + 2) texels square with a border, packed into rows of one size on layers of Page x Page. A side
   // that borrows the other's cells borrows its tile.
   const Page = 2048;
@@ -115,8 +139,13 @@ function loadSoupPly(buffer, header, t0) {
   const polyRows = Math.max(1, Math.ceil(polygons * 6 / dataWidth)), poly = new Float32Array(dataWidth * polyRows * 4);
   const shRows = Math.max(1, Math.ceil(withHarmonics * 15 / dataWidth)), sh = new Float32Array(dataWidth * shRows * 4);
   const centers = new Float32Array(polygons * 3), C0 = 0.28209479177387814, one = toHalf(1);
-  let overflowCells = 0;
+  let overflowCells = 0, opacityWord = 0;
   for (let p = 0; p < polygons; p++) {
+    if (opacities) {
+      poly[p * 24 + 22] = opacitySides[p];
+      poly[p * 24 + 23] = opacityWord;
+      opacityWord += opacityWords(opacitySides[p]);
+    }
     const o = p * 24, c = xyz.map(k => k.map(f => f(p)));
     for (let a = 0; a < 3; a++) {
       const m = 0.25 * (c[0][a] + c[1][a] + c[2][a] + c[3][a]);
@@ -156,12 +185,12 @@ function loadSoupPly(buffer, header, t0) {
   return {
     kind: "soup", name, bytes: buffer.byteLength, polygons, sides, withHarmonics, overflowCells, sigma, beyond: gridReach * sigma, blend: info.grid_blend === 1, pictureBlur: pictureBlurOf(info.picture_blur), exponent,
     j: fogMoments(exponent),
-    poly, polyRows, sh, shRows, dataWidth, centers, atlasHalf, atlasWidth, atlasHeight, over, overStep: 1 / OverSteps,
+    poly, polyRows, sh, shRows, dataWidth, centers, opacities, atlasHalf, atlasWidth, atlasHeight, over, overStep: 1 / OverSteps,
     layers: Array.from({ length: layers }, (_, page) => ({ cells: 0, page })),
     count: polygons, shDegree: degree, decodeMs: performance.now() - t0,
     rows: [["File", name], ["Size", mb(buffer.byteLength)], ["Format", packed ? "soup PLY, packed (not compressed)" : "soup PLY (not compressed)"], ["Quads", polygons.toLocaleString()],
       ["Cells", `${storedCells.toLocaleString()}, up to ${grid} × ${grid} a side`],
-      ["Harmonics", degree > 0 ? `degree ${degree}` : "none"], ["Colors past 0–1", `${overflowCells.toLocaleString()} cells`],
+      ["Harmonics", degree > 0 ? `degree ${degree}` : "none"], ["Colors past 0–1", `${overflowCells.toLocaleString()} cells`], ...(opacities ? [opacityRow(opacitySides)] : []),
       ["Sigma", sigma.toPrecision(3) + (high - low > 1e-4 ? " (mean: they differ)" : "")], ["Falloff", exponent === 0 ? "smoothstep" : `exponent ${exponent}`],
       ...pictureBlurRow(pictureBlurOf(info.picture_blur)), ["Units", fileUnits], ["Training step", (info.step | 0).toLocaleString()],
       ...(tables.vertex && tables.vertex.count ? [["Points", `${tables.vertex.count.toLocaleString()} (not drawn)`]] : [])],

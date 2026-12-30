@@ -1,7 +1,7 @@
 // Springls.
 "use strict";
 Shaders["gl-soup-vertex"] = `
-uniform sampler2D uPoly;   // 6 texels a springl: center and tau0; offsets 0 and 1; front and back tiles; harmonic rows
+uniform sampler2D uPoly;   // 6 texels a springl: center and tau0; offsets 0 and 1; front and back tiles; harmonic rows, and the grid of opacities' side and first word
 uniform sampler2D uSh;     // 15 texels a side with harmonics: the rest of each basis (RGB)
 uniform int uDataWidth;
 uniform mat3 uR;           // world to camera (x right, y down, z forward)
@@ -20,6 +20,8 @@ flat out vec3 vCorner[4];  // pixel x, y and 1 / depth, turning with a positive 
 flat out vec2 vShape;      // peak, width (the falloff's width in pixels, times the depth)
 flat out vec4 vTile;       // cells along a side, layer, texel x and y of the tile's corner
 flat out vec3 vSh;         // the harmonics' part of the color
+flat out ivec2 vOpacity;   // the cells along the grid of opacities, 0 for none, and its first word
+flat out vec3 vStores;     // whether each side has its own colors, whether the seen one's have harmonics, and the area's logarithm
 flat out vec3 vP0, vE0, vE1; // corner 0 and the edges to corners 1 and 3, in camera space
 flat out vec3 vNormal, vNormalCamera; // the seen side's normal, toward the eye: in the world and the camera's axes
 
@@ -49,6 +51,8 @@ void main() {
   vec4 rows = fetch(base + 5);
   float row = back ? rows.y : rows.x;
   vTile = tile;
+  vOpacity = ivec2(rows.zw);
+  vStores = vec3(fetch(base + 3) != fetch(base + 4), row >= 0.0, log(max(2.0 * length(cross(o0, o1)), 1e-30)));
   vSh = vec3(0.0);
   if (row >= 0.0 && uBases > 1) {
     float Y[16];
@@ -119,10 +123,12 @@ Shaders["gl-soup-fragment"] = `
 uniform sampler2DArray uAtlas;  // the atlas pages, RGBA8, one layer each
 uniform isampler2DArray uOver;  // how far each texel's colors are past 0 to 1, in steps of uOverStep
 uniform float uOverStep;
+uniform highp usampler2D uTexelOpacity; // 16 to a word: how much of the quad's opacity each texel is missing, in thirds (opacities.js)
+uniform int uDataWidth;
 uniform vec4 uLens;
 uniform vec2 uSize, uDepthRange;
 uniform float uExponent, uBlur, uBeyond;
-uniform int uMode;              // 0 color, 1 matcap, 2 normals, 3 depth
+uniform int uMode;              // 0 color, 1 matcap, 2 normals, 3 depth, 5 to 9 what the quad stores (quadView)
 uniform bool uOverflow, uCells, uOutline;
 uniform bool uPartial;          // some pages aren't in yet
 uniform bool uBlend;            // colors blend between the centers of the cells
@@ -132,6 +138,8 @@ flat in vec3 vCorner[4];
 flat in vec2 vShape;
 flat in vec4 vTile;
 flat in vec3 vSh;
+flat in ivec2 vOpacity;
+flat in vec3 vStores;
 flat in vec3 vP0, vE0, vE1;
 flat in vec3 vNormal, vNormalCamera;
 
@@ -159,12 +167,39 @@ vec3 cellColor(ivec2 cell, int n) {
   return max(color + vSh, 0.0);
 }
 
+// How much of the quad's opacity there is at (u, v) of its grid, blended between the centers of its cells.
+float cellOpacity(ivec2 cell) {
+  int at = cell.y * vOpacity.x + cell.x, word = vOpacity.y + at / 16;
+  return 1.0 - float(texelFetch(uTexelOpacity, ivec2(word % uDataWidth, word / uDataWidth), 0).r >> uint(at % 16 * 2) & 3u) / 3.0;
+}
+float texelOpacity(vec2 uv) {
+  if (vOpacity.x == 0) return 1.0;
+  int most = vOpacity.x - 1;
+  vec2 at = clamp(uv * float(vOpacity.x) - 0.5, vec2(0.0), vec2(most)), part = fract(at);
+  ivec2 low = ivec2(at), high = min(low + 1, ivec2(most));
+  return mix(mix(cellOpacity(low), cellOpacity(ivec2(high.x, low.y)), part.x), mix(cellOpacity(ivec2(low.x, high.y)), cellOpacity(high), part.x), part.y);
+}
+
+// Turbo without its darkest blue, which is lost on a dark background.
+vec3 scaleColor(float x) { return turbo((1.0 + 8.0 * clamp(x, 0.0, 1.0)) / 9.0); }
+// What the quad stores, in the legend's colors (quad-views.js). share: the texels' part of its opacity here.
+vec3 quadView(float share) {
+  if (uMode == 5) return vStores.x > 0.0 ? vec3(0.95, 0.55, 0.15) : vec3(0.25, 0.45, 0.70);
+  if (uMode == 6) return vStores.y > 0.0 ? vec3(0.95, 0.35, 0.55) : vec3(0.30, 0.35, 0.40);
+  if (uMode == 7) return scaleColor(log2(max(vTile.x, 1.0)) / 5.0);
+  if (uMode == 8) {
+    if (vOpacity.x == 0) return vec3(0.20, 0.35, 0.50);
+    return share < 0.5 ? mix(vec3(0.85, 0.10, 0.10), vec3(1.0, 0.85, 0.30), share * 2.0) : mix(vec3(1.0, 0.85, 0.30), vec3(1.0), share * 2.0 - 1.0);
+  }
+  return scaleColor((vStores.z - uDepthRange.x) / max(uDepthRange.y - uDepthRange.x, 1e-9));
+}
+
 void main() {
   // Pixels as the trainer numbers them: from the top left, whole numbers at their centers.
   vec2 p = vec2(gl_FragCoord.x - 0.5, uSize.y - gl_FragCoord.y - 0.5);
   int n = max(int(vTile.x), 1);
   vec3 hit = planeHit(vec3((p.x - (uLens.z - 0.5)) / uLens.x, (p.y - (uLens.w - 0.5)) / uLens.y, 1.0));
-  vec2 uv = gridUV(hit, uBeyond) * float(n), uvWidth = fwidth(uv);
+  vec2 across = gridUV(hit, uBeyond), uv = across * float(n), uvWidth = fwidth(uv);
   // The hit's world distance to the rectangle's edges, in its plane (before any discard, for the derivative).
   vec3 o = hit - vP0;
   float l0 = length(vE0), l1 = length(vE1), s0 = dot(o, vE0) / l0, s1 = dot(o, vE1) / l1;
@@ -197,11 +232,13 @@ void main() {
       tau *= exp(-0.5 * un);
     }
   }
-  float alpha = -expm1(-tau);
+  // Its view shows the texels that are clear too.
+  float share = texelOpacity(across), alpha = -expm1(-tau) * (uMode == 8 ? 1.0 : share);
 
   vec3 color;
   if (uMode == 1) color = matcap(normalize(vNormalCamera));
   else if (uMode == 2) color = 0.5 + 0.5 * normalize(vNormal);
+  else if (uMode >= 5) color = quadView(share);
   else if (uMode == 3) color = turbo(1.0 - (hit.z - uDepthRange.x) / max(uDepthRange.y - uDepthRange.x, 1e-9));
   else {
     if (vTile.x == 0.0) color = max(0.5 + vSh, 0.0);
