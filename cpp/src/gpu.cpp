@@ -804,15 +804,17 @@ Pipeline Gpu::graphics(const Drawing &d)
     blend.dstColorBlendFactor = blend.dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
     blend.colorWriteMask = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT | VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT;
     VkPipelineColorBlendStateCreateInfo blending{VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO};
-    blending.attachmentCount = 1;
-    blending.pAttachments = &blend;
+    const std::vector<VkPipelineColorBlendAttachmentState> blends(d.targets, blend);
+    blending.attachmentCount = d.targets;
+    blending.pAttachments = blends.data();
     const VkDynamicState dynamics[] = {VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR, VK_DYNAMIC_STATE_CULL_MODE, VK_DYNAMIC_STATE_FRONT_FACE};
     VkPipelineDynamicStateCreateInfo dynamic{VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO};
     dynamic.dynamicStateCount = d.culls ? 4 : 2;
     dynamic.pDynamicStates = dynamics;
     VkPipelineRenderingCreateInfo rendering{VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO};
-    rendering.colorAttachmentCount = 1;
-    rendering.pColorAttachmentFormats = &d.target;
+    const std::vector<VkFormat> formats(d.targets, d.target);
+    rendering.colorAttachmentCount = d.targets;
+    rendering.pColorAttachmentFormats = formats.data();
     rendering.depthAttachmentFormat = d.depth ? VK_FORMAT_D32_SFLOAT : VK_FORMAT_UNDEFINED;
     VkGraphicsPipelineCreateInfo info{VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO};
     info.pNext = &rendering;
@@ -880,11 +882,18 @@ void Gpu::beginRendering(const Target &t)
         depth.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
         depth.clearValue.depthStencil = {1, 0};
     }
+    std::vector<VkRenderingAttachmentInfo> colors{color};
+    for (const VkImageView view : t.more) {
+        colors.push_back(color);
+        colors.back().imageView = view;
+        colors.back().loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
+        colors.back().clearValue = {};
+    }
     VkRenderingInfo info{VK_STRUCTURE_TYPE_RENDERING_INFO};
     info.renderArea = {{0, 0}, {t.width, t.height}};
     info.layerCount = 1;
-    info.colorAttachmentCount = 1;
-    info.pColorAttachments = &color;
+    info.colorAttachmentCount = uint32_t(colors.size());
+    info.pColorAttachments = colors.data();
     info.pDepthAttachment = t.depth ? &depth : nullptr;
     const VkCommandBuffer c = cmd();
     vkCmdBeginRendering(c, &info);

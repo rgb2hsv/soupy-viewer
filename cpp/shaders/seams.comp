@@ -1,0 +1,214 @@
+#version 460
+#extension GL_EXT_samplerless_texture_functions : require
+// The seams between quads, blended: what's between a pixel and the next that no quad's own colors explain is taken away, by a correction d whose gradient is as
+// near to that as it can be while d itself stays near 0. That's a screened Poisson equation. Conjugate gradients solve it, each step of theirs led by a multigrid
+// V-cycle: at half the size, and half of that, and so on, for what's left of it (docs/superpowers/specs/2026-12-30-blend-seams-design.md).
+// Each step is one of the shaders that this makes.
+#ifdef TOTAL
+layout(local_size_x = 256) in;
+#elif defined(DOT) || defined(ACROSS)
+layout(local_size_x = 16, local_size_y = 16) in;
+#else
+layout(local_size_x = 8, local_size_y = 8) in;
+#endif
+// How near to 0 d stays where there are no edges, and at one; the size of a real edge; the step it is of a few, by each shader; and how many parts there are.
+layout(push_constant) uniform Seams { float screen, hold, edge; int step, count; } S;
+#ifndef TOTAL
+layout(set = 0, binding = 0) uniform texture2D a;
+layout(set = 0, binding = 1) uniform texture2D b;
+#endif
+#if defined(EDGES) || defined(RELAX) || defined(REST) || defined(BACK)
+layout(set = 0, binding = 2) uniform texture2D c;
+#endif
+#if defined(EDGES) || defined(BACK)
+layout(set = 0, binding = 5) uniform texture2D base; // or half the size's d
+#endif
+#if defined(ALONG)
+layout(set = 0, binding = 3, rgba16f) uniform image2D next;
+layout(set = 0, binding = 4, rgba16f) uniform image2D nextToo;
+#elif !defined(DOT) && !defined(TOTAL)
+layout(set = 0, binding = 3, rgba16f) uniform writeonly image2D next;
+layout(set = 0, binding = 4, rgba16f) uniform writeonly image2D nextToo;
+#endif
+#if defined(DOT) || defined(ACROSS) || defined(TOTAL)
+layout(std430, set = 0, binding = 6) buffer Parts { vec4 parts[]; };
+shared vec3 sums[256];
+#endif
+#if defined(TOTAL) || defined(ALONG)
+layout(std430, set = 0, binding = 7) buffer Steps { vec4 rest, share, along; }; // rest: r.z; share: how much of the last direction the next has; along: how far to go
+#endif
+const float Covered = 0.02; // as in common.glsl
+const float Leak = 0.02;    // how much of a correction gets over a real edge
+const int Near = 2;         // how many pixels around an edge d is held
+const int Reach = 3;        // how many pixels each way an edge's steps are added up over
+const ivec2 Right = ivec2(1, 0), Down = ivec2(0, 1);
+bool within(ivec2 p, ivec2 size) { return all(greaterThanEqual(p, ivec2(0))) && all(lessThan(p, size)); }
+// Alpha is above 1 where the capture's cameras show.
+bool quads(vec4 color) { return color.a >= Covered && color.a <= 1.01; }
+
+// Of what's d's own, within what a 16-bit float can be: where nothing's around a pixel it's the reach squared.
+float ownShare(float sum) { return min(1.0 / sum, 65504.0); }
+
+#ifdef WEIGHTS
+float halved(ivec2 p, ivec2 axis, ivec2 size) {
+  float weight = 0.0;
+  for (int k = 0; k < 2; k++) {
+    ivec2 q = 2 * p + axis + k * (ivec2(1) - axis);
+    if (within(q, size)) weight += 0.5 * dot(texelFetch(a, q, 0).xy, vec2(axis));
+  }
+  return weight;
+}
+#endif
+#ifdef EDGES
+// a: the picture; base: the same without the harmonics; own: the quads' own gradients along the axis. What's to go of the step to the next pixel, times its weight, and the weight.
+// An edge is some pixels wide, so its size is its steps' sum. A real one is there without the harmonics too: those are one color for each quad.
+vec4 seam(texture2D own, ivec2 p, ivec2 axis, ivec2 size) {
+  vec4 color[2 * Reach + 2];
+  vec3 plain[2 * Reach + 2], steps[2 * Reach + 1], baseSteps[2 * Reach + 1];
+  bool there[2 * Reach + 2];
+  for (int k = 0; k < 2 * Reach + 2; k++) {
+    ivec2 q = p + (k - Reach) * axis;
+    color[k] = within(q, size) ? texelFetch(a, q, 0) : vec4(0.0);
+    there[k] = quads(color[k]);
+    color[k].rgb /= max(color[k].a, Covered);
+    plain[k] = there[k] ? texelFetch(base, q, 0).rgb / color[k].a : vec3(0.0);
+  }
+  if (!there[Reach] || !there[Reach + 1]) return vec4(0.0);
+  for (int k = 0; k < 2 * Reach + 1; k++) {
+    steps[k] = baseSteps[k] = vec3(0.0);
+    if (!there[k] || !there[k + 1]) continue;
+    vec4 g = texelFetch(own, p + (k - Reach) * axis, 0);
+    vec3 by = g.rgb / max(g.a, Covered);
+    steps[k] = min(color[k + 1].rgb, 1.0) - min(color[k].rgb + by, 1.0); // as it's shown: what's past 1 isn't
+    baseSteps[k] = plain[k + 1] - plain[k] - by;
+  }
+  vec3 here = steps[Reach], after = here, before = here, baseHere = baseSteps[Reach], baseAfter = baseHere, baseBefore = baseHere;
+  float most = length(here), baseMost = length(baseHere);
+  for (int k = 1; k <= Reach; k++) {
+    after += steps[Reach + k], before += steps[Reach - k];
+    baseAfter += baseSteps[Reach + k], baseBefore += baseSteps[Reach - k];
+    most = max(most, max(length(after + before - here), max(length(after), length(before))));
+    baseMost = max(baseMost, max(length(baseAfter + baseBefore - baseHere), max(length(baseAfter), length(baseBefore))));
+  }
+  float real = smoothstep(0.0, S.edge, min(most, baseMost) / sqrt(3.0)), weight = mix(1.0, Leak, real);
+  return vec4(here * (1.0 - real) * weight, weight);
+}
+#endif
+#ifdef FIRST
+vec3 of(texture2D d, ivec2 p) { return 0.8 * texelFetch(a, p, 0).rgb * texelFetch(b, p, 0).w; } // after a step from nothing
+#elif defined(BACK)
+vec3 of(texture2D d, ivec2 p) { return texelFetch(d, p, 0).rgb + texelFetch(base, p / 2, 0).rgb; } // with its correction from half the size
+#else
+vec3 of(texture2D d, ivec2 p) { return texelFetch(d, p, 0).rgb; }
+#endif
+#if defined(FIRST) || defined(RELAX) || defined(REST) || defined(BACK) || defined(ACROSS)
+// d's neighbors by their weights, to the right and down, and the weights' sum.
+vec4 around(texture2D d, texture2D weights, ivec2 p, ivec2 size) {
+  vec4 sum = vec4(0.0);
+  vec2 weight = texelFetch(weights, p, 0).xy; // 0 past the picture
+  if (p.x + 1 < size.x) sum += vec4(of(d, p + Right), 1.0) * weight.x;
+  if (p.y + 1 < size.y) sum += vec4(of(d, p + Down), 1.0) * weight.y;
+  if (p.x > 0) sum += vec4(of(d, p - Right), 1.0) * texelFetch(weights, p - Right, 0).x;
+  if (p.y > 0) sum += vec4(of(d, p - Down), 1.0) * texelFetch(weights, p - Down, 0).y;
+  return sum;
+}
+#endif
+
+#if defined(DOT) || defined(ACROSS)
+void addUp() {
+  uint at = gl_LocalInvocationIndex;
+  for (uint apart = 128; apart > 0; apart /= 2) {
+    barrier();
+    if (at < apart) sums[at] += sums[at + apart];
+  }
+  if (at == 0) parts[gl_WorkGroupID.y * gl_NumWorkGroups.x + gl_WorkGroupID.x] = vec4(sums[0], 0.0);
+}
+#endif
+
+void main() {
+#if defined(DOT) // a and b: their product, added up for each 16 by 16 pixels.
+  ivec2 p = ivec2(gl_GlobalInvocationID.xy);
+  sums[gl_LocalInvocationIndex] = within(p, textureSize(a, 0)) ? texelFetch(a, p, 0).rgb * texelFetch(b, p, 0).rgb : vec3(0.0);
+  addUp();
+#elif defined(ACROSS) // a: a direction; b: the weights. The equation's left side of it, and as DOT, the two's product.
+  ivec2 p = ivec2(gl_GlobalInvocationID.xy), size = textureSize(a, 0);
+  vec3 left = vec3(0.0), d = vec3(0.0);
+  if (within(p, size)) {
+    vec4 sum = around(a, b, p, size);
+    d = texelFetch(a, p, 0).rgb;
+    left = (texelFetch(b, p, 0).z + sum.a) * d - sum.rgb;
+    imageStore(next, p, vec4(left, 0.0));
+  }
+  sums[gl_LocalInvocationIndex] = left * d;
+  addUp();
+#elif defined(TOTAL) // All of those, and what follows from them. step: 0 at first and 1 after that for r.z, 2 for p.Ap.
+  uint at = gl_LocalInvocationIndex;
+  sums[at] = vec3(0.0);
+  for (uint k = at; k < uint(S.count); k += 256) sums[at] += parts[k].rgb;
+  for (uint apart = 128; apart > 0; apart /= 2) {
+    barrier();
+    if (at < apart) sums[at] += sums[at + apart];
+  }
+  if (at != 0) return;
+  vec3 sum = sums[0];
+  // Both are near 1 or less, but for rounding once there's next to nothing left to do.
+  if (S.step == 2) along = vec4(clamp(mix(vec3(0.0), rest.rgb / max(sum, 1e-30), greaterThan(sum, vec3(0.0))), 0.0, 4.0), 0.0);
+  else {
+    share = S.step == 0 ? vec4(0.0) : vec4(clamp(mix(vec3(0.0), sum / max(rest.rgb, 1e-30), greaterThan(rest.rgb, vec3(0.0))), 0.0, 1.0), 0.0);
+    rest = vec4(sum, 0.0);
+  }
+#else
+  ivec2 p = ivec2(gl_GlobalInvocationID.xy), size = textureSize(a, 0);
+  if (any(greaterThanEqual(p, imageSize(next)))) return;
+#if defined(EDGES)
+  imageStore(next, p, seam(b, p, Right, size));
+  imageStore(nextToo, p, seam(c, p, Down, size));
+#elif defined(SETUP) // a and b: what's to go. The equation's right side, and the weights, how near to 0 d stays, and 1 over all that's d's own.
+  // Far from edges a blend can reach over whole quads. Near them it can't: what's kept of one side of a thing and not of the other would add up over that far.
+  vec4 right = texelFetch(a, p, 0), down = texelFetch(b, p, 0);
+  vec3 side = right.rgb + down.rgb;
+  float least = 1.0;
+  for (int k = -Near; k <= Near; k++) for (int l = -Near; l <= Near; l++) {
+    ivec2 q = clamp(p + ivec2(k, l), ivec2(0), size - 1);
+    float x = texelFetch(a, q, 0).a, y = texelFetch(b, q, 0).a;
+    if (x > 0.0) least = min(least, x);
+    if (y > 0.0) least = min(least, y);
+  }
+  if (p.x > 0) side -= texelFetch(a, p - Right, 0).rgb;
+  if (p.y > 0) side -= texelFetch(b, p - Down, 0).rgb;
+  float real = (1.0 - least) / (1.0 - Leak);
+  imageStore(next, p, vec4(side, 0.0));
+  float screen = S.screen + S.hold * real * real, left = p.x > 0 ? texelFetch(a, p - Right, 0).a : 0.0, up = p.y > 0 ? texelFetch(b, p - Down, 0).a : 0.0;
+  imageStore(nextToo, p, vec4(right.a, down.a, screen, ownShare(screen + right.a + down.a + left + up)));
+#elif defined(WEIGHTS) // a: the weights at twice the size. All of four pixels' hold on d, and two edges in one, twice as long.
+  float screen = 0.0;
+  for (int k = 0; k < 4; k++) if (within(2 * p + ivec2(k & 1, k >> 1), size)) screen += texelFetch(a, 2 * p + ivec2(k & 1, k >> 1), 0).z;
+  float right = halved(p, Right, size), down = halved(p, Down, size), left = p.x > 0 ? halved(p - Right, Right, size) : 0.0, up = p.y > 0 ? halved(p - Down, Down, size) : 0.0;
+  imageStore(next, p, vec4(right, down, screen, ownShare(screen + right + down + left + up)));
+#elif defined(FIRST) // a: the right side; b: the weights. Two damped Jacobi steps from nothing, the first of which only takes a pixel itself.
+  imageStore(next, p, vec4(mix(of(a, p), (texelFetch(a, p, 0).rgb + around(a, b, p, size).rgb) * texelFetch(b, p, 0).w, 0.8), 0.0));
+#elif defined(RELAX) || defined(BACK) // a: d; b: the right side; c: the weights. A damped Jacobi step.
+  imageStore(next, p, vec4(mix(of(a, p), (texelFetch(b, p, 0).rgb + around(a, c, p, size).rgb) * texelFetch(c, p, 0).w, 0.8), 0.0));
+#elif defined(REST) // The same, at twice the size: what d leaves of the right side, for this size to solve.
+  vec3 rest = vec3(0.0);
+  for (int k = 0; k < 4; k++) {
+    ivec2 q = 2 * p + ivec2(k & 1, k >> 1);
+    if (!within(q, size)) continue;
+    vec4 sum = around(a, c, q, size);
+    rest += texelFetch(b, q, 0).rgb + sum.rgb - (texelFetch(c, q, 0).z + sum.a) * texelFetch(a, q, 0).rgb;
+  }
+  imageStore(next, p, vec4(rest, 0.0));
+#elif defined(ALONG)
+  if (S.count == 0) // a: the V-cycle's d. next: the direction, from it and the last one.
+    imageStore(next, p, vec4(texelFetch(a, p, 0).rgb + (S.step == 0 ? vec3(0.0) : share.rgb * imageLoad(next, p).rgb), 0.0));
+  else { // a: the direction; b: the left side of it. next: d; nextToo: what's left of the right side.
+    imageStore(next, p, vec4((S.step == 0 ? vec3(0.0) : imageLoad(next, p).rgb) + along.rgb * texelFetch(a, p, 0).rgb, 0.0));
+    imageStore(nextToo, p, vec4(imageLoad(nextToo, p).rgb - along.rgb * texelFetch(b, p, 0).rgb, 0.0));
+  }
+#elif defined(APPLY) // a: the picture; b: d.
+  vec4 color = texelFetch(a, p, 0);
+  if (quads(color)) color.rgb = max(color.rgb + texelFetch(b, p, 0).rgb * color.a, 0.0);
+  imageStore(next, p, color);
+#endif
+#endif
+}

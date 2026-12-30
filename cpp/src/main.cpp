@@ -167,7 +167,8 @@ int main(int argc, char **argv)
                 const Glfw glfw(true);
                 const auto window = windowOf();
                 Ui ui(window.get(), gpu, viewer);
-                for (int k = 0; k < 6; k++) ui.frame();
+                // Then until the camera has been still for long enough to blend the seams, unless Orbit keeps it moving.
+                for (int k = 0; k < 6 || viewer.settling(); k++) ui.frame();
                 gpu.flush();
                 savePng(*whole, ui.picture());
             }

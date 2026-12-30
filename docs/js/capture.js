@@ -138,7 +138,7 @@ function showAttribution() {
 // The settings that a metadata.json may give its scene: the panel's controls by their names, each with a value as the control has
 // it (true or false, a number, one of a menu's values, or a color as #rrggbb). They last as long as the cameras do: then each goes
 // back to what it was, unless it was changed by hand meanwhile.
-const Given = ["mode", "outline", "lineWidth", "lineColor", "cells", "meshletOutline", "pointShape", "pointSize", "harmonics", "overflow", "opacity", "blur", "normalize", "fill", "background",
+const Given = ["mode", "outline", "lineWidth", "lineColor", "cells", "meshletOutline", "pointShape", "pointSize", "harmonics", "overflow", "opacity", "blur", "normalize", "fill", "seams", "background",
   "depthFrustums", "frustumSize", "orbitPath", "fov", "spin", "spinSpeed"];
 let replaced = []; // [control, its value before (null for a line color that wasn't picked), the value given]
 function useSettings(given) {

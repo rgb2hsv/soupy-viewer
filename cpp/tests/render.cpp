@@ -197,6 +197,205 @@ void adapting(Gpu &gpu, const Folder &folder)
     check(pictureOf(v, gpu, less).pixels != full.pixels, "a rough picture isn't the full one");
 }
 
+// The largest step between pixels beside each other, in a row's red.
+int steepest(const Image &i, uint32_t y)
+{
+    int most = 0;
+    for (uint32_t x = 1; x < i.width; x++) most = std::max(most, std::abs(int(i.pixels[(size_t(y) * i.width + x) * 4]) - int(i.pixels[(size_t(y) * i.width + x - 1) * 4])));
+    return most;
+}
+int farthest(const Image &a, const Image &b)
+{
+    if (a.pixels.size() != b.pixels.size()) return 256;
+    int most = 0;
+    for (size_t k = 0; k < a.pixels.size(); k++) most = std::max(most, std::abs(int(a.pixels[k]) - int(b.pixels[k])));
+    return most;
+}
+
+// Blend seams: small steps between quads go, and nothing else does.
+void seams(Gpu &gpu, const Folder &folder)
+{
+    Viewer v(gpu, "");
+    const auto look = [&](uint32_t width, uint32_t height) {
+        v.setBox(width, height, 1);
+        v.lookFrom({1, 0, 0, 0, 0, 0, 4, 200, 200, width / 2.0, height / 2.0, double(width), double(height)});
+    };
+    const auto with = [&](int seams) {
+        v.settings.seams = seams;
+        return v.snapshot();
+    };
+    check(v.settings.seams == 20, "Blend seams starts at 20", std::to_string(v.settings.seams));
+    // Two quads side by side that fill the view, so many steps of 255 apart.
+    const auto pair = [&](double step) {
+        const Vec3 a{4, 0, 0}, b{0, 4, 0}, dark{0.5, 0.5, 0.5}, light{0.5 + step / 255, 0.5 + step / 255, 0.5 + step / 255};
+        const std::string error = opened(v, gpu, folder.write(format("pair%g.ply", step), plyOf(std::vector<Quad>{{{-4, 0, 0}, a, b, dark}, {{4, 0, 0}, a, b, light}})));
+        look(240, 180);
+        return check(error.empty(), "two quads open", error);
+    };
+    if (!pair(8)) return;
+    const Image seam = with(0), blended = with(64);
+    check(steepest(seam, 90) >= 3 && steepest(blended, 90) * 2 <= steepest(seam, 90), "a small step between quads goes", std::to_string(steepest(seam, 90)) + " to " + std::to_string(steepest(blended, 90)));
+    const auto red = [](const Image &i, uint32_t x) { return int(i.pixels[(90 * i.width + x) * 4]); };
+    check(std::abs(red(blended, 5) - red(seam, 5)) <= 1 && std::abs(red(blended, 234) - red(seam, 234)) <= 1, "and the quads keep their colors far away from it");
+    check(red(blended, 100) - red(seam, 100) >= 2 && red(seam, 140) - red(blended, 140) >= 2, "but not 20 pixels away, so that no patch is left", std::to_string(red(blended, 100) - red(seam, 100)) + ", " + std::to_string(red(seam, 140) - red(blended, 140)));
+    for (const int mode : {1, 2, 3}) {
+        v.settings.mode = mode;
+        check(with(0).pixels == with(64).pixels, "other shadings don't blend", std::to_string(mode));
+    }
+    v.settings.mode = 0;
+    for (bool *lines : {&v.settings.outline, &v.settings.cells}) {
+        *lines = true;
+        check(with(0).pixels == with(64).pixels, "nor do lines");
+        *lines = false;
+    }
+    // Sizes with one level, a few and all of them, one after the other.
+    for (const auto &[width, height] : {std::pair{1u, 1u}, {3u, 200u}, {200u, 5u}, {241u, 179u}}) {
+        look(width, height);
+        check(with(64).pixels.size() == size_t(width) * height * 4 && drawn(with(64)) > 0.99, "it draws at " + std::to_string(width) + " by " + std::to_string(height));
+    }
+    // A window with fewer pixels than the picture makes the reach longer than a 16-bit float has room for, squared.
+    {
+        const Vec3 a{0.5, 0, 0}, b{0, 0.5, 0};
+        const std::string error = opened(v, gpu, folder.write("alone.ply", plyOf(std::vector<Quad>{{{-0.5, 0, 0}, a, b, {0.5, 0.5, 0.5}}, {{0.5, 0, 0}, a, b, {0.53, 0.53, 0.53}}})));
+        if (!check(error.empty(), "quads with nothing around them open", error)) return;
+        look(240, 180);
+        v.setBox(30, 22, 1);
+        const Image wide = with(64);
+        check(wide.width == 240 && std::abs(red(wide, 100) - 128) < 12 && std::abs(red(wide, 140) - 128) < 12 && red(wide, 5) == 0, "quads with nothing around them stay when the reach is very long",
+            std::to_string(red(wide, 100)) + ", " + std::to_string(red(wide, 140)) + ", " + std::to_string(red(wide, 5)));
+    }
+    if (!pair(60)) return;
+    check(farthest(with(0), with(20)) <= 1, "a large step stays", std::to_string(farthest(with(0), with(20))));
+
+    // A capture's cameras, before and behind the quads.
+    if (!pair(8)) return;
+    const auto lines = [&](const Image &i) {
+        std::vector<size_t> at;
+        const Image without = [&] { v.settings.frustums = false; v.showCapture(); const Image o = with(0); v.settings.frustums = true; v.showCapture(); return o; }();
+        for (size_t k = 0; k < i.pixels.size(); k += 4) if (std::abs(int(i.pixels[k + 2]) - int(without.pixels[k + 2])) > 60) at.push_back(k);
+        return at;
+    };
+    opened(v, gpu, folder.write("before.json", R"([{"img_name":"a.png","position":[0,0,-2],"rotation":[[1,0,0],[0,1,0],[0,0,1]],"width":640,"height":480,"fx":500,"fy":500}])"));
+    v.settings.frustums = true;
+    v.showCapture();
+    look(240, 180);
+    const Image plain = with(0), over = with(20);
+    const std::vector<size_t> at = lines(plain);
+    bool same = !at.empty();
+    for (const size_t k : at) same &= std::equal(&plain.pixels[k], &plain.pixels[k] + 4, &over.pixels[k]);
+    check(same, "the capture's cameras keep their colors", std::to_string(at.size()) + " pixels");
+    v.clear();
+
+    const auto soup = [&](const std::string &name, int grid, int degree, const std::vector<std::string> &rows, double blur = 0) {
+        std::ostringstream s;
+        s << "ply\nformat ascii 1.0\nelement soup_info 1\n";
+        for (const char *k : {"grid", "grid_sides", "sh_degree", "exponent", "grid_reach", "scene_units", "step", "picture_blur"}) s << "property float " << k << "\n";
+        s << "element polygon " << rows.size() << "\n";
+        for (int k = 0; k < 4; k++) for (const char c : {'x', 'y', 'z'}) s << "property float " << c << k << "\n";
+        s << "property float log_sigma\nproperty float opacity\n";
+        for (int k = 0; k < grid * grid * 3; k++) s << "property float f_dc_" << k << "\n";
+        for (int k = 0; k < ((degree + 1) * (degree + 1) - 1) * 3; k++) s << "property float f_rest_" << k << "\n";
+        s << "end_header\n" << grid << " 1 " << degree << " 2 0 1 0 " << blur << "\n";
+        for (const std::string &row : rows) s << row << "\n";
+        const std::string error = opened(v, gpu, folder.write(name, s.str()));
+        look(240, 180);
+        return check(error.empty(), name + " opens", error);
+    };
+    // One quad with a grid of 4 by 4 colors: all of that is its own, as is what's past 1, which isn't shown.
+    for (const double bright : {0.0, 0.45}) {
+        std::string row = "-8 -8 0 8 -8 0 8 8 0 -8 8 0 -4 12";
+        for (int k = 0; k < 16; k++) for (int c = 0; c < 3; c++) row += " " + std::to_string((bright + ((k * 7 + c) % 5 - 2) * 0.03) / C0);
+        if (!soup("cells.ply", 4, 0, {row})) return;
+        check(steepest(with(0), 40) > 5 && farthest(with(0), with(64)) <= 1, "a quad's own colors stay", std::to_string(farthest(with(0), with(64))));
+        const Image unblurred = with(64);
+        if (!soup("blurred.ply", 4, 0, {row}, 2)) return;
+        check(farthest(with(64), unblurred) > 1 && farthest(with(0), with(64)) <= 1, "a blended picture is blurred too, as its file says", std::to_string(farthest(with(64), unblurred)) + ", " + std::to_string(farthest(with(0), with(64))));
+    }
+    // Two quads whose harmonics alone are 60 of 255 apart: too much for an edge of their own colors, but it isn't one.
+    {
+        std::vector<std::string> rows;
+        for (const double side : {-1.0, 1.0}) {
+            const double x = 4 * side, rest = side * 30 / 255 / 0.4886025119029199;
+            std::string row;
+            for (const auto &[i, j] : {std::pair{-4, -4}, {4, -4}, {4, 4}, {-4, 4}}) row += std::to_string(x + i) + " " + std::to_string(j) + " 0 ";
+            row += "-4 12 0 0 0";
+            for (int c = 0; c < 3; c++) for (int b = 0; b < 3; b++) row += " " + std::to_string(b == 1 ? rest : 0.0); // Y along z
+            rows.push_back(row);
+        }
+        if (!soup("harmonics.ply", 1, 1, rows)) return;
+        const Image apart = with(0), together = with(20);
+        check(steepest(apart, 90) >= 20 && steepest(together, 90) * 4 <= steepest(apart, 90), "a step of the harmonics' goes, however large", std::to_string(steepest(apart, 90)) + " to " + std::to_string(steepest(together, 90)));
+    }
+}
+
+// It waits until the camera is still.
+void seamsAtRest(Gpu &gpu, const Folder &folder)
+{
+    const std::string file = folder.write("some.ply", plyOf(manyQuads(500)));
+    Viewer v(gpu, ""), other(gpu, ""); // the other one draws what it's compared to, so that v's own draws are all it goes by
+    for (Viewer *each : {&v, &other}) {
+        each->setBox(240, 180, 1);
+        if (!check(opened(*each, gpu, file).empty(), "a soup opens", each->error)) return;
+    }
+    double now = 1000;
+    const auto step = [&](double by, bool turn, bool dragging, const std::string &held = "") {
+        if (turn) v.orbitBy(3, 0);
+        v.step(now += by, held, false, dragging);
+        gpu.flush();
+        return Image{v.W, v.H, gpu.read(*v.renderer.canvas)};
+    };
+    const auto with = [&](int seams) {
+        other.camera = v.camera;
+        other.settings.seams = seams;
+        return other.snapshot();
+    };
+    v.settings.seams = 64;
+    for (const bool adapt : {true, false}) {
+        const std::string when = adapt ? ", adapting" : ", not adapting";
+        v.settings.adapt = adapt;
+        Image moving = step(16, true, true);
+        check(with(0).pixels != with(64).pixels, "blending changes the picture" + when);
+        check(moving.pixels == with(0).pixels, "it isn't blended while the camera moves" + when);
+        check(v.lively(), "and the window goes on, to blend it later" + when);
+        const Image held = step(200, false, true);
+        check(held.pixels == with(64).pixels && !v.lively(), "it is once a drag is held still" + when);
+        moving = step(16, true, true);
+        check(moving.pixels == with(0).pixels, "and isn't once the drag goes on" + when);
+        const Image let = step(16, false, false);
+        check(let.pixels == with(64).pixels && !v.lively(), "and is once it's let go" + when);
+        moving = step(16, false, false, "w");
+        check(moving.pixels == with(0).pixels, "nor is it while a key moves the camera" + when);
+        const Image after = step(16, false, false);
+        check(after.pixels == with(64).pixels, "and is once the key is up" + when);
+        v.settings.spin = true;
+        moving = step(16, false, false);
+        check(moving.pixels == with(0).pixels, "nor while Orbit turns" + when);
+        v.settings.spin = false;
+        const Image stopped = step(16, false, false);
+        check(stopped.pixels == with(64).pixels && !v.lively(), "and is once that stops, and then it rests" + when);
+    }
+    // The wheel has no end but time.
+    v.zoomBy(1.1);
+    v.wheeledAt = now + 16;
+    const Image wheeled = step(16, false, false);
+    check(wheeled.pixels == with(0).pixels && v.lively(), "nor while the wheel turns");
+    const Image rested = step(200, false, false);
+    check(rested.pixels == with(64).pixels && !v.lively(), "and is a moment after it");
+    // The panel moves the camera too, and the window's size changes what's in view.
+    v.camera.fov += 5;
+    v.redraw();
+    const Image zoomed = step(16, false, false);
+    check(zoomed.pixels == with(0).pixels && v.lively(), "nor while the panel changes the field of view");
+    const Image open = step(200, false, false);
+    check(open.pixels == with(64).pixels && !v.lively(), "and is a moment after that");
+    for (Viewer *each : {&v, &other}) each->setBox(200, 150, 1);
+    v.redraw();
+    const Image smaller = step(16, false, false);
+    check(smaller.pixels == with(0).pixels && v.lively(), "nor while the window's size changes");
+    const Image fitted = step(200, false, false);
+    check(fitted.pixels == with(64).pixels && !v.lively(), "and is a moment after that too");
+}
+
 // As tests/metadata.mjs checks the page.
 void metadata(Gpu &gpu, const Folder &folder)
 {
@@ -262,10 +461,11 @@ void metadata(Gpu &gpu, const Folder &folder)
     const auto settle = [&](const std::string &given) { return opened(v, gpu, write("set.json", "\"settings\":{" + given + "}," + own)); };
     check(v.settings.fill == 4, "Fill gaps starts at 4", std::to_string(v.settings.fill));
     check(settle(R"("fill":0,"normalize":false,"background":"#102030","mode":2)").empty() && v.settings.fill == 0 && !v.settings.normalize && v.settings.mode == 2 && std::abs(v.settings.background[2] - 48 / 255.0) < Close, "the settings are the file's", v.error);
-    settle(R"("fill":2)");
+    settle(R"("fill":2,"seams":0)");
+    check(v.settings.seams == 0, "Blend seams is one of them", std::to_string(v.settings.seams));
     check(v.settings.fill == 2 && v.settings.normalize && v.settings.mode == 1, "other cameras' come in their place", std::to_string(v.settings.mode));
     v.setCapture(nullptr);
-    check(v.settings.fill == 4 && v.settings.normalize && v.settings.background[0] == 0, "without cameras they're as before", std::to_string(v.settings.fill));
+    check(v.settings.fill == 4 && v.settings.seams == 20 && v.settings.normalize && v.settings.background[0] == 0, "without cameras they're as before", std::to_string(v.settings.fill));
     settle(R"("fill":0,"blur":1)");
     v.give("fill", 3.0, false);
     v.setCapture(nullptr);
@@ -1043,6 +1243,8 @@ int main()
     pictures(*gpu, folder);
     growing(*gpu, folder);
     adapting(*gpu, folder);
+    seams(*gpu, folder);
+    seamsAtRest(*gpu, folder);
     metadata(*gpu, folder);
     examples(*gpu, folder);
     interrupted(*gpu, folder);

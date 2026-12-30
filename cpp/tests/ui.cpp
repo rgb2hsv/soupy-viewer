@@ -166,6 +166,10 @@ void runs(GLFWwindow *window, Gpu &gpu, const Folder &folder)
     check(s.opacity > 0.3 && s.opacity < 0.7, "a slider goes where it's pressed", format("%g", s.opacity));
     hand.click("Fill gaps", 0.99);
     check(s.fill == 64, "to its end", std::to_string(s.fill));
+    hand.click("Blend seams", 0.99);
+    check(s.seams == 64, "Blend seams too", std::to_string(s.seams));
+    hand.click("Blend seams", 0.01);
+    check(s.seams == 0, "and to 0, which is off", std::to_string(s.seams));
     hand.click("Harmonics degree");
     hand.click("Harmonics degree/0 (none)");
     hand.click("Up axis");

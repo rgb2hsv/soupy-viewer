@@ -64,6 +64,15 @@ Once the camera stops, everything is drawn.
 | `sliceX`, `sliceY`, `sliceZ` | from 0 to 1 across the grid's box |
 | `sliceColors` | `values` or `weight` |
 
+## Blending seams
+
+Each quad of a qsoup adds one view-dependent color to all of its texels. Away from where the photos were taken, neighbors' don't always agree, and then
+the quads' edges show. Blend seams takes those steps away once the camera is still, by a Poisson blend in screen space, as the page does with WebGPU. The setting is
+`seams`: how large a step of color can be, out of 255, before it's taken for a real edge, which stays. What the view-dependent colors alone make isn't one. It's 20 at first, and 0 turns it off. What's
+inside a quad stays too. `--screenshot`, `--bench` and the library's pictures always have it.
+
+[Its design](../docs/superpowers/specs/2026-12-30-blend-seams-design.md) says how it works, and how 20 was picked.
+
 ## As a library
 
 Everything but the window is a library of its own, `soupy_render`: the formats, the renderers and the viewer's settings, without GLFW or Dear
@@ -118,7 +127,7 @@ ctest --test-dir cpp/build --output-on-failure
 
 - `formats`: every format (OpenVDB files by a writer of the tests' own, `tests/vdb.hpp`), damaged files, and the same data from any number of threads.
 - `logic`: the tree, what's in view, adapting, names, cameras and metadata.
-- `render`: small scenes drawn with and without culling, the page's glTF files with the same colors expected, volumes against the balls and boxes they're
+- `render`: small scenes drawn with and without culling, seams that blend and edges that don't, the page's glTF files with the same colors expected, volumes against the balls and boxes they're
   made of, metadata and examples, and files that are replaced or closed while they load.
 - `library`: the library by its own header alone: cameras, settings, and what it says when something's wrong.
 - `ui`: the panel, toolbar, view and file box, by a made-up mouse and keyboard.

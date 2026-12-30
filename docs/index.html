@@ -134,6 +134,7 @@
     <div class="row" data-for="soup splats"><label for="blur">Blur (px²)</label><input id="blur" type="range" min="0" max="2" step="0.05" value="0.3"><output id="blurOut">0.30</output></div>
     <div class="row" data-for="soup"><label for="normalize" title="Divide the quads' color by how much of the pixel they cover, so the background shows only where there are none. Off, they show over the background: over black, as they were trained">Ignore background</label><input id="normalize" type="checkbox" checked></div>
     <div class="row" data-for="soup"><label for="fill" title="Fill the gaps between quads up to about twice this many of the screen's pixels wide with the colors around them. The scene's outer edges stay where they are. 0 is off, and so are Polys and Outline cells">Fill gaps</label><input id="fill" type="range" min="0" max="64" step="1" value="4"><output id="fillOut">4 px</output></div>
+    <div class="row" data-for="soup"><label for="seams" title="While the camera is still, blend the steps of color between quads, the smaller the more of them. Ones as large as this, out of 255, without the harmonics too are taken for real edges and stay, as do each quad's own colors. 0 is off, and so are the other shadings, Polys and Outline cells">Blend seams</label><input id="seams" type="range" min="0" max="64" step="1" value="20"><output id="seamsOut">20</output></div>
     <div class="row"><label for="background">Background</label><input id="background" type="color" value="#000000"></div>
     <div class="row" id="environmentRow" style="display: none"><label for="environment" title="Show the environment map that the file has behind it, in place of the background's color. It lights the model either way">Environment map</label><input id="environment" type="checkbox" checked></div>
   </section>
@@ -203,6 +204,7 @@
 <script src="js/shaders/webgpu/model.js"></script>
 <script src="js/shaders/webgpu/overlay.js"></script>
 <script src="js/shaders/webgpu/screen.js"></script>
+<script src="js/shaders/webgpu/seams.js"></script>
 <script src="js/shaders/webgpu/sort.js"></script>
 <script src="js/bytes.js"></script>
 <script src="js/formats/zip.js"></script>

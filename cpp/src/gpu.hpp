@@ -99,6 +99,7 @@ struct Drawing {
     bool instanced = false;
     uint32_t pushBytes = 0;
     std::optional<VkPrimitiveTopology> topology; // else triangles, or a strip of them
+    uint32_t targets = 1; // how many it draws to, all of the same format
     bool culls = false;                          // which side faces, and which isn't drawn, are said while drawing: face()
 };
 
@@ -183,6 +184,7 @@ class Gpu
         const GpuImage *depth = nullptr;
         bool clearDepth = true;
         std::array<float, 4> background{};
+        std::vector<VkImageView> more{}; // after the first color, for pipelines that draw to several: they start at 0
     };
     void beginRendering(const Target &t);
     void endRendering();

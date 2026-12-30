@@ -110,6 +110,7 @@ bind("opacity", t => { settings.opacity = Number(t.value); $("opacityOut").textC
 bind("blur", t => { settings.blur = Number(t.value); $("blurOut").textContent = settings.blur.toFixed(2); });
 bind("normalize", t => settings.normalize = t.checked);
 bind("fill", t => { settings.fill = Number(t.value); $("fillOut").textContent = `${settings.fill} px`; });
+bind("seams", t => { settings.seams = Number(t.value); $("seamsOut").textContent = settings.seams || "off"; });
 const colorOf = t => [1, 3, 5].map(i => parseInt(t.value.slice(i, i + 2), 16) / 255);
 bind("background", t => settings.background = colorOf(t));
 bind("lineColor", t => {
