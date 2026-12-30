@@ -10,8 +10,6 @@
 #include <mutex>
 #include <optional>
 
-struct GLFWwindow;
-
 namespace soupy
 {
 void vkCheck(VkResult result, const char *what);
@@ -100,11 +98,18 @@ struct Swapchain {
     std::vector<VkSemaphore> rendered; // one an image
 };
 
+// A window to show what's drawn in, for the program that has one: here there's no window system.
+struct Presenter {
+    std::vector<const char *> extensions; // the instance's
+    std::function<VkSurfaceKHR(VkInstance)> surface;
+    std::function<std::array<uint32_t, 2>()> size; // in pixels
+};
+
 class Gpu
 {
   public:
     struct Options {
-        GLFWwindow *window = nullptr; // null: nothing to present to
+        std::shared_ptr<const Presenter> window; // null: nothing to present to
         bool validation = false;
         std::string named;            // part of the device's name, or empty for the best one
     };
@@ -206,7 +211,7 @@ class Gpu
     uint32_t memoryType(uint32_t bits, Memory memory) const;
     VkDeviceMemory allocate(const VkMemoryRequirements &need, Memory memory);
 
-    GLFWwindow *window = nullptr;
+    std::shared_ptr<const Presenter> window;
     VkDebugUtilsMessengerEXT messenger = VK_NULL_HANDLE;
     VkSurfaceKHR surface = VK_NULL_HANDLE;
     VkSampler sampler = VK_NULL_HANDLE;

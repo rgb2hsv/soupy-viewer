@@ -1,5 +1,7 @@
 // Soupy Viewer, on the desktop: opens what it's given, in a window, or draws it to a PNG.
+#include "inside.hpp"
 #include "ui.hpp"
+#include "window.hpp"
 
 #include <GLFW/glfw3.h>
 #include <argparse/argparse.hpp>
@@ -34,7 +36,7 @@ std::vector<double> numbersOf(const std::string &text, char by)
     }
     return out;
 }
-GivenValue valueOf(const std::string &text)
+Value valueOf(const std::string &text)
 {
     if (text == "true" || text == "on") return true;
     if (text == "false" || text == "off") return false;
@@ -108,18 +110,11 @@ int main(int argc, char **argv)
         const auto bench = args.present<int>("--bench");
         const bool headless = picture || whole || bench;
 
-        const Glfw glfw(headless);
-        glfwWindowHint(GLFW_CLIENT_API, GLFW_NO_API);
-        glfwWindowHint(GLFW_SCALE_TO_MONITOR, GLFW_TRUE);
-        const std::unique_ptr<GLFWwindow, void (*)(GLFWwindow *)> window(glfwCreateWindow(int(size[0]), int(size[1]), "Soupy Viewer", nullptr, nullptr), glfwDestroyWindow);
-        if (!window) throw std::runtime_error("The window didn't open");
-        Gpu gpu({headless ? nullptr : window.get(), args.get<bool>("--validate"), args.get("--device")});
-        Viewer viewer(gpu, args.get("--examples"));
-        viewer.spinsWhenGiven = !headless;
-        if (const auto camera = args.present("--camera")) viewer.setColmap(numbersOf(*camera, ','));
-        std::vector<std::pair<std::string, GivenValue>> settings;
-        if (const auto given = args.present<std::vector<std::string>>("--set"))
-            for (const std::string &s : *given) {
+        const auto files = args.present<std::vector<std::string>>("files").value_or(std::vector<std::string>{});
+        const std::string cameras = args.present("--cameras").value_or("");
+        std::vector<std::pair<std::string, Value>> settings;
+        const auto readSettings = [&](const Viewer &viewer) {
+            for (const std::string &s : args.present<std::vector<std::string>>("--set").value_or(std::vector<std::string>{})) {
                 const size_t at = s.find('=');
                 if (at == std::string::npos || !viewer.controls.contains(s.substr(0, at))) throw std::runtime_error("--set " + s + " isn't a setting and its value; the settings are " + [&] {
                     std::string all;
@@ -128,27 +123,31 @@ int main(int argc, char **argv)
                 }());
                 settings.push_back({s.substr(0, at), valueOf(s.substr(at + 1))});
             }
-        const auto files = args.present<std::vector<std::string>>("files");
-        if (files) viewer.openAll(*files);
-        if (const auto cameras = args.present("--cameras")) viewer.open(*cameras, {nullptr, files.has_value(), "", {}});
-        const auto apply = [&] {
-            for (const auto &[name, value] : settings) if (!viewer.give(name, value, false)) std::fprintf(stderr, "--set %s: that isn't a value for it\n", name.c_str());
+        };
+        const auto apply = [&](const auto &give) {
+            for (const auto &[name, value] : settings) if (!give(name, value)) std::fprintf(stderr, "--set %s: that isn't a value for it\n", name.c_str());
             settings.clear();
         };
+        const auto windowOf = [&] {
+            glfwWindowHint(GLFW_CLIENT_API, GLFW_NO_API);
+            glfwWindowHint(GLFW_SCALE_TO_MONITOR, GLFW_TRUE);
+            std::unique_ptr<GLFWwindow, void (*)(GLFWwindow *)> window(glfwCreateWindow(int(size[0]), int(size[1]), "Soupy Viewer", nullptr, nullptr), glfwDestroyWindow);
+            if (!window) throw std::runtime_error("The window didn't open");
+            return window;
+        };
 
+        // Pictures come from the library, by its API; only the panel around them needs a window system.
         if (headless) {
-            while (viewer.loading()) {
-                viewer.pump(1000);
-                gpu.submit();
-                gpu.poll();
-                std::this_thread::sleep_for(std::chrono::milliseconds(1));
-            }
-            viewer.pump(1e9);
-            if (viewer.scene && viewer.error == viewer.scene->warning) std::fputs(viewer.error.empty() ? "" : (viewer.error + "\n").c_str(), stderr); // it's there but for its texture
-            else if (!viewer.error.empty()) throw std::runtime_error(viewer.error);
-            apply();
+            SceneRenderer renderer({args.get("--device"), args.get<bool>("--validate"), args.get("--examples")});
+            Viewer &viewer = renderer.inside().viewer;
+            Gpu &gpu = renderer.inside().gpu;
+            if (const auto camera = args.present("--camera")) viewer.setColmap(numbersOf(*camera, ','));
+            readSettings(viewer);
+            if (!files.empty() || !cameras.empty()) renderer.open(files, cameras);
+            if (const std::string warning = renderer.info().warning; !warning.empty()) std::fprintf(stderr, "%s\n", warning.c_str());
+            apply([&](const std::string &name, const Value &value) { return renderer.set(name, value); });
+            if (picture) savePng(*picture, renderer.render({uint32_t(size[0]), uint32_t(size[1]), {}, {}}));
             viewer.setBox(size[0], size[1], 1);
-            if (picture) savePng(*picture, viewer.snapshot());
             if (bench) {
                 std::vector<double> sort, draw;
                 for (int k = 0; k < *bench; k++) {
@@ -165,6 +164,8 @@ int main(int argc, char **argv)
                 std::printf("%s, %u × %u, %d frames: sorting %.2f ms, drawing %.2f ms (medians)\n", gpu.properties.deviceName, viewer.W, viewer.H, *bench, middle(sort), middle(draw));
             }
             if (whole) {
+                const Glfw glfw(true);
+                const auto window = windowOf();
                 Ui ui(window.get(), gpu, viewer);
                 for (int k = 0; k < 6; k++) ui.frame();
                 gpu.flush();
@@ -173,6 +174,14 @@ int main(int argc, char **argv)
             return 0;
         }
 
+        const Glfw glfw(false);
+        const auto window = windowOf();
+        Gpu gpu({presenterOf(window.get()), args.get<bool>("--validate"), args.get("--device")});
+        Viewer viewer(gpu, args.get("--examples"));
+        if (const auto camera = args.present("--camera")) viewer.setColmap(numbersOf(*camera, ','));
+        readSettings(viewer);
+        if (!files.empty()) viewer.openAll(files);
+        if (!cameras.empty()) viewer.open(cameras, {nullptr, !files.empty(), "", {}});
         Ui ui(window.get(), gpu, viewer);
         glfwSetWindowUserPointer(window.get(), &ui);
         glfwSetDropCallback(window.get(), [](GLFWwindow *w, int count, const char **paths) { static_cast<Ui *>(glfwGetWindowUserPointer(w))->drop(count, paths); });
@@ -187,7 +196,7 @@ int main(int argc, char **argv)
             }
             ui.frame();
             if (glfwGetWindowAttrib(window.get(), GLFW_ICONIFIED)) std::this_thread::sleep_for(std::chrono::milliseconds(50));
-            if (!settings.empty() && !viewer.loading() && (viewer.scene || viewer.cameras)) apply();
+            if (!settings.empty() && !viewer.loading() && (viewer.scene || viewer.cameras)) apply([&](const std::string &name, const Value &value) { return viewer.give(name, givenOf(value), false); });
             const std::string now = viewer.scene ? viewer.scene->name + " - Soupy Viewer" : "Soupy Viewer";
             if (now != title) glfwSetWindowTitle(window.get(), (title = now).c_str());
         }

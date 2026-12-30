@@ -142,6 +142,16 @@ class Viewer
     std::optional<size_t> photoAt(double x, double y) const;
     // qw,qx,qy,qz,tx,ty,tz,fx,fy,cx,cy,width,height: a COLMAP camera, for the scenes that are opened from here on.
     void setColmap(const std::vector<double> &values);
+    // The same, for what's open now.
+    void lookFrom(const std::vector<double> &values);
+
+    // The settings and the camera, to go back to.
+    struct State {
+        Settings settings;
+        Camera camera;
+    };
+    State state() const { return {settings, camera}; }
+    void restore(const State &s);
 
     // ---------- Drawing
     // The room there is: in the page's pixels, and the screen's to one of those.

@@ -664,6 +664,14 @@ void Viewer::useSettings(const Metadata *from)
     }
 }
 
+void Viewer::restore(const State &s)
+{
+    settings = s.settings;
+    camera = s.camera;
+    sweepPhase = settings.lodLevel;
+    showCapture();
+}
+
 // ---------- The capture ----------
 // The image's distance from its camera's center: a quarter of the scene's radius, but at most a
 // tenth of the way to what the cameras look at (a scene's background makes its radius many times that), times the slider's
@@ -865,11 +873,20 @@ void Viewer::zoomBy(double factor)
     wheeledAt = nowMs();
     dirty = true;
 }
-void Viewer::setColmap(const std::vector<double> &values)
+static void checkColmap(const std::vector<double> &values)
 {
     if (values.size() != 13 || !std::all_of(values.begin(), values.end(), [](double v) { return std::isfinite(v); }) || !(values[7] > 0 && values[8] > 0) || !(values[11] >= 1 && values[12] >= 1) || values[11] > 16384 || values[12] > 16384)
-        throw std::runtime_error("--camera takes 13 numbers: qw,qx,qy,qz,tx,ty,tz,fx,fy,cx,cy,width,height");
+        throw std::runtime_error("A COLMAP camera takes 13 numbers, with focal lengths above 0 and a size of 1 to 16384: qw,qx,qy,qz,tx,ty,tz,fx,fy,cx,cy,width,height");
+}
+void Viewer::setColmap(const std::vector<double> &values)
+{
+    checkColmap(values);
     colmap = values;
+}
+void Viewer::lookFrom(const std::vector<double> &values)
+{
+    checkColmap(values);
+    useColmap(values);
 }
 // Its pose becomes the orbit's, around a point ahead of it.
 void Viewer::useColmap(const std::vector<double> &v)
