@@ -44,6 +44,12 @@ async function checks(webgl) {
   const apart = (a, b) => { let most = 0; for (let i = 0; i < a.length; i++) most = Math.max(most, Math.abs(a[i] - b[i])); return most; };
   const differ = (a, b) => { let n = 0; for (let i = 0; i < a.length; i += 4) n += [0, 1, 2].some(c => Math.abs(a[i + c] - b[i + c]) > 1); return n; };
   const unsorted = { ...FullQuality, opaque: true };
+  // Dithered, before its blur, which spreads a pixel that's off over those around it.
+  const readDithered = cull => {
+    const whole = renderer.draw;
+    renderer.draw = v => whole({ ...v, pictureBlur: 0 });
+    try { return read(cull, unsorted); } finally { renderer.draw = whole; }
+  };
   check("renderer", soupy.renderer === (webgl ? "WebGL2" : "WebGPU"), soupy.renderer);
 
   for (const [what, buffer, name] of [["quads", soup(N, 2), "a.ply"], ["smoothstep quads", soup(N, 0), "b.ply"], ["gsplats", splats(N), "c.ply"]]) {
@@ -61,13 +67,13 @@ async function checks(webgl) {
       some += inView > 0 && inView < N;
       lit += all.some((x, i) => i % 4 < 3 && x > 60);
       worst = Math.max(worst, apart(all, left));
-      dithered = Math.max(dithered, differ(read(false, unsorted), read(true, unsorted)));
+      dithered = Math.max(dithered, differ(readDithered(false), readDithered(true)));
     }
     Object.assign(settings, { blur: 0.3, mode: 0, outline: false });
     check(`${what}: some are left out`, some > 7 && least < N / 2 && lit > 7, `in ${some} views, down to ${least}; ${lit} show some`);
     check(`${what}: the picture's the same`, worst <= 1, `${worst} of 255 off`);
     // But for a few pixels where two cross at the same depth, as the depth buffer has it: the first drawn shows, and the order isn't the same.
-    check(`${what}: and dithered`, dithered <= 20, `${dithered} of ${W * H} pixels off`);
+    check(`${what}: and dithered`, dithered <= 5, `${dithered} of ${W * H} pixels off`);
     // The order has those in view, far to near.
     look([0, 0, 0], 1, 0);
     read(true);

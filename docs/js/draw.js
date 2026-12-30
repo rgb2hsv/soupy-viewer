@@ -32,6 +32,7 @@ function projection() {
   return { ...pose(), lens: [f, f, 0.5 * W, 0.5 * H] };
 }
 
+const DitherBlur = 1; // the least blur of a dithered picture, in the canvas's pixels: less leaves more grain, and more loses more detail than grain
 // Gaps fill once the view has been the same for this long, in milliseconds, unless they fill in every frame.
 let inView = null; // how many quads or Gaussians the last draw had left, of those that a tree was made for
 function draw(quality = FullQuality) {
@@ -56,7 +57,7 @@ function draw(quality = FullQuality) {
   const view = {
     normalize: soup && settings.normalize,
     opaque: dithers,
-    pictureBlur: dithers && renderer.keepsCoverage && !settings.outline && !settings.cells ? Math.max(blurs ? s.pictureBlur : 0, 0.5) : blurs ? s.pictureBlur * quality.scale : 0, // dithering needs some
+    pictureBlur: dithers && renderer.keepsCoverage && !settings.outline && !settings.cells ? Math.max(blurs ? s.pictureBlur : 0, DitherBlur) : blurs ? s.pictureBlur * quality.scale : 0,
     fill: fills ? Math.max(1, Math.round(settings.fill * W / (canvas.clientWidth || W))) : 0,
     cut: meshlets ? s.cut : null, meshletWidth: meshlets && settings.meshletOutline ? OutlineRatio * lineWidthOf(s) : 0,
     uvCells: meshlets && s.hasUvs && settings.uvGrid ? settings.uvCells : 0,

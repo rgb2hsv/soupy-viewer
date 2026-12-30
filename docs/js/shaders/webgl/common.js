@@ -18,7 +18,12 @@ const float SmoothReach = 2.6; // an exponent of 0 is a smoothstep instead, down
 float flatDepth(float z, float near) { return 2.0 * max(0.0, 1.0 - near / z) - 1.0; }
 // What a pixel's alpha has to be above to show, where see-through things are dithered. own is a number of the thing's own, up to
 // some thousands: what's behind another has to show independently of it, or the two don't mix as they do when they're blended.
+// Quads' is interleaved gradient noise, moved by a step of each one's own: neighboring pixels get values far apart, so that a small
+// blur evens them out. Over the many layers of Gaussians it shows as a weave, so theirs is random.
 float dither(vec2 p, float own) {
+  return fract(52.9829189 * fract(dot(p + own * vec2(0.7548777, 0.5698403), vec2(0.06711056, 0.00583715))));
+}
+float randomDither(vec2 p, float own) {
   vec3 q = fract(vec3(p, own) * vec3(0.1031, 0.1030, 0.0973));
   q += dot(q, q.yzx + 33.33);
   return fract((q.x + q.y) * q.z);

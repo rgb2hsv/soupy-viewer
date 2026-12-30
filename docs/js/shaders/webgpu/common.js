@@ -31,6 +31,9 @@ fn toCamera(w: vec3f) -> vec3f { return vec3f(dot(V.r0.xyz, w), dot(V.r1.xyz, w)
 fn turn(w: vec3f) -> vec3f { return vec3f(dot(V.r0.xyz, w), dot(V.r1.xyz, w), dot(V.r2.xyz, w)); }
 // What a pixel's alpha has to be above to show, where see-through things are dithered, as in WebGL2.
 fn dither(p: vec2f, own: f32) -> f32 {
+  return fract(52.9829189 * fract(dot(p + own * vec2f(0.7548777, 0.5698403), vec2f(0.06711056, 0.00583715))));
+}
+fn randomDither(p: vec2f, own: f32) -> f32 {
   var q = fract(vec3f(p, own) * vec3f(0.1031, 0.1030, 0.0973));
   q += dot(q, q.yzx + 33.33);
   return fract((q.x + q.y) * q.z);

@@ -112,7 +112,8 @@ It helps most from inside a scene. With all of it in view, there's nothing to le
 
 If a scene takes longer than 1/30 of a second to draw while the camera moves, less is drawn, a step at a time, for as long as it moves:
 
-1. Quads and gsplats aren't sorted. The depth buffer decides what's in front, and what's see-through is dithered. There are no harmonics.
+1. Quads and gsplats aren't sorted. The depth buffer decides what's in front, and what's see-through is dithered, and
+   blurred by a pixel to even that out. There are no harmonics.
 2. Fewer pixels: 75%, then 50% of the width and height.
 3. For quads, no blending between their cells and no colors past 0 to 1.
 4. 35% of the width and height.

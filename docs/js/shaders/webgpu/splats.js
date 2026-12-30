@@ -104,7 +104,7 @@ fn fragmentMain(i: Out) -> @location(0) vec4f {
     alpha = mix(alpha, max(alpha, 0.9), cover);
   }
 #ifdef OPAQUE
-  if (alpha <= dither(i.position.xy - 0.5, i.own)) { discard; } // how see-through it is comes from how many of its pixels are there
+  if (alpha <= randomDither(i.position.xy - 0.5, i.own)) { discard; } // how see-through it is comes from how many of its pixels are there
   alpha = 1.0;
 #endif
   if (alpha < 1.0 / 255.0) { discard; }
