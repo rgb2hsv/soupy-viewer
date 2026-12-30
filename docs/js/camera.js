@@ -45,8 +45,8 @@ function featureSize(s) {
 const OutlineRatio = 2.5;
 const lineWidthOf = s => s ? s.feature * Math.pow(10, settings.lineWidth) : 0;
 const showLineWidth = () => { $("lineWidthOut").textContent = scene ? lineWidthOf(scene).toPrecision(2) : "—"; };
-// A point's radius in world units: half the points' spacing, times the slider's power of 10.
-const pointRadiusOf = s => s && s.kind === "points" ? 0.5 * s.feature * Math.pow(10, settings.pointSize) : 0;
+// A typical point's radius in world units: the file's, or half the points' spacing, times the slider's power of 10.
+const pointRadiusOf = s => s && s.kind === "points" ? (s.radius || 0.5 * s.feature) * Math.pow(10, settings.pointSize) : 0;
 const showPointSize = () => { $("pointSizeOut").textContent = scene && scene.kind === "points" ? (2 * pointRadiusOf(scene)).toPrecision(2) : "—"; };
 function bounds(s) {
   const n = s.count, every = Math.max(1, Math.floor(n / 200000)), m = Math.ceil(n / every), low = [], high = [], mid = [];

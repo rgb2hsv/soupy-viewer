@@ -887,9 +887,9 @@ void Ui::displaySection()
         scene ? precise(viewer.lineWidth(), 2) : "—");
     if (const auto c = color("Line color", "The color of the lines that Polys draws", viewer.lineColor())) viewer.setLineColor(*c);
     if (points) {
-        menu("Point shape", "Disc: a round disc facing the camera at each point. Cone: a right cone under each point, its tip the point and pointing toward the camera's plane, as deep as it is wide: where neighbors overlap, they meet along lines (the nearer reaching further), as in a Voronoi diagram. Sphere: a ball around each point, its depth displaced per pixel, so neighbors meet where their spheres intersect",
-            s.pointShape, {"Disc", "Cone", "Sphere"});
-        slider("Point size", "Each point's diameter in world units, from a tenth to ten times the points' spacing (estimated from their number and the scene's size)", s.pointSize, -1, 1, 0.05,
+        menu("Point shape", "Disc: a round disc facing the camera at each point. Cone: a right cone under each point, its tip the point and pointing toward the camera's plane, as deep as it is wide: where neighbors overlap, they meet along lines (the nearer reaching further), as in a Voronoi diagram. Sphere: a ball around each point, its depth displaced per pixel, so neighbors meet where their spheres intersect. Surfel: a disc that lies in the surface, across its point's normal; one without a normal faces the camera",
+            s.pointShape, {"Disc", "Cone", "Sphere", "Surfel"});
+        slider("Point size", "A typical point's diameter in world units, from a tenth to ten times the file's own or, if it has no radii, the points' spacing (estimated from their number and the scene's size)", s.pointSize, -1, 1, 0.05,
             scene ? precise(2 * viewer.pointRadius(), 2) : "—");
     }
     if (soup) check("Outline cells", nullptr, s.cells);

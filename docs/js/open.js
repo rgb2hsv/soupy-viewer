@@ -267,6 +267,7 @@ async function open(from, name, { url = null, example = false, alone = false, me
       if (example || own || !(capture && capture.given && "spin" in capture.given)) setSpin(false);
       // Shading starts over too, unless those cameras say what it is.
       if (example || own || !(capture && capture.given && "mode" in capture.given)) { forgetGiven("mode"); setMode(modesOf(s)[0]); }
+      if (example || own || !(capture && capture.given && "pointShape" in capture.given)) { if (s.surfels) forgetGiven("pointShape"); startShape(s); }
       camera.fixed = null;
       // A capture's cameras stay for the next scene, which may be another of the same capture. A scene with metadata has its own,
       // and an example those or none.

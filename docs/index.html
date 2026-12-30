@@ -23,10 +23,12 @@
     (and texnumber, if there are several), or on the vertices as u and v, s and t, or texture_u and texture_v: from the
     picture's bottom left. They're looked for beside the .ply's URL, among the files opened with it, or in its .zply.
   - Point clouds in a .ply (vertices with no faces and none of a Gaussian's fields, such as COLMAP's fused.ply, with
-    colors and normals if it has them): each point a round disc facing the camera, or a right cone whose tip is the
+    colors, normals and radii if it has them): each point a round disc facing the camera, or a right cone whose tip is the
     point and points toward the camera's plane (where neighbors overlap, they meet along lines, as in a Voronoi
     diagram), or a sphere (each pixel's depth displaced onto the ball's front, so neighbors meet where they intersect),
-    opaque, its normal the file's or, without one, a sphere's (or the cone's).
+    opaque, its normal the file's or, without one, a sphere's (or the cone's). Those with both normals and radii open as
+    surfels: discs that lie in the surface, across their normals, seen from both sides. Where they overlap, the one
+    whose center is nearer shows.
   - Any of these .ply files zipped, as a .zply, with a mesh's textures if it has any.
   - Meshlet hierarchies in a .mlod (as meshlet-viewer and meshlet-optimizer write them): the meshlets whose error on the
     screen is within a number of pixels, or one level's, chosen on the CPU as meshlet-viewer's task shader chooses them,
@@ -121,9 +123,9 @@
     <div class="row" data-for="meshlets"><label for="meshletOutline" title="The edges around each meshlet, two and a half times as wide as the wireframe's">Outline meshlets</label><input id="meshletOutline" type="checkbox" checked></div>
     <div class="row"><label for="lineWidth" title="The wireframe's width in world units, from a hundredth to three times the scene's typical quad, Gaussian, edge or point spacing">Line width</label><input id="lineWidth" type="range" min="-2" max="0.5" step="0.05" value="-1"><output id="lineWidthOut">—</output></div>
     <div class="row"><label for="lineColor" title="The color of the lines that Polys draws">Line color</label><input id="lineColor" type="color" value="#59d9ff"></div>
-    <div class="row" data-for="points"><label for="pointShape" title="Disc: a round disc facing the camera at each point. Cone: a right cone under each point, its tip the point and pointing toward the camera's plane, as deep as it is wide: where neighbors overlap, they meet along lines (the nearer reaching further), as in a Voronoi diagram. Sphere: a ball around each point, its depth displaced per pixel, so neighbors meet where their spheres intersect">Point shape</label>
-      <select id="pointShape"><option value="disc">Disc</option><option value="cone">Cone</option><option value="sphere">Sphere</option></select></div>
-    <div class="row" data-for="points"><label for="pointSize" title="Each point's diameter in world units, from a tenth to ten times the points' spacing (estimated from their number and the scene's size)">Point size</label><input id="pointSize" type="range" min="-1" max="1" step="0.05" value="0"><output id="pointSizeOut">—</output></div>
+    <div class="row" data-for="points"><label for="pointShape" title="Disc: a round disc facing the camera at each point. Cone: a right cone under each point, its tip the point and pointing toward the camera's plane, as deep as it is wide: where neighbors overlap, they meet along lines (the nearer reaching further), as in a Voronoi diagram. Sphere: a ball around each point, its depth displaced per pixel, so neighbors meet where their spheres intersect. Surfel: a disc that lies in the surface, across its point's normal; one without a normal faces the camera">Point shape</label>
+      <select id="pointShape"><option value="disc">Disc</option><option value="cone">Cone</option><option value="sphere">Sphere</option><option value="surfel">Surfel</option></select></div>
+    <div class="row" data-for="points"><label for="pointSize" title="A typical point's diameter in world units, from a tenth to ten times the file's own or, if it has no radii, the points' spacing (estimated from their number and the scene's size)">Point size</label><input id="pointSize" type="range" min="-1" max="1" step="0.05" value="0"><output id="pointSizeOut">—</output></div>
     <div class="row" data-for="soup"><label for="cells">Outline cells</label><input id="cells" type="checkbox"></div>
     <div class="row color-only" data-for="soup splats"><label for="harmonics">View-dependent color</label><input id="harmonics" type="checkbox" checked></div>
     <div class="row color-only" data-for="soup splats"><label for="degree">Harmonics degree</label><select id="degree"></select></div>

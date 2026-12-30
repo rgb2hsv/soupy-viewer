@@ -90,7 +90,7 @@ bind("uvGrid", t => { settings.uvGrid = t.checked; showLod(); });
 bind("uvCells", t => { settings.uvCells = Math.pow(2, Number(t.value)); showLod(); });
 bind("lineWidth", t => { settings.lineWidth = Number(t.value); showLineWidth(); });
 bind("pointSize", t => { settings.pointSize = Number(t.value); showPointSize(); });
-bind("pointShape", t => settings.pointShape = ["disc", "cone", "sphere"].indexOf(t.value));
+bind("pointShape", t => settings.pointShape = ["disc", "cone", "sphere", "surfel"].indexOf(t.value));
 bind("spin", t => {
   settings.spin = t.checked;
   if (!capture) return;

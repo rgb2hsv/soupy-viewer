@@ -48,6 +48,12 @@ on the vertices as `u` and `v`, `s` and `t`, or `texture_u` and `texture_v`. The
 disk, drop or pick the mesh and its pictures together, or put them all in a `.zply`. Without them the mesh still opens, and says what's
 missing. `node tests/textures.mjs` checks them, and vertex colors and point clouds, in Chrome, with WebGL2 and WebGPU.
 
+A point cloud's `.ply` can have a color, a normal (`nx`, `ny`, `nz`) and a radius (`radius`, or CloudCompare's `scalar_radius`) for each
+point. With both normals and radii, it opens as surfels: round discs that lie in the surface, as large as the file says, in their colors or, without
+any, shaded by their normals. They show from both sides, and where they overlap, the one whose center is nearer does. Point shape has the
+other ways to draw them (discs that face the camera, cones and spheres), and Point size makes them all larger or smaller. Clouds with
+normals but no radii can be drawn as surfels too, all of one size. `node tests/surfels.mjs` checks this in Chrome, with WebGL2 and WebGPU.
+
 A `.zply` is a zip with one `.ply` in it, of any kind that opens by itself, and a mesh's textures if it has any. Meshes come to about 60% of their size. `zip` makes one:
 
 ```bash

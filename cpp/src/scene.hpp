@@ -87,6 +87,10 @@ struct Scene {
     std::vector<uint8_t> color;
     std::vector<int8_t> normal;
     size_t corners = 0;
+    // Points' radii: a typical one, or 0 if the file has none, and each over that, or one 1 for all of them.
+    double radius = 0;
+    std::vector<float> radii;
+    bool surfels = false; // they have normals too
     // A mesh's with texture coordinates: its corners are in the order of the parts.
     std::vector<Texture> textures;
     std::vector<Part> parts;

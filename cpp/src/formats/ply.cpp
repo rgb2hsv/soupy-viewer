@@ -207,8 +207,8 @@ std::shared_ptr<Scene> loadPly(ByteSpan bytes, const std::string &name, const Fi
     return loadSplats(bytes, header, t0);
 }
 
-// A point cloud: vertices with no faces and none of a Gaussian's fields (COLMAP's fused.ply, a scan), with their colors
-// and normals if the file has them.
+// A point cloud: vertices with no faces and none of a Gaussian's fields (COLMAP's fused.ply, a scan), with their colors,
+// normals and radii if the file has them. Those with both normals and radii are surfels, as ElasticFusion writes them.
 std::shared_ptr<Scene> loadPoints(ByteSpan bytes, const PlyHeader &header, double t0)
 {
     const PlyTables tables = plyBody(bytes, header, nullptr);
@@ -237,8 +237,26 @@ std::shared_ptr<Scene> loadPoints(ByteSpan bytes, const PlyHeader &header, doubl
         }
         withNormals += have;
     });
+    // The radii are kept as multiples of a typical one, their median, which a point without one has.
+    s->radii = {1};
+    size_t withRadii = 0;
+    for (const char *c : {"radius", "scalar_radius", "scalar_Radius"}) {
+        const PlyColumn radius = v.col(c);
+        if (!radius) continue;
+        const auto isRadius = [](double r) { return r > 0 && std::isfinite(r); };
+        std::vector<double> some;
+        for (size_t i = 0, every = std::max<size_t>(1, n / 200000); i < n; i += every) if (const double r = radius(i); isRadius(r)) some.push_back(r);
+        if (some.empty()) break;
+        std::nth_element(some.begin(), some.begin() + ptrdiff_t(some.size() / 2), some.end());
+        s->radius = some[some.size() / 2];
+        s->radii.assign(n, 1);
+        for (size_t i = 0; i < n; i++) if (const double r = radius(i); isRadius(r)) s->radii[i] = float(r / s->radius), withRadii++;
+        s->surfels = withNormals > 0;
+        break;
+    }
     s->rows = {{"File", header.name}, {"Size", megabytes(double(bytes.size()))}, {"Points", grouped(n)}, {"Colors", named ? "on points" : "none (matcap)"},
         {"Normals", withNormals == n ? "the file's" : withNormals > 0 ? "the file's (" + grouped(withNormals) + "; spheres elsewhere)" : "none: shaded as spheres"}};
+    if (withRadii) s->rows.push_back({"Radii", "the file's" + (withRadii < n ? " (" + grouped(withRadii) + ")" : "") + ", typically " + precise(s->radius, 3)});
     s->decodeMs = nowMs() - t0;
     return s;
 }

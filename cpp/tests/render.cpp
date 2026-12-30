@@ -695,6 +695,94 @@ void textures(Gpu &gpu, const Folder &folder)
         check(v.error.empty() && v.scene->kind == Kind::Points && v.scene->count == 1600 && like(at(i, 152, 152), {200, 0, 0}) && like(at(i, 252, 152), {0, 200, 0}), nameOf(place) + " has its points' colors", v.error + say(at(i, 152, 152)));
     }
 }
+
+// Points with normals and radii, as tests/surfels.mjs checks them on the page.
+void surfels(Gpu &gpu, const Folder &folder)
+{
+    using Rgb8 = std::array<int, 3>;
+    const Rgb8 Red{200, 0, 0}, Green{0, 200, 0}, Blue{0, 0, 200}, None{0, 0, 0};
+    const std::string normal = "nx ny nz", radius = "radius", color = "red green blue";
+    // A line a point, of x y z and the rest that `props` names.
+    const auto ply = [](const std::string &props, const std::vector<std::string> &points) {
+        std::string out = "ply\nformat ascii 1.0\nelement vertex " + std::to_string(points.size()) + "\n";
+        std::istringstream names("x y z " + props);
+        for (std::string n; names >> n;) out += (n == "red" || n == "green" || n == "blue" ? "property uchar " : "property float ") + n + "\n";
+        out += "end_header\n";
+        for (const std::string &p : points) out += p + "\n";
+        return out;
+    };
+    const auto write = [&](const std::string &name, const std::string &text) { return folder.write("surfels/" + name, text); };
+    const std::string all = normal + " " + radius + " " + color;
+    // The camera is at the origin and looks along z, with 100 pixels to a unit at 5 away: one that faces it, one that's turned 60° around y,
+    // and one that faces away.
+    const std::vector<std::string> three = {"-1 0 5 0 0 -1 0.4 200 0 0", "1 0 5 0.8660254 0 -0.5 0.8 0 200 0", "0 -0.9 5 0 0 1 0.2 0 0 200"};
+
+    Viewer v(gpu, "");
+    v.setBox(400, 300, 1);
+    const auto look = [&](int mode = -1) {
+        FixedCamera f;
+        f.lens = {500, 500, 200, 150};
+        f.width = 400;
+        f.height = 300;
+        v.camera.fixed = f;
+        if (mode >= 0) v.setMode(mode);
+        return v.snapshot();
+    };
+    const auto at = [](const Image &i, size_t x, size_t y) { return Rgb8{i.pixels[(y * i.width + x) * 4], i.pixels[(y * i.width + x) * 4 + 1], i.pixels[(y * i.width + x) * 4 + 2]}; };
+    const auto like = [](const Rgb8 &a, const Rgb8 &b, int most = 3) { return std::abs(a[0] - b[0]) <= most && std::abs(a[1] - b[1]) <= most && std::abs(a[2] - b[2]) <= most; };
+    struct Pixel {
+        size_t x, y;
+        Rgb8 color;
+    };
+    const auto has = [&](const Image &i, const std::vector<Pixel> &pixels, const std::string &what) {
+        std::string wrong = v.error;
+        for (const Pixel &p : pixels) if (const Rgb8 c = at(i, p.x, p.y); !like(c, p.color)) wrong += format(" (%zu, %zu) is %d,%d,%d", p.x, p.y, c[0], c[1], c[2]);
+        check(wrong.empty(), what, wrong);
+    };
+    const std::vector<Pixel> isThree = {{100, 150, Red}, {138, 150, Red}, {143, 150, None}, {100, 188, Red}, {100, 193, None}, {272, 150, Green}, {265, 150, None}, {320, 150, Green}, {327, 150, None}, {300, 75, Green},
+        {300, 65, None}, {200, 60, Blue}, {218, 60, Blue}, {223, 60, None}};
+    for (const std::string &place : {write("three.ply", ply(all, three)), write("three.zply", zipOf({{"a.ply", ply(all, three)}})), write("compare.ply", ply(normal + " scalar_Radius " + color, three))}) {
+        v.clear();
+        opened(v, gpu, place);
+        check(v.scene->surfels && v.settings.pointShape == 3, nameOf(place) + " opens as surfels");
+        has(look(), isThree, nameOf(place) + ": across their normals, as large as they are, with their colors");
+    }
+    check(v.scene->rows.back() == Rows::value_type{"Radii", "the file's, typically 0.400"} && std::abs(v.pointRadius() - 0.4) < 1e-6, "the panel says how large", v.scene->rows.back().second);
+    v.settings.pointSize = std::log10(2);
+    has(look(), {{177, 150, Red}, {200, 97, Blue}, {183, 150, None}}, "Point size makes them all larger");
+    v.settings.pointSize = 0;
+    has(look(2), {{300, 150, {238, 128, 64}}, {100, 150, {128, 128, 0}}, {200, 60, {128, 128, 0}}}, "normals are the file's, turned toward the camera");
+    const Image deep = look(3);
+    check(!like(at(deep, 272, 150), at(deep, 320, 150), 10) && like(at(deep, 70, 150), at(deep, 130, 150), 1), "each has its own depth all over");
+    v.settings.pointShape = 0;
+    has(look(0), {{225, 150, Green}, {375, 150, Green}, {385, 150, None}, {138, 150, Red}}, "as discs, they face the camera");
+
+    opened(v, gpu, write("plain.ply", ply(normal + " " + radius, {"-1 0 5 0 0 -1 0.4", "1 0 5 0.8660254 0 -0.5 0.8"})));
+    const Image plain = look();
+    check(v.settings.mode == 1 && v.settings.pointShape == 3 && !like(at(plain, 100, 150), None, 20) && !like(at(plain, 300, 150), at(plain, 100, 150), 10) && like(at(plain, 265, 150), None), "without colors, they're shaded by their normals");
+    opened(v, gpu, write("through.ply", ply(all, {"0 0 5 0 0 -1 0.8 200 0 0", "0 0 5 0.70710678 0 -0.70710678 0.8 0 200 0"})));
+    has(look(), {{170, 150, Green}, {195, 150, Green}, {205, 150, Red}, {230, 150, Red}}, "they meet where they cross");
+    const std::string left = "-0.2 0 5 0 0 -1 0.5 200 0 0", right = "0.2 0 5 0 0 -1 0.5 0 200 0";
+    for (const auto &[name, points] : {std::pair<std::string, std::vector<std::string>>{"overlap.ply", {left, right}}, {"reversed.ply", {right, left}}}) {
+        opened(v, gpu, write(name, ply(all, points)));
+        has(look(), {{160, 150, Red}, {196, 150, Red}, {204, 150, Green}, {240, 150, Green}, {196, 180, Red}, {204, 120, Green}}, name + ": where they overlap, the one with the nearer center shows");
+    }
+    opened(v, gpu, write("lacking.ply", ply(all, {"-1 0 5 0 0 -1 0 200 0 0", "0 0 5 0 0 0 0.4 0 200 0", "1 0 5 0 0 -1 0.4 0 0 200"})));
+    has(look(), {{100, 150, Red}, {138, 150, Red}, {143, 150, None}, {200, 150, Green}, {238, 150, Green}, {300, 150, Blue}}, "one without a radius has a typical one, and one without a normal faces the camera");
+
+    // The shape goes back.
+    opened(v, gpu, write("sizes.ply", ply(radius + " " + color, {"-1 0 5 0.4 200 0 0", "1 0 5 0.8 0 200 0"})));
+    check(v.settings.pointShape == 0, "without normals they're discs");
+    has(look(), {{138, 150, Red}, {143, 150, None}, {225, 150, Green}}, "with their own radii");
+    v.settings.pointShape = 2;
+    opened(v, gpu, write("three.ply", ply(all, three)));
+    const int then = v.settings.pointShape;
+    opened(v, gpu, write("normals.ply", ply(normal + " " + color, {"-1 0 5 0 0 -1 200 0 0", "1 0 5 0 0 -1 0 200 0"})));
+    check(then == 3 && v.settings.pointShape == 2 && v.scene->radius == 0, "without radii, the shape is what it was before the surfels");
+    v.settings.pointShape = 3;
+    v.settings.pointSize = -0.6;
+    has(look(), {{100, 150, Red}, {300, 150, Green}}, "but surfels can be picked, all as large");
+}
 } // namespace
 
 int main()
@@ -716,5 +804,6 @@ int main()
     interrupted(*gpu, folder);
     models(*gpu, folder);
     textures(*gpu, folder);
+    surfels(*gpu, folder);
     return report("render");
 }
