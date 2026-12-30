@@ -111,6 +111,10 @@ with the garden, unless the URL has a `file` or `cameras`: its qsoup, a download
   only where there are none. Soups are trained over black, where what covers little is dark: turn it off to see them that way.
 - Fill gaps, 4 px at first, closes the empty gaps between quads, up to about twice its radius wide, in every frame. The
   colors around a gap spread into it a pixel at a time, as gutters are filled in texture maps. 0 turns it off.
+- Blend seams, 20 at first, takes away the steps of color between quads once the camera has been still for a moment, by a Poisson
+  blend in screen space. Steps as large as this, out of 255, are taken for real edges and stay, unless only the view-dependent colors
+  make them; so does what's inside a quad. 0 turns it off.
+  It needs WebGPU. [Its design](docs/superpowers/specs/2026-12-30-blend-seams-design.md) says how it works.
 
 Colors blend between the centers of a quad's cells if its file says it was trained that way (`grid_blend` in a PLY's
 `soup_info`, `blendCells` in a .zsoup). Otherwise each cell is a square of one color.
@@ -148,7 +152,7 @@ canvas's pixels as its file says (`picture_blur` in a PLY's `soup_info`, `pictur
 aren't blurred, nor are the other shadings, or quads with their outlines or cells drawn. It needs WebGPU, or WebGL2 with float
 targets.
 
-`node tests/fill-gaps.mjs`, `node tests/blend-texels.mjs`, `node tests/picture-blur.mjs` and `node tests/blend-normals.mjs` check these in Chrome, with WebGL2 and WebGPU (Node 22 or later).
+`node tests/fill-gaps.mjs`, `node tests/blend-seams.mjs`, `node tests/blend-texels.mjs`, `node tests/picture-blur.mjs` and `node tests/blend-normals.mjs` check these in Chrome, with WebGL2 and WebGPU (Node 22 or later).
 
 ## Culling
 

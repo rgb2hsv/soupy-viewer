@@ -1,7 +1,7 @@
 // Drawing: what each frame is drawn with, and when there is something new to draw.
 "use strict";
 
-const settings = { mode: 0, outline: false, lineWidth: -1, pointSize: 0, pointShape: 0, spin: false, spinSpeed: 5, normalize: true, fill: 4, frustums: true, depthFrustums: false, frustumSize: 0, orbitPath: false, cells: false, harmonics: true, degree: 3, overflow: true, opacity: 1, blur: 0.3, background: [0, 0, 0], scale: 1, adapt: true, cull: true,
+const settings = { mode: 0, outline: false, lineWidth: -1, pointSize: 0, pointShape: 0, spin: false, spinSpeed: 5, normalize: true, fill: 4, seams: 20, frustums: true, depthFrustums: false, frustumSize: 0, orbitPath: false, cells: false, harmonics: true, degree: 3, overflow: true, opacity: 1, blur: 0.3, background: [0, 0, 0], scale: 1, adapt: true, cull: true,
   lineColor: null, environment: true, meshletOutline: true, uvGrid: false, uvCells: 16, lodAuto: true, lodError: 1, lodLevel: 0, lodSweep: false };
 // `dirty` when the view has to be drawn again now, `grown` when it's only that more of its file has come.
 let renderer = null, scene = null, dirty = true, grown = false, frames = [];
@@ -44,8 +44,11 @@ function showBackground() {
 
 const DitherBlur = 1; // the least blur of a dithered picture, in the canvas's pixels: less leaves more grain, and more loses more detail than grain
 // Gaps fill once the view has been the same for this long, in milliseconds, unless they fill in every frame.
+const SeamReach = 48, SeamHold = 1; // how far a seam's blend reaches away from edges, and at one, in the page's pixels
+let seamsLeft = false; // whether the last draw left them for when the camera is still
 let inView = null; // how many quads or Gaussians the last draw had left, of those that a tree was made for
-function draw(quality = FullQuality) {
+// `still`: whether the view has been the same for a while, and so its quads' seams are blended.
+function draw(quality = FullQuality, still = true) {
   if (!renderer) return;
   resize(quality.scale);
   const W = canvas.width, H = canvas.height;
@@ -65,7 +68,12 @@ function draw(quality = FullQuality) {
   showAttribution();
   const dithers = quality.opaque && s && (soup || s.kind === "splats" || mode === 0 && seesThrough(s));
   const blurs = soup && renderer.keepsCoverage && mode === 0 && !settings.outline && !settings.cells;
+  // Quads' own colors, sorted: without all of what they're trained with, there's more between them than seams.
+  const seams = soup && renderer.blendsSeams && settings.seams > 0 && mode === 0 && !settings.outline && !settings.cells && !quality.opaque && !quality.plain;
+  const perPixel = W / (canvas.clientWidth || W);
+  seamsLeft = seams && !still;
   const view = {
+    seams: seams && still ? settings.seams / 255 : 0, seamReach: SeamReach * perPixel, seamHold: SeamHold * perPixel,
     normalize: soup && settings.normalize,
     opaque: dithers,
     pictureBlur: dithers && renderer.keepsCoverage && !settings.outline && !settings.cells ? Math.max(blurs ? s.pictureBlur : 0, DitherBlur) : blurs ? s.pictureBlur * quality.scale : 0,
@@ -100,6 +108,13 @@ function sweep(dt) {
 }
 
 let drawnWith = FullQuality, doneAt = 0; // the last draw's quality, and when the last that's done was
+// What the last frame looked from and how large it was, and when that last changed.
+const looked = { was: "", changedAt: -Infinity };
+function stillSince(now) {
+  const { R, T, eye } = projection(), box = $("view").getBoundingClientRect(), is = [...R, ...T, ...eye, camera.fov, box.width, box.height, window.devicePixelRatio, settings.scale].join();
+  if (is !== looked.was) { looked.was = is; looked.changedAt = now; }
+  return looked.changedAt;
+}
 let lastFrame = null, drewAt = 0, busyAt = 0; // the last draw's start, and when the GPU was last seen at it
 function loop(now) {
   const dt = lastFrame == null ? 0 : Math.min(0.1, (now - lastFrame) / 1000);
@@ -120,13 +135,15 @@ function loop(now) {
   // Once the camera stops, all that was left out while it moved is drawn.
   const moving = adapts(now), quality = moving ? adapter.quality : FullQuality;
   if (quality === FullQuality && drawnWith !== FullQuality) dirty = true;
+  const still = now - stillSince(now) >= Settled;
+  if (still && seamsLeft) dirty = true;
   // At most one draw waits for another: more would only fall behind the camera.
   if (dirty && renderer.waiting < 2) {
     dirty = grown = false;
     drewAt = busyAt = now;
     drawnWith = quality;
     const from = performance.now();
-    try { draw(quality); } catch (e) { console.error(e); $("error").textContent = e.message; }
+    try { draw(quality, still); } catch (e) { console.error(e); $("error").textContent = e.message; }
     renderer.done().then(() => {
       const end = performance.now();
       if (moving) adapter.took(quality, end - Math.max(from, doneAt), end);

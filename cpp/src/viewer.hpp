@@ -37,7 +37,7 @@ struct Settings {
     int mode = 0;
     bool outline = false, cells = false, spin = false, normalize = true, frustums = true, depthFrustums = false, orbitPath = false, harmonics = true, overflow = true, adapt = true, cull = true;
     double lineWidth = -1, pointSize = 0, spinSpeed = 5, frustumSize = 0, opacity = 1, blur = 0.3, scale = 1;
-    int pointShape = 0, fill = 4, degree = 3;
+    int pointShape = 0, fill = 4, seams = 20, degree = 3;
     std::array<double, 3> background{};
     std::optional<std::array<double, 3>> lineColor; // none picked: lineColorAtFirst()'s
     bool environment = true;                        // a model's map behind it, in place of the background
@@ -202,7 +202,8 @@ class Viewer
     bool lively() const;
     // Draws now, in full, and waits for it.
     Image snapshot();
-    void draw(const Quality &quality, std::function<void(double)> done = nullptr);
+    // still: whether the camera is, for what's only drawn then.
+    void draw(const Quality &quality, std::function<void(double)> done = nullptr, bool still = true);
     void redraw() { dirty = true; }
     Renderer renderer;
     std::optional<uint32_t> inView; // how many quads or Gaussians the last draw had left, of those that a tree was made for
@@ -218,6 +219,9 @@ class Viewer
     bool frozen = false; // the camera the meshlets are chosen for
     void setLevel(uint32_t level);
     std::vector<float> overlay; // what's in it now
+
+    // Whether the seams are still to be blended, once the camera has been still for a while, and nothing keeps it moving.
+    bool settling() const { return seamsLeft && !settings.spin; }
 
   private:
     struct Job;
@@ -271,8 +275,11 @@ class Viewer
     Vec3 lodEye{};
     double lodScale = 1, sweepPhase = 0;
     std::array<double, 10> was{};
+    std::array<double, 4> sizeWas{};
+    double changedAt = -1e9; // when the camera or the size last did without being moved by hand
     double movedAt = -1e9, lastStep = -1, drewAt = 0, busyAt = 0;
     uint32_t drawnId = 0;
+    bool seamsLeft = false; // the last draw left the seams in, as the camera moved
     std::deque<double> frames;
     std::optional<std::string> upBefore; // what the up axis was before a glTF was opened, until it's changed by hand
     double screen = 1; // its pixels to one of the page's

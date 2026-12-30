@@ -16,6 +16,7 @@ struct View {
     bool normalize = false, opaque = false, outline = false, partial = false, cells = false, blend = false, overflow = true, hasColors = true;
     double pictureBlur = 0, opacity = 1, blur = 0.3;
     int fill = 0; // the radius, in the canvas's pixels
+    double seams = 0, seamReach = 48, seamHold = 1; // the size of a step between quads that's a real edge, from 0 (nothing is blended) to 1, and how far a blend reaches away from edges and at one, in the canvas's pixels
     const Cut *cut = nullptr;
     double meshletWidth = 0, uvCells = 0;
     std::array<double, 3> background{}, lineColor{0.35, 0.85, 1};

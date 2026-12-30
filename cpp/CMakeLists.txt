@@ -157,6 +157,11 @@ shader(fill.comp kFillSeed SEED)
 shader(fill.comp kFillGrow GROW)
 shader(fill.comp kFillShrink SHRINK)
 shader(blur.comp kBlurComp)
+shader(soup.frag kSoupFragSeams SEAMS)
+foreach(step Edges Setup Weights First Relax Rest Back Dot Total Along Across Apply)
+    string(TOUPPER ${step} define)
+    shader(seams.comp kSeams${step} ${define})
+endforeach()
 file(GENERATE OUTPUT ${GENERATED}/shaders.hpp CONTENT "${SHADER_LIST}")
 
 # --- Soupy ------------------------------------------------------------------------------------------------------------
