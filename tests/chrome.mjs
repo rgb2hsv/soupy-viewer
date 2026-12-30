@@ -52,7 +52,7 @@ async function run(checks, name, given, phone) {
     }
     await send("Page.navigate", { url: `http://127.0.0.1:${server.address().port}/?renderer=${name}` });
     for (let i = 0; i < 100 && !await evaluate("!!window.soupy").catch(() => false); i++) await sleep(100);
-    await evaluate("settings.spinSpeed = 0"); // a scene turns once it's loaded, which the checks' views mustn't
+    await evaluate("settings.spinSpeed = 0"); // so that Orbit doesn't turn the checks' views
     const { done, failures } = await evaluate(`(${checks})(${name === "webgl"}, ...${JSON.stringify(given)})`);
     return { name, done, failures: [...failures, ...errors.slice(0, 5).map(e => `the console: ${e}`)] };
   } catch (e) {

@@ -93,7 +93,6 @@ bind("pointSize", t => { settings.pointSize = Number(t.value); showPointSize(); 
 bind("pointShape", t => settings.pointShape = ["disc", "cone", "sphere"].indexOf(t.value));
 bind("spin", t => {
   settings.spin = t.checked;
-  orbitWhenLoaded = false; // this is what was asked for
   if (!capture) return;
   if (t.checked) { $("up").value = "capture"; orbitCapture(); }
   showCapture();

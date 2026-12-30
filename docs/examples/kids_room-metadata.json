@@ -1,6 +1,7 @@
 {
     "scene": "kids_room-soup.zsoup",
     "encodings": {"qsoup": "kids_room-soup.zsoup", "gsplats": "kids_room-splats.spz", "mesh": "kids_room-mesh.zply"},
+    "web": {"qsoup": "kids_room-soup-small.zsoup"},
     "pose": {
         "rotation": [[0.9998939633369446, 0.012624521739780903, 0.007256357464939356], [-0.012624521739780903, 0.5032555460929871, 0.8640453815460205], [0.007256357464939356, -0.8640453815460205, 0.5033615827560425]],
         "translation": [-0.027696166187524797, -0.7457348108291626, -0.062009528279304507]

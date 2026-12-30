@@ -208,18 +208,19 @@ async function checks(webgl) {
   await show("mesh.ply", ply);
   check("any other file presses none", !pressed().length);
 
-  // Orbit: on once a scene is loaded, from its view, and left as it is from one encoding to another.
+  // Orbit: off when a scene opens, and left as it is from one encoding to another.
   clearScene();
   check("nothing turns on the empty page", !settings.spin && !$("spin").checked);
   files["garden-metadata.json"] = JSON.stringify({ encodings: { qsoup: "garden-soup.ply", mesh: "g2.ply" }, ...JSON.parse(seen) });
   await click(soup);
-  check("a loaded scene turns", settings.spin && $("spin").checked);
-  check("from its metadata's view", fromPhoto(), eyeOf());
+  check("a loaded scene stays still", !settings.spin && !$("spin").checked);
+  check("in its metadata's view", fromPhoto(), eyeOf());
+  $("spin").click();
   settings.spinSpeed = 90;
   const yaw = camera.yaw;
   for (let i = 0; i < 100 && camera.yaw === yaw; i++) await new Promise(requestAnimationFrame);
   settings.spinSpeed = 0;
-  check("as it's drawn", camera.yaw !== yaw);
+  check("Orbit turns it", camera.yaw !== yaw);
   camera.distance *= 1.5;
   let at2 = eyeOf();
   await click(mesh);
@@ -229,18 +230,33 @@ async function checks(webgl) {
   await click(soup);
   check("Orbit that was turned off stays off", scene.name === "garden-soup.ply" && near(eyeOf(), at2) && !settings.spin, [at2, eyeOf()]);
   await click(ball);
-  check("another example turns again", settings.spin);
+  $("spin").click();
   await click(soup);
-  check("and opens from its own view", settings.spin && fromPhoto(), eyeOf());
-  // The first encoding didn't get to its end: the next one in its place turns too.
-  setSpin(false);
-  orbitWhenLoaded = true;
-  await click(mesh);
-  check("one that's picked while another is still coming turns", settings.spin && scene.name === "g2.ply");
-  files["garden-metadata.json"] = JSON.stringify({ encodings: { qsoup: "garden-soup.ply" }, settings: { spin: false }, ...JSON.parse(seen) });
+  check("another example stays still too, in its own view", !settings.spin && fromPhoto(), eyeOf());
+  files["garden-metadata.json"] = JSON.stringify({ encodings: { qsoup: "garden-soup.ply" }, settings: { spin: true }, ...JSON.parse(seen) });
   await click(ball);
   await click(soup);
-  check("metadata can keep it still", !settings.spin && fromPhoto(), eyeOf());
+  check("metadata can have it turn", settings.spin && fromPhoto(), eyeOf());
+
+  // Files of the page's own in place of some of the encodings.
+  const web = { scene: "garden-soup.ply", encodings: { qsoup: "garden-soup.ply", mesh: "g2.ply" }, web: { qsoup: "garden-soup-small.ply" } };
+  Object.assign(files, { "garden-soup-small.ply": ply, "garden-metadata.json": JSON.stringify({ ...web, ...JSON.parse(seen) }) });
+  clearScene();
+  await click(soup);
+  check("web's file opens in place of an encoding's", scene && scene.name === "garden-soup-small.ply" && pressed().length === 1 && pressed()[0] === soup && fromPhoto(), scene && scene.name);
+  await click(mesh);
+  check("the others open their own", scene.name === "g2.ply" && pressed()[0] === mesh, scene.name);
+  clearScene();
+  await openUrl("examples/garden-metadata.json");
+  check("and it's what the metadata opens", scene && scene.name === "garden-soup-small.ply" && pressed()[0] === soup, scene && scene.name);
+  await openUrl("examples/garden-soup.ply");
+  check("the full-size one still opens by its URL", scene.name === "garden-soup.ply" && soupy.cameras.name === "garden-metadata.json", scene.name);
+  clearScene();
+  console.error = () => {};
+  for (const bad of [{ splats: "a.spz" }, { qsoup: "https://example.com/a.ply" }, ["a.ply"], "a.ply"])
+    check(`web ${JSON.stringify(bad)} is refused`, /web needs names from encodings/.test(await show("bad.json", JSON.stringify({ ...web, web: bad }))), $("error").textContent);
+  console.error = log;
+  files["garden-metadata.json"] = JSON.stringify({ encodings: { qsoup: "garden-soup.ply" }, ...JSON.parse(seen) });
 
   // On GitHub Pages, whose files in Git LFS are only pointers, an example's scene comes from GitHub's host for those.
   const pages = { hostname: "someone.github.io", pathname: "/viewer/" }, media = "https://media.githubusercontent.com/media/someone/viewer/main/docs/examples/";
@@ -262,9 +278,7 @@ async function checks(webgl) {
 
   clearScene();
   useColmap([1, 0, 0, 0, 0, 0, 5, 500, 500, 320, 240, 640, 480]);
-  orbitWhenLoaded = true;
-  showLoaded();
-  check("and so does the URL's camera", !settings.spin);
+  check("the URL's camera stays still", !settings.spin);
   camera.fixed = null;
   window.fetch = real;
   return { done: done.length, failures };

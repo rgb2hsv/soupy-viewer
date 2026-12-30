@@ -5,7 +5,7 @@
 // down, z forward), position the center, rotation camera to world by rows. Distortion is ignored, as in gsoup.
 // Or a scene's metadata.json, as gsoup.SceneMetadata writes it: an object with that array as cameras, and what to show the
 // scene by. scene is the file to draw, by its path from the metadata's;
-// encodings, that scene's files by what each has it as (qsoup, gsplats, mesh, ...), the first of them its scene without one; pose, a rotation (by rows) and a translation that put
+// encodings, that scene's files by what each has it as (qsoup, gsplats, mesh, ...), the first of them its scene without one; web, those of its encodings that this page opens another file for, such as a smaller one to download; pose, a rotation (by rows) and a translation that put
 // what the photos were taken around at the origin, with up along -y; view, the img_name of the photo to open from; settings, values for the panel's controls by their names
 // (useSettings). Each may be left out.
 function loadCameras(buffer, name) {
@@ -23,6 +23,13 @@ function loadCameras(buffer, name) {
         throw new Error(`${name}: encodings needs names, each with a .zsoup, .ply, .zply, .spz or .mlod by its path from the metadata's folder, such as {"gsplats": "garden-splats.spz"}`);
       encodings = data.encodings;
       scene = scene || Object.values(encodings)[0];
+    }
+    if (data.web != null) {
+      if (typeof data.web !== "object" || Array.isArray(data.web) || !Object.entries(data.web).every(([key, file]) => encodings && Object.hasOwn(encodings, key) && isScene(file)))
+        throw new Error(`${name}: web needs names from encodings, each with a .zsoup, .ply, .zply, .spz or .mlod by its path from the metadata's folder, such as {"qsoup": "garden-soup-small.zsoup"}`);
+      const own = Object.keys(data.web).find(key => encodings[key] === scene);
+      if (own) scene = data.web[own];
+      encodings = { ...encodings, ...data.web };
     }
     // Only a scene's files, for one that no cameras are known of.
     if (data.cameras == null) {

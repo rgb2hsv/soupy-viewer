@@ -51,7 +51,6 @@ async function checks(webgl, files) {
   const load = async (bytes, name) => {
     await open(bytes.buffer, name);
     Object.assign(settings, { fill: 0, normalize: false, background: [0, 0, 0] });
-    setSpin(false); // on since the file opened, it would leave these cameras
     return $("error").textContent;
   };
   const row = name => (scene.rows.find(r => r[0] === name) || [])[1];

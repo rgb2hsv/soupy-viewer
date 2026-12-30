@@ -32,9 +32,8 @@ stops it. `node tests/stream.mjs` checks all this.
 
 An `.spz` is drawn once it's downloaded, in its Gaussians' base colors, then with their view-dependent color.
 
-The camera is framed at the start and stays where you put it after that, so you can look around while a file loads. Once it's
-loaded, Orbit turns on, from where the camera is. It stays off for a URL with a `camera`, and for metadata whose settings have
-`"spin": false`.
+The camera is framed at the start and stays where you put it after that, so you can look around while a file loads. Orbit
+is off when a scene opens, unless its metadata's settings have `"spin": true`.
 
 Gsplats open from a 3DGS `.ply` or from an `.spz`, [Niantic's compressed splats](https://github.com/nianticlabs/spz), in
 its gzip versions, 1 to 3. antsy-library's `gsoup.CompressSplats` writes them, about a tenth of the PLY's size. Version 4, which is
@@ -60,7 +59,7 @@ antsy-library has this repo as a submodule, `external/soupy-viewer`.
 On a screen up to 640 pixels wide, or a touch screen up to 500 high, the view fills the page and the panel is hidden. The toolbar has
 only Shading, Wireframe, Orbit and, at the top left, a menu of the examples (or an Open button where there are none). One finger
 orbits, two zoom and pan. The canvas has at most 2 pixels across one of the page's. A phone starts
-with the garden, unless the URL has a `file` or `cameras`: its qsoup, a download of 131 MB. `node tests/phone.mjs` checks this in Chrome.
+with the garden, unless the URL has a `file` or `cameras`: its qsoup, a download of 39 MB. `node tests/phone.mjs` checks this in Chrome.
 
 ## Qsoup
 
@@ -173,6 +172,8 @@ A `metadata.json` says how to open a scene, as antsy-library's `gsoup.SceneMetad
 - `scene` is the `.zsoup`, `.ply`, `.zply`, `.spz` or `.mlod` to open, by its path from the metadata's folder.
 - `encodings` names all the files of the same scene, by what each has it as. The names are yours to pick. Without `scene`, the first
   is what opens. The examples' buttons pick from these.
+- `web` names other files for some of the `encodings`, which this page opens in their place: `{"qsoup": "garden-soup-small.zsoup"}` for one
+  that's quicker to download. Other programs that read the metadata can use the full-size ones.
 - `pose` stands it upright: COLMAP's world has no up of its own, so scenes come out tilted. `rotation * p + translation` puts the
   scene's center at the origin with up along -y, COLMAP's way. The view opens upright and around that center, unless the URL has
   a `camera`, and Orbit turns around them. The scene and its cameras aren't moved, so they still match.
@@ -213,10 +214,12 @@ A file that's opened by its own URL finds its metadata by name: `garden-metadata
 python3 -m http.server --directory docs
 ```
 
-- Garden, 185 photos of the Mip-NeRF 360 scene: 629,792 quads (131 MB), 786,277 gsplats (28 MB) and a mesh (6 MB). Its
+The page opens the smaller qsoups, `*-soup-small.zsoup`, which antsy-library's `gsoup.CompactSpringlSoup` made from the full-size ones, `*-soup.zsoup`.
+
+- Garden, 185 photos of the Mip-NeRF 360 scene: 727,547 quads (39 MB; 93 MB at full size), 786,277 gsplats (28 MB) and a mesh (6 MB). Its
   metadata sets Fill gaps to 10 px.
-- Kids room, 188 rendered photos: 394,689 quads (51 MB), 86,017 gsplats (2.6 MB) and a mesh (14 MB). Its metadata opens it from its open side and turns
+- Kids room, 188 rendered photos: 303,448 quads (39 MB; 43 MB at full size), 86,017 gsplats (2.6 MB) and a mesh (14 MB). Its metadata opens it from its open side and turns
   Fill gaps off.
-- Truck, 251 photos of the Tanks and Temples scene: 404,390 quads (59 MB), 168,198 gsplats (6 MB) and a mesh (39 MB).
+- Truck, 251 photos of the Tanks and Temples scene: 475,861 quads (39 MB; 47 MB at full size), 168,198 gsplats (6 MB) and a mesh (39 MB).
 - `metasphere.mlod` isn't in the box; open it by its URL: <http://localhost:8000/?file=examples/metasphere.mlod>. meshlet-viewer's `metasphere.ply` (132,524
   triangles) in 11 levels of detail, built by `meshlet-optimizer metasphere.ply -o metasphere.mlod`.

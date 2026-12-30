@@ -1,14 +1,6 @@
 // Opening files: from the menu, a disk or a URL, with how far they are.
 "use strict";
 
-// Whether the scene that's coming turns once it's all here. Until then it stays still, as drawing it all the time would hold up the file.
-let orbitWhenLoaded = false;
-function showLoaded() {
-  hideProgress();
-  if (orbitWhenLoaded && !(camera.fixed && camera.fixed.active)) setSpin(true); // unless it's seen from the URL's camera or a photo's
-  orbitWhenLoaded = false;
-}
-
 // Everything but a zip (a .zsoup or .zply), by its first bytes, once it's all here: a .ply, an .spz, a .mlod or cameras. An .spz calls show(scene, what's
 // next, fraction) with what it has so far, before it's done.
 async function load(buffer, name, show) {
@@ -190,7 +182,7 @@ async function open(from, name, { url = null, example = false, alone = false, me
     }
     if (opens && !swaps) {
       // Cameras that stay for this scene may have said whether it turns.
-      if (example || own || !(capture && capture.given && "spin" in capture.given)) { setSpin(false); orbitWhenLoaded = true; }
+      if (example || own || !(capture && capture.given && "spin" in capture.given)) setSpin(false);
       // Shading starts over too, unless those cameras say what it is.
       if (example || own || !(capture && capture.given && "mode" in capture.given)) { forgetGiven("mode"); setMode(modesOf(s)[0]); }
       camera.fixed = null;
@@ -248,7 +240,7 @@ async function open(from, name, { url = null, example = false, alone = false, me
       showRows(s);
       showLineWidth();
       dirty = true;
-      showLoaded();
+      hideProgress();
       return;
     }
     const buffer = await (zply ? unzipPly(source) : source.all());
@@ -282,7 +274,7 @@ async function open(from, name, { url = null, example = false, alone = false, me
     await painted();
     current();
     place(s);
-    showLoaded();
+    hideProgress();
   } catch (e) {
     if (e === Superseded || ticket !== opening) return; // the newer one shows its own progress
     console.error(e);
@@ -300,7 +292,6 @@ function clearScene() {
   renderer.upload(null);
   scene = null;
   setSpin(false);
-  orbitWhenLoaded = false;
   if (capture) setCapture(null);
   camera.fixed = null;
   $("error").textContent = "";
