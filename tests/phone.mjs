@@ -14,8 +14,9 @@ async function checks(webgl) {
   const real = window.fetch;
   window.fetch = async url => { const text = files[String(url).split("/").pop()]; return text === undefined ? new Response("", { status: 404 }) : new Response(text); };
 
-  check("the toolbar has the menu, Shading, Wireframe and Orbit", [...$("tools").children].filter(shows).map(e => (e.querySelector("input, select") || e).id).join() === "menu,mode,outline,spin",
+  check("the toolbar has the menu, Shading, Polys, Orbit and Reset", [...$("tools").children].filter(shows).map(e => (e.querySelector("input, select") || e).id).join() === "menu,mode,outline,spin,reset",
     [...$("tools").children].filter(shows).map(e => e.id || e.className));
+  check("their names are short", ["outlineTool", "reset"].map(id => $(id).innerText.trim()).join() === "Polys,Reset", ["outlineTool", "reset"].map(id => $(id).innerText));
   check("they fit", $("tools").scrollWidth <= $("tools").clientWidth && document.documentElement.scrollWidth <= innerWidth, [$("tools").scrollWidth, $("tools").clientWidth]);
   check("the panel is hidden", !shows($("panel")) && !shows($("open")));
   $("menu").click();
@@ -51,7 +52,7 @@ async function checks(webgl) {
   // Fingers, by their pointer events. A made-up pointer can't be captured.
   view.setPointerCapture = () => {};
   const finger = (type, pointerId, x, y) => canvas.dispatchEvent(new PointerEvent(`pointer${type}`, { pointerId, pointerType: "touch", clientX: x, clientY: y, button: type === "move" ? -1 : 0, bubbles: true }));
-  const now = () => [camera.distance, camera.yaw, camera.pitch, ...camera.target];
+  const now = () => [camera.distance, camera.yaw, camera.pitch, ...camera.target], start = now();
   $("menu").click();
   let was = now();
   finger("down", 1, 100, 400);
@@ -77,6 +78,8 @@ async function checks(webgl) {
   finger("up", 2, 310, 401);
   finger("move", 2, 350, 401);
   check("with none down, nothing moves", near(now(), [was[0], was[1] - 0.1, ...was.slice(2)]) && !pointers.size, now());
+  $("reset").click();
+  check("Reset goes back to the view it opened with", near(now(), start), [start, now()]);
 
   $("error").textContent = "It didn't open";
   check("an error shows with the menu closed", shows($("error")) && !shows($("info")));

@@ -136,7 +136,7 @@ void runs(GLFWwindow *window, Gpu &gpu, const Folder &folder)
     hand.click("mode/Color");
     check(s.mode == 0, "and goes back");
     hand.click("outline");
-    check(s.outline, "Wireframe turns on");
+    check(s.outline, "Polys turns on");
     hand.click("outline");
     hand.click("Outline cells");
     check(s.cells, "a check box turns on");

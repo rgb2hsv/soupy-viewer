@@ -61,7 +61,7 @@ antsy-library has this repo as a submodule, `external/soupy-viewer`.
 ## Phones
 
 On a screen up to 640 pixels wide, or a touch screen up to 500 high, the view fills the page and the panel is hidden. The toolbar has
-only Shading, Wireframe, Orbit and, at the top left, a menu of the examples (or an Open button where there are none). One finger
+only Shading, Polys, Orbit, Reset and, at the top left, a menu of the examples (or an Open button where there are none). One finger
 orbits, two zoom and pan. The canvas has at most 2 pixels across one of the page's. A phone starts
 with the garden, unless the URL has a `file` or `cameras`: its qsoup, a download of 39 MB. `node tests/phone.mjs` checks this in Chrome.
 

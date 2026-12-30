@@ -472,7 +472,7 @@ void Ui::toolbar(float width)
     ImGui::SetCursorPosY(6 * u);
     const char *wire = !s ? "" : s->kind == Kind::Soup ? "Outline each quad" : s->kind == Kind::Splats ? "Outline each Gaussian's 2σ ellipse" : s->kind == Kind::Mesh ? "Draw the polygons' edges"
         : s->kind == Kind::Points ? "Draw a ring around each point" : "Draw the triangles' edges";
-    if (tool("outline", IconWire, "Wireframe", wire, viewer.settings.outline)) viewer.settings.outline = !viewer.settings.outline, viewer.redraw();
+    if (tool("outline", IconWire, "Polys", wire, viewer.settings.outline)) viewer.settings.outline = !viewer.settings.outline, viewer.redraw();
     if (tool("spin", IconOrbit, "Orbit", "Turn the camera around the up axis. With a capture's cameras: around the point they look at and their plane's normal, from their typical distance and pitch", viewer.settings.spin))
         viewer.spinByHand(!viewer.settings.spin);
     if (viewer.cameras && tool("frustums", IconFrustum, "Frustums", "Show the capture's cameras: each one's image, a little in front of its center, with a triangle over its top edge. Click a camera's center, the blue ball, to see the scene as its photo does", viewer.settings.frustums)) {
@@ -836,7 +836,7 @@ void Ui::displaySection()
     if (soup) {
         check("Ignore background", "Divide the quads' color by how much of the pixel they cover, so the background shows only where there are none. Off, they show over the background: over black, as they were trained", s.normalize);
         double fill = s.fill;
-        if (slider("Fill gaps", "Fill the gaps between quads up to about twice this many of the screen's pixels wide with the colors around them. The scene's outer edges stay where they are. 0 is off, and so are Wireframe and Outline cells",
+        if (slider("Fill gaps", "Fill the gaps between quads up to about twice this many of the screen's pixels wide with the colors around them. The scene's outer edges stay where they are. 0 is off, and so are Polys and Outline cells",
                 fill, 0, 64, 1, format("%d px", s.fill)))
             s.fill = int(fill);
     }
