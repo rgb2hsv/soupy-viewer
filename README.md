@@ -4,6 +4,8 @@ Soupy Viewer is a page with no dependencies, [`docs/index.html`](docs/index.html
 browser: `.zsoup` files, soup PLYs, gsplats (Gaussian splats), meshes, point clouds and meshlet hierarchies (`.mlod`). It uses WebGPU
 when the browser has it, and WebGL2 otherwise (or with `?renderer=webgl`).
 
+![The viewer with the garden example's qsoup open and the panel beside it, here as the desktop program](screenshot.jpg)
+
 Open the page and drop a file on it, or serve the folder and pass `?file=<url>`. The comment at the top of the page
 describes the formats and the other options.
 
