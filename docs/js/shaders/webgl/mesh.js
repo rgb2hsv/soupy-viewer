@@ -1,4 +1,4 @@
-// Meshes, and with MESHLETS defined, meshlets.
+// Meshes, with TEXTURED defined, their textured parts, and with MESHLETS defined, meshlets.
 "use strict";
 Shaders["gl-mesh-vertex"] = `
 uniform mat3 uR;
@@ -12,6 +12,10 @@ in vec4 aNormal;           // 0 where the file has none
 out vec3 vWorld, vColor, vNormal, vBary;
 out float vDepth;
 flat out int vEdges;
+#ifdef TEXTURED
+in vec2 aUv;
+out vec2 vUv;
+#endif
 #ifdef MESHLETS
 in vec2 aUv;               // bits 3 to 5 of aColor's A: which edges are the meshlet's
 out vec2 vUv;
@@ -19,6 +23,9 @@ flat out uint vTriangle;
 #endif
 
 void main() {
+#ifdef TEXTURED
+  vUv = aUv;
+#endif
 #ifdef MESHLETS
   vUv = aUv;
   vTriangle = uint(gl_VertexID / 3);
@@ -47,6 +54,10 @@ in vec3 vWorld, vColor, vNormal, vBary;
 in float vDepth;
 flat in int vEdges;
 out vec4 outColor;
+#ifdef TEXTURED
+uniform sampler2D uTexture;
+in vec2 vUv;
+#endif
 #ifdef MESHLETS
 uniform float uMeshletWidth, uUvCells;  // the meshlets' outlines' width, the UV grid's cells a unit (each 0: off)
 in vec2 vUv;
@@ -81,6 +92,9 @@ void main() {
     float light = meshletLight(normalize(uR * n), normalize(uR * (uEye - vWorld)));
     color = uMode == 0 ? vColor * mix(0.62, 1.0, clamp(light, 0.0, 1.0)) : hashColor(vTriangle) * light;
   }
+#endif
+#ifdef TEXTURED
+  else if (uMode == 0) color = texture(uTexture, vUv).rgb;
 #endif
   else if (uMode == 0 && uHasColor) color = vColor;
   else color = matcap(normalize(uR * n));

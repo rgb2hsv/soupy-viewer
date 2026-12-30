@@ -130,7 +130,7 @@ int main(int argc, char **argv)
             }
         const auto files = args.present<std::vector<std::string>>("files");
         if (files) viewer.openAll(*files);
-        if (const auto cameras = args.present("--cameras")) viewer.open(*cameras, {nullptr, files.has_value(), ""});
+        if (const auto cameras = args.present("--cameras")) viewer.open(*cameras, {nullptr, files.has_value(), "", {}});
         const auto apply = [&] {
             for (const auto &[name, value] : settings) if (!viewer.give(name, value, false)) std::fprintf(stderr, "--set %s: that isn't a value for it\n", name.c_str());
             settings.clear();
@@ -144,7 +144,8 @@ int main(int argc, char **argv)
                 std::this_thread::sleep_for(std::chrono::milliseconds(1));
             }
             viewer.pump(1e9);
-            if (!viewer.error.empty()) throw std::runtime_error(viewer.error);
+            if (viewer.scene && viewer.error == viewer.scene->warning) std::fputs(viewer.error.empty() ? "" : (viewer.error + "\n").c_str(), stderr); // it's there but for its texture
+            else if (!viewer.error.empty()) throw std::runtime_error(viewer.error);
             apply();
             viewer.setBox(size[0], size[1], 1);
             if (picture) savePng(*picture, viewer.snapshot());

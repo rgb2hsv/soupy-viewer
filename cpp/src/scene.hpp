@@ -3,6 +3,7 @@
 #include "util.hpp"
 
 #include <atomic>
+#include <bit>
 #include <memory>
 #include <optional>
 
@@ -24,6 +25,26 @@ struct Layer {
     uint32_t cells = 0, page = 0;
     std::string uri, type;
     uint32_t width = 0, height = 0;
+};
+
+// A mesh's picture.
+struct Texture {
+    std::string name, problem; // problem: why it isn't here, if it was found
+    bool found = false;
+    uint32_t width = 0, height = 0;
+    std::vector<uint8_t> pixels; // RGBA, and after it each level that's half the size of the one before, down to a texel. Gone once it's uploaded
+    uint32_t levels() const { return uint32_t(std::bit_width(std::max(width, height))); }
+    size_t levelAt(uint32_t level) const // where one starts, in bytes
+    {
+        size_t at = 0;
+        for (uint32_t k = 0; k < level; k++) at += size_t(std::max(1u, width >> k)) * std::max(1u, height >> k) * 4;
+        return at;
+    }
+};
+// Corners that have the same texture, or none: -1.
+struct Part {
+    int texture = -1;
+    uint32_t first = 0, count = 0;
 };
 
 struct Scene {
@@ -65,6 +86,11 @@ struct Scene {
     std::vector<uint8_t> color;
     std::vector<int8_t> normal;
     size_t corners = 0;
+    // A mesh's with texture coordinates: its corners are in the order of the parts.
+    std::vector<Texture> textures;
+    std::vector<Part> parts;
+    bool textured = false; // it has at least one of its textures
+    std::string warning;   // what's missing
 
     // Meshlets'.
     bool hasUvs = false;

@@ -1,6 +1,7 @@
 #pragma once
 // Zips, read from the start as they come, so their files can be used before the rest is there. And gzip.
 #include "bytes.hpp"
+#include "formats/textures.hpp"
 
 namespace soupy
 {
@@ -34,6 +35,6 @@ Bytes gunzip(ByteSpan packed);
 
 // Whether a zip is a zipped PLY (.zply), by its name or by its first file's. Any other zip is a .zsoup.
 bool isZply(ByteSource &source);
-// The .ply's bytes: the first's, if there are several. What else is in the zip is passed over.
-Bytes unzipPly(ByteSource &source);
+// The .ply's bytes: the first's, if there are several. And what finds its textures among the zip's pictures. What else is in the zip is passed over.
+Bytes unzipPly(ByteSource &source, FindTexture &find);
 } // namespace soupy

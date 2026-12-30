@@ -18,13 +18,16 @@
   - Gsplats (Gaussian splats) in a 3DGS .ply (x, y, z, f_dc_*, f_rest_*, opacity, scale_*, rot_*), drawn as 3DGS and OpenSplat draw
     them: each Gaussian's covariance projected to the screen, with 0.3 px² of blur, alpha at most 0.999.
     Also as Niantic's compressed .spz, in its gzip versions, 1 to 3 (gsoup.CompressSplats writes version 3).
-  - Meshes in a .ply (faces of any size, with colors on vertices or faces, and normals if it has them), opaque.
+  - Meshes in a .ply (faces of any size, with colors on vertices or faces, or textures, and normals if it has them), opaque.
+    Textures are the pictures that its header's "comment TextureFile" lines name, with coordinates in the faces' texcoord lists
+    (and texnumber, if there are several), or on the vertices as u and v, s and t, or texture_u and texture_v: from the
+    picture's bottom left. They're looked for beside the .ply's URL, among the files opened with it, or in its .zply.
   - Point clouds in a .ply (vertices with no faces and none of a Gaussian's fields, such as COLMAP's fused.ply, with
     colors and normals if it has them): each point a round disc facing the camera, or a right cone whose tip is the
     point and points toward the camera's plane (where neighbors overlap, they meet along lines, as in a Voronoi
     diagram), or a sphere (each pixel's depth displaced onto the ball's front, so neighbors meet where they intersect),
     opaque, its normal the file's or, without one, a sphere's (or the cone's).
-  - Any of these .ply files zipped, as a .zply.
+  - Any of these .ply files zipped, as a .zply, with a mesh's textures if it has any.
   - Meshlet hierarchies in a .mlod (as meshlet-viewer and meshlet-optimizer write them): the meshlets whose error on the
     screen is within a number of pixels, or one level's, chosen on the CPU as meshlet-viewer's task shader chooses them,
     in its colors, with the meshlets outlined and a grid over the texture coordinates.
@@ -83,7 +86,7 @@
 </div>
 <div id="view">
   <canvas id="canvas"></canvas>
-  <div id="drop"><span class="phone">Choose an example from the menu at the top left</span><span class="wide">Drop a .zsoup, a .mlod, a soup, gsplat, mesh or point cloud .ply or .zply, a gsplat .spz, or a cameras.json or OpenCV calibration .yml, anywhere in the window, or open one from the panel</span></div>
+  <div id="drop"><span class="phone">Choose an example from the menu at the top left</span><span class="wide">Drop a .zsoup, a .mlod, a soup, gsplat, mesh (with its textures) or point cloud .ply or .zply, a gsplat .spz, or a cameras.json or OpenCV calibration .yml, anywhere in the window, or open one from the panel</span></div>
   <div id="legend" role="note" aria-label="What the shading's colors mean" hidden></div>
   <div id="progress" role="progressbar" aria-label="Loading" hidden>
     <div class="what"><span id="progressName"></span><span id="progressText"></span></div>
@@ -97,7 +100,7 @@
     <h2>File</h2>
     <div class="buttons" style="justify-content: center">
       <button id="open" title="Open a .zsoup, .ply, .zply, .spz or .mlod, or a capture's cameras.json or OpenCV calibration .yml"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M1.5 3.5h4l1.5 1.5h7.5v8h-13z" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"/><path d="M1.5 7h13" stroke="currentColor" stroke-width="1.3"/></svg>Open .zsoup, .ply, .zply, .spz, .mlod, .json or .yml…</button>
-      <input id="file" type="file" accept=".zsoup,.ply,.zply,.spz,.mlod,.json,.yml,.yaml" multiple hidden>
+      <input id="file" type="file" accept=".zsoup,.ply,.zply,.spz,.mlod,.json,.yml,.yaml,.png,.jpg,.jpeg,.webp" multiple hidden>
     </div>
     <div id="examples" hidden>
       <h2 id="examplesTitle">Or example</h2>
@@ -186,6 +189,7 @@
 <script src="js/formats/zsoup.js"></script>
 <script src="js/formats/zply.js"></script>
 <script src="js/formats/ply.js"></script>
+<script src="js/formats/textures.js"></script>
 <script src="js/formats/soup-ply.js"></script>
 <script src="js/formats/splats.js"></script>
 <script src="js/formats/spz.js"></script>

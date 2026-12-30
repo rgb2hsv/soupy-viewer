@@ -77,6 +77,32 @@ class Random
     std::mt19937 engine{7};
 };
 
+// A zip whose files aren't compressed.
+inline std::string zipOf(const std::vector<std::pair<std::string, std::string>> &files)
+{
+    std::string out, directory;
+    const auto number = [](std::string &to, uint32_t v, int bytes) { for (int k = 0; k < bytes; k++) to += char(v >> (8 * k)); };
+    for (const auto &[name, data] : files) {
+        const uint32_t at = uint32_t(out.size());
+        const auto header = [&](std::string &to, bool local) {
+            number(to, local ? 0x04034b50 : 0x02014b50, 4);
+            if (!local) number(to, 20, 2);
+            number(to, 20, 2), number(to, 0, 4), number(to, 0, 4), number(to, 0, 4); // flags and method, time, checksum
+            number(to, uint32_t(data.size()), 4), number(to, uint32_t(data.size()), 4), number(to, uint32_t(name.size()), 2), number(to, 0, 2);
+            if (!local) number(to, 0, 6), number(to, 0, 4), number(to, at, 4);
+            to += name;
+        };
+        header(out, true);
+        out += data;
+        header(directory, false);
+    }
+    const uint32_t start = uint32_t(out.size());
+    out += directory;
+    number(out, 0x06054b50, 4), number(out, 0, 4), number(out, uint32_t(files.size()), 2), number(out, uint32_t(files.size()), 2);
+    number(out, uint32_t(directory.size()), 4), number(out, start, 4), number(out, 0, 2);
+    return out;
+}
+
 constexpr double C0 = 0.28209479177387814;
 
 struct Quad {

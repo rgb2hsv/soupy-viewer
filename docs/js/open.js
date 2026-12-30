@@ -2,10 +2,10 @@
 "use strict";
 
 // Everything but a zip (a .zsoup or .zply), by its first bytes, once it's all here: a .ply, an .spz, a .mlod or cameras. An .spz calls show(scene, what's
-// next, fraction) with what it has so far, before it's done.
-async function load(buffer, name, show) {
+// next, fraction) with what it has so far, before it's done. `find` finds a mesh's textures.
+async function load(buffer, name, show, find) {
   const head = new TextDecoder("latin1").decode(new Uint8Array(buffer, 0, Math.min(5, buffer.byteLength)));
-  if (head.startsWith("ply")) return loadPly(buffer, name);
+  if (head.startsWith("ply")) return loadPly(buffer, name, find);
   const [b0, b1] = new Uint8Array(buffer, 0, Math.min(2, buffer.byteLength));
   if ((b0 === 0x1f && b1 === 0x8b) || head.startsWith("NGSP")) return loadSpz(buffer, name, show); // gzip, or unzipped already (or version 4)
   if (head.slice(1) === "MLOD" || head.slice(1) === "DOLM") return loadMlod(buffer, name); // after a byte for the byte order
@@ -47,14 +47,34 @@ function showComing(source) {
   showProgress(source.name, `${source.verb} ${source.soFar()}`, source.total > 0 ? source.got / source.total : null);
 }
 
-// Several files at once: a scene and its capture's cameras.
+// Several files at once: a scene, its capture's cameras, and a mesh's textures. Textures alone go on the open mesh, if it hasn't all of its own.
 async function openFiles(files) {
-  const cameras = files.filter(f => CamerasName.test(f.name)), scenes = files.filter(f => !cameras.includes(f));
-  if (scenes.length) await openFile(scenes[0]);
-  if (cameras.length && !(scenes.length && $("error").textContent)) await openFile(cameras[0]);
+  const cameras = files.filter(f => CamerasName.test(f.name)), pictures = files.filter(f => TextureName.test(f.name)), scenes = files.filter(f => !cameras.includes(f) && !pictures.includes(f));
+  const find = texturesAmong(pictures.map(f => [f.name, f]));
+  if (scenes.length) await openFile(scenes[0], find);
+  else if (pictures.length) await addTextures(pictures[0].name, find);
+  if (cameras.length && !(scenes.length && $("error").textContent && !(scene && scene.warning))) await openFile(cameras[0]);
+}
+async function addTextures(name, find) {
+  const s = scene, missing = s && s.textures ? s.textures.filter(t => !t.bitmap).length : 0;
+  if (missing) await findTextures(s.textures, find);
+  if (scene !== s) return;
+  if (!missing || s.textures.filter(t => !t.bitmap).length === missing) { $("error").textContent = missing && s.warning || `${name} is a picture: open it with the mesh that it's on`; return; }
+  const first = !s.textured;
+  describeTextures(s);
+  uploadScene(s);
+  $("error").textContent = s.warning;
+  showRows(s);
+  showModes(s);
+  if (first) setMode(0);
+}
+// To the graphics card. A mesh's textures are let go of once all of them are there.
+function uploadScene(s) {
+  renderer.upload(s);
+  if (s.textures && s.textures.every(t => t.bitmap)) s.textures.forEach(t => t.bitmap.close());
 }
 
-const openFile = f => open(() => new ByteSource(f.stream(), { name: f.name, total: f.size }), f.name);
+const openFile = (f, find = null) => open(() => new ByteSource(f.stream(), { name: f.name, total: f.size }), f.name, { find });
 
 // `own`: the scene's metadata, if it's what named the file. Metadata opens the scene it names, or the one it has as `encoding`,
 // unless `alone`.
@@ -65,7 +85,7 @@ async function openUrl(url, own = null, alone = false, encoding = null) {
     const r = await fetch(example ? exampleSource(name) : url);
     if (!r.ok) throw new Error(`${url}: ${r.status} ${r.statusText}`);
     return new ByteSource(r.body, { name, total: Number(r.headers.get("Content-Length")) || 0, verb: "Downloading" });
-  }, name, { url: at, example, alone, encoding, metadata: own || (example && !CamerasName.test(name) ? exampleMetadata(name) : null) }); // at the same time
+  }, name, { find: texturesBeside(path => example ? exampleSource(decodeURIComponent(path)) : new URL(path, at).href), url: at, example, alone, encoding, metadata: own || (example && !CamerasName.test(name) ? exampleMetadata(name) : null) }); // at the same time
 }
 
 const exampleUrl = file => new URL(`examples/${encodeURIComponent(file)}`, location.href).href;
@@ -153,8 +173,8 @@ function makeTree(s) {
 }
 
 // Opens a file's bytes: an ArrayBuffer, or a function that gives a ByteSource; with its URL if it has one, and the metadata that
-// goes with it (or a promise of that).
-async function open(from, name, { url = null, example = false, alone = false, metadata = null, encoding = null } = {}) {
+// goes with it (or a promise of that). `find` finds a mesh's textures, if they aren't in the file.
+async function open(from, name, { url = null, example = false, alone = false, metadata = null, encoding = null, find = null } = {}) {
   const ticket = CamerasName.test(name) && !encoding ? opening : ++opening, current = () => { if (ticket !== opening) throw Superseded; };
   let source = null, own = null; // own: the metadata
   $("error").textContent = "";
@@ -167,7 +187,7 @@ async function open(from, name, { url = null, example = false, alone = false, me
     const opens = !first;
     if (first) Object.assign(s, { bounds: first.bounds, feature: first.feature });
     else { s.bounds = s.bounds || bounds(s); s.feature = featureSize(s); }
-    renderer.upload(s);
+    uploadScene(s);
     if (first && first.bvh && first.centers === s.centers) s.bvh = first.bvh;
     makeTree(s);
     s.example = example;
@@ -243,11 +263,11 @@ async function open(from, name, { url = null, example = false, alone = false, me
       hideProgress();
       return;
     }
-    const buffer = await (zply ? unzipPly(source) : source.all());
+    const { buffer, find: within } = zply ? await unzipPly(source) : { buffer: await source.all() };
     current();
     showProgress(name, `Decoding ${mb(buffer.byteLength)}`, null);
     await painted();
-    const s = await (zply ? loadPly(buffer, name) : load(buffer, name, show));
+    const s = await (zply ? loadPly(buffer, name, within) : load(buffer, name, show, find));
     if (zply) s.rows = s.rows.map(([k, v]) => k === "Size" ? [k, `${mb(source.got)}, ${mb(buffer.byteLength)} unzipped`] : [k, v]);
     current();
     if (s.kind === "cameras" || s.kind === "metadata") {
@@ -275,6 +295,7 @@ async function open(from, name, { url = null, example = false, alone = false, me
     current();
     place(s);
     hideProgress();
+    if (s.warning) $("error").textContent = s.warning;
   } catch (e) {
     if (e === Superseded || ticket !== opening) return; // the newer one shows its own progress
     console.error(e);

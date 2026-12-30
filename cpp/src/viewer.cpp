@@ -34,7 +34,7 @@ const char *modeName(int mode, const Scene *s)
 std::vector<int> modesOf(const Scene *s)
 {
     std::vector<int> modes = {1, 2, 3};
-    if (!s || s->hasColors) modes.insert(modes.begin(), 0);
+    if (!s || s->hasColors || s->textured) modes.insert(modes.begin(), 0);
     if (s && s->kind == Kind::Meshlets) modes.push_back(4);
     if (s && s->kind == Kind::Soup) {
         if (s->sides == 2) modes.push_back(QuadViews::DoubleSided);
@@ -287,16 +287,19 @@ std::shared_ptr<Metadata> Viewer::exampleMetadata(const std::string &name) const
 void Viewer::openAll(const std::vector<std::string> &places)
 {
     // Cameras go with a scene, so opening them doesn't stop one that's coming.
-    const auto scenes = std::find_if(places.begin(), places.end(), [](const auto &p) { return !isCameras(nameOf(p)); });
+    std::vector<std::string> pictures;
+    for (const std::string &p : places) if (isPicture(nameOf(p))) pictures.push_back(whole(p));
+    const auto scenes = std::find_if(places.begin(), places.end(), [](const auto &p) { return !isCameras(nameOf(p)) && !isPicture(nameOf(p)); });
     const auto own = std::find_if(places.begin(), places.end(), [](const auto &p) { return isCameras(nameOf(p)); });
-    if (scenes != places.end()) open(*scenes);
-    if (own != places.end()) open(*own, {nullptr, scenes != places.end(), ""});
+    if (scenes != places.end()) open(*scenes, {nullptr, false, "", pictures});
+    if (own != places.end()) open(*own, {nullptr, scenes != places.end(), "", {}});
+    if (scenes == places.end() && own == places.end() && !pictures.empty()) error = nameOf(pictures[0]) + " is a picture: open the mesh that it's on, and it's found beside it";
 }
 
 void Viewer::openExample(const std::string &metadata, const std::string &encoding)
 {
     pressed = {metadata, encoding};
-    open(beside(examplesPlace, metadata), {nullptr, false, encoding});
+    open(beside(examplesPlace, metadata), {nullptr, false, encoding, {}});
 }
 
 void Viewer::open(const std::string &place, const Opening &how)
@@ -312,6 +315,27 @@ void Viewer::open(const std::string &place, const Opening &how)
     progress = {true, job->name, "Opening", -1};
     jobs.push_back(job);
     job->thread = std::thread([this, job] { work(job); });
+}
+
+// A mesh's texture: one that was opened with it, or beside it.
+std::optional<Picture> Viewer::textureFor(const Job &job, const std::string &name, const std::function<void()> &check) const
+{
+    const std::string file = withinFolder(name), end = endOf(name);
+    std::vector<std::string> places;
+    for (const std::string &p : job.how.pictures) if (name.empty() ? job.how.pictures.size() == 1 : lower(nameOf(p)) == lower(end)) places.push_back(p);
+    if (!name.empty()) for (const std::string &f : {file, end}) places.push_back(job.example ? exampleSource(f) : beside(job.place, f));
+    for (const std::string &p : places) {
+        std::error_code failed;
+        if (!isUrl(p) && !fs::is_regular_file(pathOf(p), failed)) continue;
+        try {
+            const std::unique_ptr<ByteSource> source = openSource(p, nameOf(p), check);
+            source->progress = [&](ByteSource &) { check(); };
+            return Picture{nameOf(p), source->all()};
+        } catch (const std::exception &) {
+            if (!isUrl(p)) throw;
+        }
+    }
+    return {};
 }
 
 // On a thread of its own.
@@ -330,7 +354,7 @@ void Viewer::work(const std::shared_ptr<Job> &job)
             shownAt = nowMs();
             feed.stage(s.verb + " " + s.soFar(), s.total ? double(s.got) / double(s.total) : -1);
         };
-        if (const std::shared_ptr<Metadata> m = loadFile(*source, feed)) feed.send([this, m, job] { gotCameras(m, *job); });
+        if (const std::shared_ptr<Metadata> m = loadFile(*source, feed, [&](const std::string &name) { return textureFor(*job, name, check); })) feed.send([this, m, job] { gotCameras(m, *job); });
     } catch (const Superseded &) { // the newer one shows its own progress
     } catch (const std::exception &e) {
         post([this, job, what = std::string(e.what())] {
@@ -375,6 +399,7 @@ void Viewer::place(const std::shared_ptr<Scene> &s, const Renderer::Staged &stag
     s->metadata = own;
     s->place = job.place;
     scene = s;
+    error = s->warning;
     settings.degree = s->shDegree;
     if (s->kind == Kind::Meshlets) {
         setLevel(std::min(settings.lodLevel, s->levels - 1));
@@ -413,7 +438,7 @@ void Viewer::gotCameras(const std::shared_ptr<Metadata> &m, const Job &job)
     const std::string &encoding = job.how.encoding;
     if (!encoding.empty() && !m->encoding(encoding)) return failed(job.name + " has no " + encoding + " among its encodings", job);
     const std::string file = !encoding.empty() ? *m->encoding(encoding) : m->scene.value_or(""), at = !file.empty() && !job.how.alone ? beside(job.place, file) : "";
-    if (!at.empty() && (!encoding.empty() || !(scene && scene->place == at))) return open(at, {m, false, ""});
+    if (!at.empty() && (!encoding.empty() || !(scene && scene->place == at))) return open(at, {m, false, "", {}});
     hideProgress();
     if (!m->capture) return;
     if (frustumsHidden) showFrustums(true); // these were opened to be seen

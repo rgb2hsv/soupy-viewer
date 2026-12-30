@@ -115,6 +115,7 @@ foreach(stage vert frag)
         shader(${kind}.${stage} ${name}${s}Parts LAYER PARTS)
     endforeach()
     shader(mesh.${stage} kMesh${s})
+    shader(mesh.${stage} kTextured${s} TEXTURED)
     shader(mesh.${stage} kMeshlet${s} MESHLETS)
     shader(points.${stage} kPoints${s})
     shader(overlay.${stage} kOverlay${s})
@@ -143,7 +144,7 @@ add_custom_command(OUTPUT ${GENERATED}/font.h
 add_library(soupy_core STATIC
     src/adapt.cpp src/bvh.cpp src/bytes.cpp src/capture.cpp src/gpu.cpp src/image.cpp src/pool.cpp src/process.cpp src/renderer.cpp src/scene.cpp src/ui.cpp src/util.cpp src/viewer.cpp src/zip.cpp
     src/formats/cameras.cpp src/formats/load.cpp src/formats/mesh_ply.cpp src/formats/mlod.cpp src/formats/ply.cpp src/formats/soup_ply.cpp
-    src/formats/splats.cpp src/formats/zsoup.cpp
+    src/formats/splats.cpp src/formats/textures.cpp src/formats/zsoup.cpp
     ${SHADER_HEADERS} ${GENERATED}/font.h)
 target_include_directories(soupy_core PUBLIC src PRIVATE ${GENERATED})
 target_include_directories(soupy_core SYSTEM PRIVATE ${EXTERNAL_DIR}/stb ${EXTERNAL_DIR}/cereal/include ${EXTERNAL_DIR}/libwebp/src)

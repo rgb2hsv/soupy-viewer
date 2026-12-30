@@ -11,7 +11,8 @@ async function createGpuRenderer(software) {
   const float32 = adapter.features.has("float32-blendable"), targetFormat = float32 ? "rgba32float" : "rgba16float";
   const device = await adapter.requestDevice({
     requiredFeatures: [...(timing ? ["timestamp-query"] : []), ...(float32 ? ["float32-blendable"] : [])],
-    requiredLimits: { maxStorageBufferBindingSize: adapter.limits.maxStorageBufferBindingSize, maxBufferSize: adapter.limits.maxBufferSize },
+    requiredLimits: { maxStorageBufferBindingSize: adapter.limits.maxStorageBufferBindingSize, maxBufferSize: adapter.limits.maxBufferSize,
+      maxTextureDimension2D: adapter.limits.maxTextureDimension2D },
   });
   const context = canvas.getContext("webgpu");
   if (!context) return null;
@@ -70,6 +71,24 @@ async function createGpuRenderer(software) {
     primitive: { topology: "triangle-list" },
     depthStencil: { format: depthFormat, depthWriteEnabled: true, depthCompare: "less" },
   });
+  // A mesh's textured parts, and what makes the smaller copies of a texture for where it's far away.
+  const texturedModule = module(Shaders["gpu-mesh"], ["TEXTURED"]);
+  const texturedPipeline = device.createRenderPipeline({
+    layout: "auto",
+    vertex: { module: texturedModule, entryPoint: "vertexMain", buffers: [
+      { arrayStride: 12, attributes: [{ shaderLocation: 0, offset: 0, format: "float32x3" }] },
+      { arrayStride: 4, attributes: [{ shaderLocation: 1, offset: 0, format: "unorm8x4" }] },
+      { arrayStride: 4, attributes: [{ shaderLocation: 2, offset: 0, format: "snorm8x4" }] },
+      { arrayStride: 8, attributes: [{ shaderLocation: 3, offset: 0, format: "float32x2" }] }] },
+    fragment: { module: texturedModule, entryPoint: "fragmentMain", targets: [{ format: targetFormat }] },
+    primitive: { topology: "triangle-list" },
+    depthStencil: { format: depthFormat, depthWriteEnabled: true, depthCompare: "less" },
+  });
+  const halveModule = module(Shaders["gpu-halve"]);
+  const halvePipeline = device.createRenderPipeline({ layout: "auto", vertex: { module: halveModule, entryPoint: "vertexMain" },
+    fragment: { module: halveModule, entryPoint: "fragmentMain", targets: [{ format: "rgba8unorm" }] } });
+  const smooth = device.createSampler({ addressModeU: "repeat", addressModeV: "repeat", magFilter: "linear", minFilter: "linear", mipmapFilter: "linear", maxAnisotropy: 8 });
+  const halving = device.createSampler({ magFilter: "linear", minFilter: "linear" });
   // Meshlets: a mesh's corners with texture coordinates, drawn through the chosen meshlets' indices.
   const meshletModule = module(Shaders["gpu-mesh"], ["MESHLETS"]);
   const meshletPipeline = device.createRenderPipeline({
@@ -133,8 +152,23 @@ async function createGpuRenderer(software) {
     return b;
   };
   const storage = data => buffer(data, GPUBufferUsage.STORAGE);
-  const entries = list => list.map((resource, binding) => ({ binding, resource: resource instanceof GPUTextureView ? resource : { buffer: resource } }));
+  const entries = list => list.map((resource, binding) => ({ binding, resource: resource instanceof GPUTextureView || resource instanceof GPUSampler ? resource : { buffer: resource } }));
   const group = (pipeline, list, index = 0) => device.createBindGroup({ layout: pipeline.getBindGroupLayout(index), entries: entries(list) });
+  const pictureTexture = bitmap => {
+    const size = [bitmap.width, bitmap.height], levels = 1 + Math.floor(Math.log2(Math.max(...size)));
+    const t = device.createTexture({ size, format: "rgba8unorm", mipLevelCount: levels, usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST | GPUTextureUsage.RENDER_ATTACHMENT });
+    device.queue.copyExternalImageToTexture({ source: bitmap }, { texture: t, premultipliedAlpha: false }, size);
+    const encoder = device.createCommandEncoder(), level = k => t.createView({ baseMipLevel: k, mipLevelCount: 1 });
+    for (let k = 1; k < levels; k++) {
+      const p = encoder.beginRenderPass({ colorAttachments: [{ view: level(k), loadOp: "clear", storeOp: "store" }] });
+      p.setPipeline(halvePipeline);
+      p.setBindGroup(0, group(halvePipeline, [level(k - 1), halving]));
+      p.draw(3);
+      p.end();
+    }
+    device.queue.submit([encoder.finish()]);
+    return t;
+  };
   const overlayGroup = group(overlayPipeline, [viewBuffer]);
   // The gaps' fill for a target: two textures to go back and forth between, made the first time it's needed.
   const makePair = (width, height) => [0, 1].map(() => device.createTexture({ size: [width, height], format: "rgba16float", usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.STORAGE_BINDING }));
@@ -214,6 +248,7 @@ async function createGpuRenderer(software) {
 
   return {
     name: "WebGPU",
+    maxTexture: device.limits.maxTextureDimension2D,
     sorting: "GPU radix sort",
     blending: float32 ? "32-bit float" : "16-bit float",
     keepsCoverage: true, // so it can ignore the background and fill gaps
@@ -230,10 +265,11 @@ async function createGpuRenderer(software) {
       if (!s) return;
       const owned = [], next = { kind: s.kind, owned };
       if (s.kind === "mesh") {
-        next.corners = s.corners;
-        next.vertexBuffers = [buffer(s.position, GPUBufferUsage.VERTEX), buffer(s.color, GPUBufferUsage.VERTEX), buffer(s.normal, GPUBufferUsage.VERTEX)];
-        owned.push(...next.vertexBuffers);
-        next.drawGroup = group(meshPipeline, [viewBuffer]);
+        next.vertexBuffers = [s.position, s.color, s.normal, ...(s.uv ? [s.uv] : [])].map(data => buffer(data, GPUBufferUsage.VERTEX));
+        const pictures = (s.textures || []).map(t => t.bitmap ? pictureTexture(t.bitmap) : null), plain = group(meshPipeline, [viewBuffer]);
+        owned.push(...next.vertexBuffers, ...pictures.filter(t => t));
+        next.parts = (s.parts || [{ texture: -1, first: 0, count: s.corners }]).map(({ texture, first, count }) => pictures[texture]
+          ? { first, count, pipeline: texturedPipeline, group: group(texturedPipeline, [viewBuffer, pictures[texture].createView(), smooth]) } : { first, count, pipeline: meshPipeline, group: plain });
       } else if (s.kind === "meshlets") {
         next.vertexBuffers = [s.position, s.color, s.normal, s.uv].map(data => buffer(data, GPUBufferUsage.VERTEX));
         next.indexBuffer = device.createBuffer({ size: Math.max(16, s.cut.indices.byteLength), usage: GPUBufferUsage.INDEX | GPUBufferUsage.COPY_DST });
@@ -382,10 +418,12 @@ async function createGpuRenderer(software) {
       }
       if (scene) {
         if (scene.kind === "mesh") {
-          pass.setPipeline(meshPipeline);
-          pass.setBindGroup(0, scene.drawGroup);
           scene.vertexBuffers.forEach((vb, k) => pass.setVertexBuffer(k, vb));
-          pass.draw(scene.corners);
+          for (const p of scene.parts) {
+            pass.setPipeline(p.pipeline);
+            pass.setBindGroup(0, p.group);
+            pass.draw(p.count, 1, p.first);
+          }
         } else if (scene.kind === "meshlets") {
           pass.setPipeline(meshletPipeline);
           pass.setBindGroup(0, scene.drawGroup);

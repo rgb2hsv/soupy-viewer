@@ -37,7 +37,7 @@ struct GpuImage {
     VkImageView view = VK_NULL_HANDLE;
     VkFormat format = VK_FORMAT_UNDEFINED;
     VkImageLayout layout = VK_IMAGE_LAYOUT_UNDEFINED;
-    uint32_t width = 0, height = 0, layers = 1;
+    uint32_t width = 0, height = 0, layers = 1, levels = 1;
     explicit GpuImage(Gpu &g) : gpu(g) {}
     GpuImage(const GpuImage &) = delete;
     ~GpuImage();
@@ -55,7 +55,7 @@ struct Resource {
     Resource(const BufferPtr &b) : buffer(b.get()) {}
     Resource(const ImagePtr &i) : image(i.get()) {}
 };
-enum class Binding { None, Uniform, Storage, Sampled, StorageImage };
+enum class Binding { None, Uniform, Storage, Sampled, Textured, StorageImage }; // Textured: with the sampler, smoothly and repeating
 
 struct Pipeline {
     VkDevice device = VK_NULL_HANDLE;
@@ -113,7 +113,7 @@ class Gpu
     Gpu(const Gpu &) = delete;
 
     BufferPtr buffer(VkDeviceSize size, VkBufferUsageFlags usage, Memory memory = Memory::Card);
-    ImagePtr image(uint32_t width, uint32_t height, VkFormat format, VkImageUsageFlags usage, uint32_t layers = 0); // layers: 0 for one that isn't an array
+    ImagePtr image(uint32_t width, uint32_t height, VkFormat format, VkImageUsageFlags usage, uint32_t layers = 0, uint32_t levels = 1); // layers: 0 for one that isn't an array
     Pipeline compute(const Shader &shader, std::vector<Binding> bindings, uint32_t pushBytes = 0);
     Pipeline graphics(const Drawing &drawing);
 
@@ -143,8 +143,8 @@ class Gpu
     BufferPtr staged(const void *data, VkDeviceSize bytes);
     template <class T> BufferPtr staged(const std::vector<T> &data) { return staged(data.data(), data.size() * sizeof(T)); }
     void copy(const GpuBuffer &from, const GpuBuffer &to, VkDeviceSize offset, VkDeviceSize bytes);
-    // The start of a layer, from texels in rows as long as what's written.
-    void copy(const GpuBuffer &from, VkDeviceSize at, GpuImage &to, uint32_t layer, uint32_t width, uint32_t height);
+    // The start of a layer, or of one of its levels, from texels in rows as long as what's written.
+    void copy(const GpuBuffer &from, VkDeviceSize at, GpuImage &to, uint32_t layer, uint32_t width, uint32_t height, uint32_t level = 0);
     void zero(const GpuBuffer &b);
     void zero(GpuImage &i);
     void become(GpuImage &image, VkImageLayout layout, bool discard = false);
@@ -209,6 +209,7 @@ class Gpu
     GLFWwindow *window = nullptr;
     VkDebugUtilsMessengerEXT messenger = VK_NULL_HANDLE;
     VkSurfaceKHR surface = VK_NULL_HANDLE;
+    VkSampler sampler = VK_NULL_HANDLE;
     std::unique_ptr<Batch> open;
     std::deque<std::unique_ptr<Batch>> batches;
     std::vector<std::unique_ptr<Batch>> spare;
