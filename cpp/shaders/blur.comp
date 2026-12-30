@@ -1,0 +1,29 @@
+#version 460
+#extension GL_EXT_samplerless_texture_functions : require
+// The picture blurred along one axis by a Gaussian, over what's in it. The capture's cameras,
+// where alpha is above 1, stay as they are and don't spread.
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(push_constant) uniform Blur { ivec2 axis; float sigma; } B;
+layout(set = 0, binding = 0) uniform texture2D image;
+layout(set = 0, binding = 1, rgba16f) uniform writeonly image2D next;
+void main() {
+  ivec2 size = textureSize(image, 0), p = ivec2(gl_GlobalInvocationID.xy);
+  if (any(greaterThanEqual(p, size))) return;
+  vec4 o = texelFetch(image, p, 0);
+  if (o.a <= 1.01) {
+    int reach = int(ceil(4.0 * B.sigma));
+    vec4 sum = vec4(0.0);
+    float weights = 0.0;
+    for (int k = -reach; k <= reach; k++) {
+      ivec2 q = p + k * B.axis;
+      if (any(lessThan(q, ivec2(0))) || any(greaterThanEqual(q, size))) continue;
+      vec4 c = texelFetch(image, q, 0);
+      if (c.a > 1.01) continue;
+      float w = exp(-0.5 * float(k * k) / (B.sigma * B.sigma));
+      sum += w * c;
+      weights += w;
+    }
+    o = sum / weights;
+  }
+  imageStore(next, p, o);
+}

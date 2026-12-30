@@ -1,0 +1,30 @@
+[submodule "cpp/external/argparse"]
+	path = cpp/external/argparse
+	url = https://github.com/p-ranav/argparse.git
+[submodule "cpp/external/glfw"]
+	path = cpp/external/glfw
+	url = https://github.com/glfw/glfw.git
+[submodule "cpp/external/glslang"]
+	path = cpp/external/glslang
+	url = https://github.com/KhronosGroup/glslang.git
+[submodule "cpp/external/imgui"]
+	path = cpp/external/imgui
+	url = https://github.com/ocornut/imgui.git
+[submodule "cpp/external/stb"]
+	path = cpp/external/stb
+	url = https://github.com/nothings/stb.git
+[submodule "cpp/external/volk"]
+	path = cpp/external/volk
+	url = https://github.com/zeux/volk.git
+[submodule "cpp/external/vulkan-headers"]
+	path = cpp/external/vulkan-headers
+	url = https://github.com/KhronosGroup/Vulkan-Headers.git
+[submodule "cpp/external/cereal"]
+	path = cpp/external/cereal
+	url = https://github.com/USCiLab/cereal.git
+[submodule "cpp/external/libwebp"]
+	path = cpp/external/libwebp
+	url = https://github.com/webmproject/libwebp.git
+[submodule "cpp/external/zlib"]
+	path = cpp/external/zlib
+	url = https://github.com/madler/zlib.git

@@ -1,0 +1,66 @@
+#version 460
+// One 4-bit pass of an LSD radix sort, in three steps over blocks of 256 keys: COUNT each block's digits; SCAN the counts
+// (digit by digit, block by block) into where each block's keys of each digit go; SCATTER the keys there, in order.
+layout(local_size_x = 256) in;
+layout(push_constant) uniform Pass { uint count, shift, blocks, across; } P;
+layout(std430, set = 0, binding = 0) buffer Counts { uint counts[]; }; // [digit * blocks + block]
+
+#ifdef COUNT
+layout(std430, set = 0, binding = 1) readonly buffer Keys { uint keys[]; };
+shared uint tally[16];
+void main() {
+  uint t = gl_LocalInvocationIndex, block = gl_WorkGroupID.y * P.across + gl_WorkGroupID.x, i = block * 256u + t;
+  if (t < 16u) tally[t] = 0u;
+  memoryBarrierShared(); barrier();
+  if (block < P.blocks && i < P.count) atomicAdd(tally[(keys[i] >> P.shift) & 15u], 1u);
+  memoryBarrierShared(); barrier();
+  if (t < 16u && block < P.blocks) counts[t * P.blocks + block] = tally[t];
+}
+#endif
+
+#ifdef SCAN
+shared uint sums[256];
+void main() {
+  uint t = gl_LocalInvocationIndex, total = P.blocks * 16u, each = (total + 255u) / 256u;
+  uint first = min(t * each, total), last = min(first + each, total), sum = 0u;
+  for (uint i = first; i < last; i++) sum += counts[i];
+  sums[t] = sum;
+  memoryBarrierShared(); barrier();
+  for (uint step = 1u; step < 256u; step <<= 1u) {
+    uint add = t >= step ? sums[t - step] : 0u;
+    memoryBarrierShared(); barrier();
+    sums[t] += add;
+    memoryBarrierShared(); barrier();
+  }
+  uint run = sums[t] - sum;
+  for (uint i = first; i < last; i++) { uint v = counts[i]; counts[i] = run; run += v; }
+}
+#endif
+
+#ifdef SCATTER
+layout(std430, set = 0, binding = 1) readonly buffer KeysIn { uint keysIn[]; };
+layout(std430, set = 0, binding = 2) readonly buffer ValuesIn { uint valuesIn[]; };
+layout(std430, set = 0, binding = 3) writeonly buffer KeysOut { uint keysOut[]; };
+layout(std430, set = 0, binding = 4) writeonly buffer ValuesOut { uint valuesOut[]; };
+// Each key's rank among the block's keys of its digit: how many earlier keys in the block share it (a stable order).
+shared uint digits[256];
+void main() {
+  uint t = gl_LocalInvocationIndex, block = gl_WorkGroupID.y * P.across + gl_WorkGroupID.x, i = block * 256u + t;
+  bool valid = block < P.blocks && i < P.count;
+  uint key = 0u, value = 0u, digit = 16u; // none: past the end
+  if (valid) {
+    key = keysIn[i];
+    value = valuesIn[i];
+    digit = (key >> P.shift) & 15u;
+  }
+  digits[t] = digit;
+  memoryBarrierShared(); barrier();
+  if (valid) {
+    uint rank = 0u;
+    for (uint j = 0u; j < t; j++) rank += uint(digits[j] == digit);
+    uint at = counts[digit * P.blocks + block] + rank;
+    keysOut[at] = key;
+    valuesOut[at] = value;
+  }
+}
+#endif

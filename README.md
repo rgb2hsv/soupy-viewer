@@ -54,6 +54,10 @@ freezes the choice to look at it from elsewhere.
 
 antsy-library has this repo as a submodule, `external/soupy-viewer`.
 
+## On the desktop
+
+[`cpp`](cpp/README.md) has the same viewer as a desktop program, in C++ and Vulkan. Only it uses the submodules, so the page needs none of them.
+
 ## Phones
 
 On a screen up to 640 pixels wide, or a touch screen up to 500 high, the view fills the page and the panel is hidden. The toolbar has

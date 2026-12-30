@@ -1,0 +1,249 @@
+// The window's panel, toolbar and view, by a made-up mouse and keyboard, without a display.
+#include "check.hpp"
+#include "ui.hpp"
+
+#include <GLFW/glfw3.h>
+#include <imgui_impl_glfw.h>
+
+using namespace soupy;
+
+namespace
+{
+struct Hand {
+    GLFWwindow *window;
+    Gpu &gpu;
+    Viewer &viewer;
+    Ui &ui;
+    std::array<double, 2> at{};
+
+    void frames(int n = 3)
+    {
+        for (int k = 0; k < n; k++) ui.frame();
+    }
+    void load()
+    {
+        for (int k = 0; k < 5000 && viewer.loading(); k++) ui.frame(), std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        check(!viewer.loading(), "a file loads in time");
+        frames(4);
+    }
+    void move(double x, double y)
+    {
+        at = {x, y};
+        ImGui_ImplGlfw_CursorPosCallback(window, x, y);
+        frames(2);
+    }
+    void press(bool down, int button = GLFW_MOUSE_BUTTON_LEFT)
+    {
+        ImGui_ImplGlfw_MouseButtonCallback(window, button, down ? GLFW_PRESS : GLFW_RELEASE, 0);
+        frames(2);
+    }
+    bool place(const std::string &name, double across = 0.5)
+    {
+        const auto p = ui.places.find(name);
+        if (!check(p != ui.places.end(), "there's " + name + " to press")) return false;
+        const auto &[x0, y0, x1, y1] = p->second;
+        move(x0 + (x1 - x0) * across, (y0 + y1) / 2);
+        return true;
+    }
+    void click(const std::string &name, double across = 0.5)
+    {
+        if (!place(name, across)) return;
+        press(true);
+        press(false);
+        frames(2);
+    }
+    void doubleClick(const std::string &name)
+    {
+        if (!place(name)) return;
+        for (int k = 0; k < 2; k++)
+            for (const int action : {GLFW_PRESS, GLFW_RELEASE}) ImGui_ImplGlfw_MouseButtonCallback(window, GLFW_MOUSE_BUTTON_LEFT, action, 0), frames(1);
+        frames(3);
+    }
+    void drag(double dx, double dy, int button = GLFW_MOUSE_BUTTON_LEFT)
+    {
+        press(true, button);
+        const auto from = at;
+        for (int k = 1; k <= 5; k++) move(from[0] + dx * k / 5, from[1] + dy * k / 5);
+        press(false, button);
+    }
+    // A key that's held for a moment. The backend knows it by its place on the keyboard too, which isn't given.
+    void hold(ImGuiKey key)
+    {
+        ImGui::GetIO().AddKeyEvent(key, true);
+        for (int k = 0; k < 5; k++) ui.frame(), std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        ImGui::GetIO().AddKeyEvent(key, false);
+        frames(3);
+    }
+    // Forgets where widgets were: what's there afterwards is what's shown now.
+    bool shows(const std::string &name)
+    {
+        ui.places.clear();
+        frames(2);
+        return ui.places.contains(name);
+    }
+};
+
+void runs(GLFWwindow *window, Gpu &gpu, const Folder &folder)
+{
+    const std::string soup = folder.write("files/soup.ply", plyOf(manyQuads(3000))), splats = folder.write("files/splats.ply", plyOf(manyGaussians(3000)));
+    folder.write("files/mesh.ply", TrianglePly);
+    folder.write("files/readme.txt", "not one of ours");
+    folder.write("examples/index.json", R"([{"name":"Garden","metadata":"garden-metadata.json","encodings":["qsoup","mesh"]}])");
+    folder.write("examples/garden-metadata.json", R"({"encodings":{"qsoup":"garden-soup.ply","mesh":"garden-mesh.ply"}})");
+    folder.write("examples/garden-soup.ply", plyOf(manyQuads(300)));
+    folder.write("examples/garden-mesh.ply", TrianglePly);
+    folder.write("saved/x", "");
+
+    Viewer viewer(gpu, folder.path("examples"));
+    Ui ui(window, gpu, viewer);
+    ui.saveFolder = folder.path("saved");
+    Hand hand{window, gpu, viewer, ui};
+    ImGui_ImplGlfw_WindowFocusCallback(window, GLFW_TRUE);
+    ImGui_ImplGlfw_CursorEnterCallback(window, GLFW_TRUE);
+    hand.frames(4);
+    check(!ui.lively(), "an empty window rests");
+    Settings &s = viewer.settings;
+
+    // The examples' toggle.
+    hand.click("garden-metadata.json/qsoup");
+    hand.load();
+    check(viewer.scene && viewer.scene->name == "garden-soup.ply" && !s.spin, "an example's button opens it, still", viewer.error);
+    hand.click("spin");
+    check(s.spin, "Orbit turns it");
+    hand.click("spin");
+    check(!s.spin, "and stops it");
+    hand.click("garden-metadata.json/mesh");
+    hand.load();
+    check(viewer.scene && viewer.scene->name == "garden-mesh.ply" && !s.spin, "the other encoding takes its place", viewer.error);
+    hand.click("garden-metadata.json/mesh");
+    check(!viewer.scene, "the open one's button closes it");
+
+    // Dropped files.
+    const char *paths[] = {soup.c_str()};
+    ui.drop(1, paths);
+    hand.load();
+    check(viewer.scene && viewer.scene->name == "soup.ply", "a dropped file opens", viewer.error);
+    hand.frames(6);
+    gpu.flush();
+    hand.frames(4);
+
+    // The toolbar and the panel.
+    check(hand.shows("Outline cells") && !hand.shows("Point size") && !hand.shows("Meshlets") && hand.shows("Fill gaps"), "the panel has what goes with a soup, and nothing else");
+    hand.click("mode");
+    hand.click("mode/Normals");
+    check(s.mode == 2, "Shading's menu picks one", std::to_string(s.mode));
+    hand.click("mode");
+    hand.click("mode/Color");
+    check(s.mode == 0, "and goes back");
+    hand.click("outline");
+    check(s.outline, "Wireframe turns on");
+    hand.click("outline");
+    hand.click("Outline cells");
+    check(s.cells, "a check box turns on");
+    hand.click("Outline cells");
+    check(!s.cells, "and off");
+    hand.click("Opacity", 0.25);
+    check(s.opacity > 0.3 && s.opacity < 0.7, "a slider goes where it's pressed", format("%g", s.opacity));
+    hand.click("Fill gaps", 0.99);
+    check(s.fill == 64, "to its end", std::to_string(s.fill));
+    hand.click("Harmonics degree");
+    hand.click("Harmonics degree/0 (none)");
+    hand.click("Up axis");
+    hand.click("Up axis/+z");
+    check(s.up == "z" && viewer.camera.up[2] == 1, "a menu picks the up axis", s.up);
+    hand.click("Up axis");
+    hand.click("Up axis/−y (COLMAP)");
+    const uint32_t width = viewer.W;
+    hand.click("Resolution");
+    hand.click("Resolution/Half");
+    check(viewer.W < width, "Half draws fewer pixels", std::to_string(viewer.W));
+    hand.click("Resolution");
+    hand.click("Resolution/Screen");
+    check(viewer.W == width, "and Screen all of them");
+
+    // The view.
+    const auto camera = viewer.camera;
+    hand.place("canvas");
+    hand.drag(60, 0);
+    check(viewer.camera.yaw != camera.yaw && viewer.camera.target == camera.target, "dragging turns it");
+    hand.place("canvas");
+    hand.drag(60, 20, GLFW_MOUSE_BUTTON_RIGHT);
+    check(viewer.camera.target != camera.target, "the right button moves it");
+    ImGui_ImplGlfw_ScrollCallback(window, 0, 3);
+    hand.frames();
+    check(viewer.camera.distance < camera.distance, "the wheel moves it closer");
+    const Vec3 target = viewer.camera.target;
+    hand.hold(ImGuiKey_W);
+    check(viewer.camera.target != target, "W moves it on");
+    hand.click("reset");
+    check(viewer.camera.target == camera.target && std::abs(viewer.camera.distance - camera.distance) < 1e-9, "Reset view goes back");
+
+    // Out of the way.
+    hand.click("toggle");
+    check(!ui.panelShown && !hand.shows("Opacity") && viewer.W > width, "the panel hides, and leaves the view more room");
+    hand.click("toggle");
+    check(ui.panelShown && hand.shows("Opacity"), "and comes back");
+
+    // Saved, never over another.
+    hand.click("save");
+    hand.click("save");
+    check(std::filesystem::exists(pathOf(folder.path("saved/soup.png"))) && std::filesystem::exists(pathOf(folder.path("saved/soup (1).png"))), "Save PNG saves another each time");
+    const Image saved = decodeImage(fileBytes(folder.path("saved/soup.png")));
+    check(saved.width == viewer.W && saved.height == viewer.H, "of the view's size");
+
+    // The box to pick files in.
+    ui.folder = folder.path("files");
+    hand.click("open");
+    check(hand.shows("browser/soup.ply") && hand.shows("browser/splats.ply") && !hand.shows("browser/readme.txt"), "it lists the files that open");
+    hand.click("browser/splats.ply");
+    hand.click("browser/open");
+    hand.load();
+    check(viewer.scene && viewer.scene->name == "splats.ply" && !hand.shows("browser/open"), "Open opens the picked one", viewer.error);
+    check(!hand.shows("Fill gaps") && hand.shows("Opacity"), "the panel goes with it");
+    hand.click("open");
+    hand.click("browser/up");
+    check(hand.shows("browser/files") && hand.shows("browser/saved"), "Up shows the folder above");
+    const auto before = viewer.scene;
+    hand.doubleClick("browser/files");
+    check(viewer.scene == before && hand.shows("browser/mesh.ply"), "a double click on a folder opens only the folder");
+    std::this_thread::sleep_for(std::chrono::milliseconds(400)); // or it'd be a third click
+    hand.doubleClick("browser/mesh.ply");
+    hand.load();
+    check(viewer.scene && viewer.scene->name == "mesh.ply", "a double click opens a file", viewer.error);
+    hand.click("open");
+    hand.click("browser/cancel");
+    check(!hand.shows("browser/open"), "Cancel closes the box");
+
+    // Another one while one is loading, by the mouse.
+    hand.click("garden-metadata.json/qsoup");
+    ui.drop(1, paths);
+    hand.frames(1);
+    hand.click("garden-metadata.json/mesh");
+    hand.load();
+    check(viewer.scene && viewer.scene->name == "garden-mesh.ply" && viewer.error.empty(), "the last one asked for is what opens", viewer.error);
+    ui.drop(1, paths);
+    hand.frames(2); // and the window closes
+}
+} // namespace
+
+int main()
+{
+    glfwInitHint(GLFW_PLATFORM, GLFW_PLATFORM_NULL);
+    if (!glfwInit()) return SkipCode;
+    glfwWindowHint(GLFW_CLIENT_API, GLFW_NO_API);
+    GLFWwindow *window = glfwCreateWindow(1100, 1300, "test", nullptr, nullptr);
+    {
+        std::unique_ptr<Gpu> gpu;
+        try {
+            gpu = std::make_unique<Gpu>(Gpu::Options{nullptr, true, ""});
+        } catch (const std::exception &e) {
+            std::cout << "ui: skipped, as there's no Vulkan to draw with (" << e.what() << ")" << std::endl;
+            return SkipCode;
+        }
+        const Folder folder;
+        runs(window, *gpu, folder);
+    }
+    glfwDestroyWindow(window);
+    glfwTerminate();
+    return report("ui");
+}

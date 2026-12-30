@@ -1,0 +1,27 @@
+#version 460
+#extension GL_EXT_samplerless_texture_functions : require
+// The gaps' fill: SEED it with the pixels quads cover, GROW it by a pixel, SHRINK it by a pixel. Alpha is 1 where it's filled.
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(set = 0, binding = 0) uniform texture2D image;
+layout(set = 0, binding = 1, rgba16f) uniform writeonly image2D next;
+const float Covered = 0.02; // as in common.glsl
+void main() {
+  ivec2 size = textureSize(image, 0), p = ivec2(gl_GlobalInvocationID.xy);
+  if (any(greaterThanEqual(p, size))) return;
+  vec4 c = texelFetch(image, p, 0), o = vec4(0.0);
+#ifdef SEED
+  // The quads' own color. Alpha is above 1 where the capture's cameras show.
+  if (c.a >= Covered && c.a <= 1.01) o = vec4(clamp(c.rgb / c.a, 0.0, 1.0), 1.0);
+#else
+  // Past the image's edge is the pixel itself, which neither fills nor empties it.
+  vec4 left = texelFetch(image, ivec2(max(p.x - 1, 0), p.y), 0), right = texelFetch(image, ivec2(min(p.x + 1, size.x - 1), p.y), 0);
+  vec4 up = texelFetch(image, ivec2(p.x, max(p.y - 1, 0)), 0), down = texelFetch(image, ivec2(p.x, min(p.y + 1, size.y - 1)), 0);
+#ifdef GROW
+  vec4 sum = left + right + up + down; // empty pixels are 0
+  o = c.a > 0.0 || sum.a == 0.0 ? c : sum / sum.a;
+#else
+  if (min(min(left.a, right.a), min(up.a, down.a)) > 0.0) o = c;
+#endif
+#endif
+  imageStore(next, p, o);
+}

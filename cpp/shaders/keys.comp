@@ -1,0 +1,20 @@
+#version 460
+#extension GL_GOOGLE_include_directive : require
+#extension GL_EXT_samplerless_texture_functions : require
+#include "common.glsl"
+// Each quad's or Gaussian's sort key: its center's camera depth, as bits that sort far to near. Those of the leaves in view, a
+// workgroup each: 256 centers from 256 times the leaf's number, with their own numbers, as bits, in w.
+layout(local_size_x = 256) in;
+layout(std430, set = 0, binding = 1) readonly buffer Centers { vec4 centers[]; };
+layout(std430, set = 0, binding = 2) writeonly buffer Keys { uint keys[]; };
+layout(std430, set = 0, binding = 3) writeonly buffer Values { uint values[]; };
+layout(std430, set = 0, binding = 4) readonly buffer Leaves { uint leaves[]; };
+void main() {
+  uint t = gl_LocalInvocationIndex, block = gl_WorkGroupID.y * V.counts.y + gl_WorkGroupID.x, i = block * 256u + t;
+  if (i >= V.counts.x) return;
+  vec4 center = centers[leaves[block] * 256u + t];
+  uint bits = floatBitsToUint(dot(V.forward.xyz, center.xyz) + V.translation.z);
+  uint ordered = (bits & 0x80000000u) != 0u ? ~bits : bits | 0x80000000u; // ascending like the floats
+  keys[i] = ~ordered;                                                      // so ascending keys go far to near
+  values[i] = floatBitsToUint(center.w);
+}
