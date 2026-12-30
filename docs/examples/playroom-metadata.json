@@ -7,6 +7,9 @@
         "translation": [0.04086736764011049, -0.3914185914936302, -0.2078100306663958]
     },
     "view": "DSC05588.jpg",
+    "settings": {
+        "opacity": 2.0
+    },
     "cameras": [{
             "id": 0,
             "img_name": "DSC05572.jpg",
