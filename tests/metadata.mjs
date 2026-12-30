@@ -113,7 +113,7 @@ async function checks(webgl) {
   await show("by.json", JSON.stringify({ attribution: `  ${by}\n`, cameras }));
   check("an attribution shows, as text", credit() === by && !$("attribution").children.length, credit());
   const view = $("view").getBoundingClientRect(), box = $("attribution").getBoundingClientRect(), style = getComputedStyle($("attribution"));
-  check("small, at the bottom right", view.right - box.right <= 12 && view.right >= box.right && view.bottom - box.bottom <= 8 && view.bottom >= box.bottom && box.left > view.left + view.width / 2 && parseFloat(style.fontSize) <= 12, [view, box]);
+  check("small, close to the bottom right corner", view.right - box.right <= 6 && view.right >= box.right && view.bottom - box.bottom <= 4 && view.bottom >= box.bottom && box.left > view.left + view.width / 2 && parseFloat(style.fontSize) <= 12, [view, box]);
   check("in white, with black blurred around it", style.color === "rgb(255, 255, 255)" && /rgb\(0, 0, 0\) 0px 0px [1-9]/.test(style.textShadow), [style.color, style.textShadow]);
   const pixels = () => { const c = soupy.capture(); return c.getContext("2d").getImageData(0, 0, c.width, c.height).data; }, signed = pixels();
   capture.attribution = "";

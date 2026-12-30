@@ -109,7 +109,7 @@ void runs(GLFWwindow *window, Gpu &gpu, const Folder &folder)
     hand.load();
     check(viewer.scene && viewer.scene->name == "garden-soup.ply" && !s.spin, "an example's button opens it, still", viewer.error);
     check(viewer.attribution() == "Ada Lovelace" && hand.shows("attribution"), "who made it is over the view");
-    if (const auto &p = ui.places["attribution"], &c = ui.places["canvas"]; check(p[2] <= c[2] && p[3] <= c[3] && c[2] - p[2] < 20 && c[3] - p[3] < 20, "at the bottom right")) {
+    if (const auto &p = ui.places["attribution"], &c = ui.places["canvas"]; check(p[2] <= c[2] && p[3] <= c[3] && c[2] - p[2] < 10 && c[3] - p[3] < 10, "close to the bottom right corner")) {
         const Image shown = ui.picture(), saved = viewer.snapshot();
         const auto white = [](const Image &i, int x0, int y0, int x1, int y1) {
             int n = 0;

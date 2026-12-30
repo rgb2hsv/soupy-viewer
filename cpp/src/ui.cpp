@@ -442,12 +442,10 @@ void Ui::layOut()
     ImGui::SetNextWindowPos({left, pad});
     ImGui::SetNextWindowSize({std::max(W - left - pad, 60 * u), std::max(H - 2 * pad, 60 * u)});
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0, 0));
-    if (!panelShown) {
-        ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 0);
-        ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 0);
-    }
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 0);
+    if (!panelShown) ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 0);
     ImGui::Begin("Viewer", nullptr, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoBringToFrontOnFocus | ImGuiWindowFlags_NoScrollWithMouse);
-    ImGui::PopStyleVar(panelShown ? 1 : 3);
+    ImGui::PopStyleVar(panelShown ? 2 : 3);
     const ImVec2 at = ImGui::GetWindowPos(), size = ImGui::GetWindowSize();
     toolbar(size.x);
     const float bar = 41 * u, edge = panelShown ? std::max(1.f, u) : 0;
@@ -535,13 +533,13 @@ void Ui::canvas(ImVec2 at, ImVec2 size)
 {
     const ImGuiIO &io = ImGui::GetIO();
     ImDrawList *list = ImGui::GetWindowDrawList();
-    list->AddRectFilled(at, {at.x + size.x, at.y + size.y}, Back, panelShown ? 12 * u : 0, ImDrawFlags_RoundCornersBottom);
+    list->AddRectFilled(at, {at.x + size.x, at.y + size.y}, Back);
     const float ratio = io.DisplayFramebufferScale.x * u; // the screen's pixels to one of the page's
     viewer.setBox(size.x / u, size.y / u, ratio);
     const ImVec2 shown(float(viewer.shown[0]) * u, float(viewer.shown[1]) * u);
     const auto whole = [&](float v) { return std::floor(v * io.DisplayFramebufferScale.x + 0.5f) / io.DisplayFramebufferScale.x; }; // where a pixel starts
     const ImVec2 from(whole(at.x + (size.x - shown.x) / 2), whole(at.y + (size.y - shown.y) / 2));
-    if (texture) list->AddImageRounded(ImTextureRef(texture), from, {from.x + shown.x, from.y + shown.y}, {0, 0}, {1, 1}, IM_COL32_WHITE, panelShown && shown.y >= size.y - 1 ? 11 * u : 0, ImDrawFlags_RoundCornersBottom);
+    if (texture) list->AddImage(ImTextureRef(texture), from, {from.x + shown.x, from.y + shown.y});
     places["canvas"] = {from.x, from.y, from.x + shown.x, from.y + shown.y};
 
     ImGui::SetCursorScreenPos(at);
@@ -628,7 +626,7 @@ float Ui::attribution(ImVec2 at, ImVec2 size)
     if (text.empty()) return 0;
     ImGui::PushFont(nullptr, 11);
     ImFont *font = ImGui::GetFont();
-    const float high = ImGui::GetFontSize(), wide = std::max(60 * u, size.x - 24 * u);
+    const float high = ImGui::GetFontSize(), wide = std::max(60 * u, size.x - 17 * u);
     std::vector<std::pair<const char *, const char *>> lines;
     for (const char *from = text.data(), *end = from + text.size(); from < end;) {
         const char *to = std::min(font->CalcWordWrapPosition(high, from, end, wide), end);
@@ -638,7 +636,7 @@ float Ui::attribution(ImVec2 at, ImVec2 size)
         if (from < end && *from == '\n') from++;
     }
     ImDrawList *list = ImGui::GetWindowDrawList();
-    const float line = std::round(1.35f * high), right = at.x + size.x - 12 * u, top = at.y + size.y - 8 * u - line * float(lines.size());
+    const float line = std::round(1.35f * high), right = at.x + size.x - 5 * u, top = at.y + size.y - 3 * u - line * float(lines.size());
     // The blur is the text in faint black, over and over, less so the farther from where it is.
     const auto each = [&](float dx, float dy, ImU32 color) {
         for (size_t k = 0; k < lines.size(); k++) {
@@ -653,7 +651,7 @@ float Ui::attribution(ImVec2 at, ImVec2 size)
     each(0, 0, rgb(0xffffff));
     ImGui::PopFont();
     places["attribution"] = {right - wide, top, right, top + line * float(lines.size())};
-    return line * float(lines.size());
+    return line * float(lines.size()) - 5 * u; // the legend is 8 over it, as it is over the edge
 }
 
 // What the colors of a qsoup's views (the shaders' quadView) or a glTF's mean, at the bottom of the picture.
@@ -758,8 +756,9 @@ void Ui::panel()
     ImGui::SetNextWindowPos({10 * u, 10 * u});
     ImGui::SetNextWindowSize({320 * u, std::max(60 * u, ImGui::GetIO().DisplaySize.y - 20 * u)});
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0, 0));
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 0);
     ImGui::Begin("Panel", nullptr, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings);
-    ImGui::PopStyleVar();
+    ImGui::PopStyleVar(2);
     ImDrawList *list = ImGui::GetWindowDrawList();
     const ImVec2 at = ImGui::GetWindowPos();
     drawBadge(list, {at.x + 16 * u, at.y + 8 * u}, 40 * u);

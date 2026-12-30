@@ -19,14 +19,14 @@ html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text);
 
 /* The panel on the left and the viewer, its toolbar over the view; without the panel, the viewer fills the window */
 body { display: flex; flex-direction: row-reverse; gap: 10px; padding: 10px; }
-.pane { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); box-shadow: var(--shadow); overflow: hidden; }
+.pane { background: var(--panel); border: 1px solid var(--line); box-shadow: var(--shadow); overflow: hidden; }
 #viewer { flex: 1; min-width: 0; display: flex; flex-direction: column; }
 #view { flex: 1; min-height: 0; position: relative; display: flex; align-items: center; justify-content: center; background: var(--bg); touch-action: none; }
 canvas { display: block; }
 #panel { flex: none; width: 320px; overflow-x: hidden; overflow-y: auto; }
 body.hidden-panel { padding: 0; }
 body.hidden-panel #panel { display: none; }
-body.hidden-panel #viewer { border: 0; border-radius: 0; }
+body.hidden-panel #viewer { border: 0; }
 #panel h1 { position: sticky; top: 0; z-index: 2; font-size: 15px; font-weight: 650; letter-spacing: -.01em; line-height: 1.35; margin: 0; padding: 8px 16px;
   border-bottom: 1px solid var(--line); display: flex; align-items: center; gap: 10px; background: rgba(23,26,32,.92); backdrop-filter: blur(8px); }
 #panel h1 span { display: block; color: var(--dim); font-weight: normal; font-size: 12px; letter-spacing: 0; }
@@ -113,7 +113,7 @@ body.dragging #drop { color: var(--text); }
 @media (prefers-reduced-motion: reduce) { #progressFill.sliding { width: 100%; opacity: .45; animation: none; } }
 /* Over the bottom of the picture: the legend, and under it at the right, who made the scene */
 #notes { position: absolute; inset: auto 12px 8px; display: flex; flex-direction: column; align-items: center; gap: 8px; pointer-events: none; }
-#attribution { align-self: flex-end; color: #fff; font-size: 11px; line-height: 1.35; text-align: right; white-space: pre-line; overflow-wrap: anywhere;
+#attribution { align-self: flex-end; margin: 0 -7px -5px 0; /* nearer the corner than the legend is to the edges */ color: #fff; font-size: 11px; line-height: 1.35; text-align: right; white-space: pre-line; overflow-wrap: anywhere;
   text-shadow: 0 0 2px #000, 0 0 3px #000, 0 0 5px #000; }
 #attribution[hidden] { display: none; }
 /* What the colors of a qsoup's views mean */
@@ -149,7 +149,7 @@ body.dragging #drop { color: var(--text); }
 @media (max-width: 640px), (max-height: 500px) and (pointer: coarse) {
   html, body { height: 100dvh; overscroll-behavior: none; }
   body, body.hidden-panel { padding: 0; gap: 0; }
-  #viewer { border: 0; border-radius: 0; box-shadow: none; }
+  #viewer { border: 0; box-shadow: none; }
   #tools { gap: 2px; min-height: 52px; padding: 4px; touch-action: manipulation; }
   #tools > *, #tools > #frustumsTool { display: none !important; }
   #tools > #menu, #tools > .pick, #tools > .tool:not(#frustumsTool), #tools > #reset { display: inline-flex !important; align-items: center; }
@@ -164,7 +164,7 @@ body.dragging #drop { color: var(--text); }
   #tools > .pick { flex: 0 1 auto; min-width: 0; } /* as wide as there's room for */
   #tools select { min-width: 0; max-width: 130px; height: 40px; font-size: 16px; }
   /* Closed, it's hidden by its visibility, which an error inside it can undo: that shows at the bottom of the screen. */
-  #panel, body.hidden-panel #panel { display: block; visibility: hidden; position: fixed; z-index: 5; top: 56px; left: 8px; width: min(360px, calc(100vw - 16px)); max-height: calc(100dvh - 64px); }
+  #panel, body.hidden-panel #panel { display: block; visibility: hidden; position: fixed; z-index: 5; top: 56px; left: 8px; width: min(360px, calc(100vw - 16px)); max-height: calc(100dvh - 64px); border-radius: var(--radius); }
   body.menu-open #panel { visibility: visible; }
   #panel > h1, #panel > section:not(:first-of-type), #panel > section > :not(#examples, #error, .buttons), #panel .buttons:not(:has(~ #examples[hidden])) { display: none; }
   #panel > section { padding: 10px; }
