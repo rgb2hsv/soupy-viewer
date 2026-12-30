@@ -561,7 +561,7 @@ void Ui::canvas(ImVec2 at, ImVec2 size)
         list->AddText(nullptr, 0, {at.x + (size.x - extent.x) / 2, at.y + (size.y - extent.y) / 2}, Dim, hint, nullptr, wrap);
         ImGui::PopFont();
     }
-    legend(at, size);
+    legend(at, {size.x, size.y - attribution(at, size)});
     if (nowMs() - notedAt < 5000) {
         const std::string text = fitted(noted, size.x - 60 * u);
         const ImVec2 extent = ImGui::CalcTextSize(text.c_str()), corner(at.x + (size.x - extent.x) / 2 - 12 * u, at.y + 14 * u), end(corner.x + extent.x + 24 * u, corner.y + extent.y + 14 * u);
@@ -594,6 +594,42 @@ void Ui::progress(ImVec2 at, ImVec2 size)
         list->AddRectFilled({x, bar.y}, {x + 0.3f * inner, bar.y + 6 * u}, Accent, 3 * u);
     }
     list->PopClipRect();
+}
+
+// Who made the scene, at the bottom right, in white with a blurry black outline. It's over the picture, not in it, so Save PNG leaves it out.
+// Gives the height it takes from what else is at the bottom.
+float Ui::attribution(ImVec2 at, ImVec2 size)
+{
+    const std::string text = viewer.attribution();
+    if (text.empty()) return 0;
+    ImGui::PushFont(nullptr, 11);
+    ImFont *font = ImGui::GetFont();
+    const float high = ImGui::GetFontSize(), wide = std::max(60 * u, size.x - 24 * u);
+    std::vector<std::pair<const char *, const char *>> lines;
+    for (const char *from = text.data(), *end = from + text.size(); from < end;) {
+        const char *to = std::min(font->CalcWordWrapPosition(high, from, end, wide), end);
+        if (to == from && *to != '\n') to = end; // not even a letter fits
+        lines.push_back({from, to});
+        for (from = to; from < end && *from == ' ';) from++;
+        if (from < end && *from == '\n') from++;
+    }
+    ImDrawList *list = ImGui::GetWindowDrawList();
+    const float line = std::round(1.35f * high), right = at.x + size.x - 12 * u, top = at.y + size.y - 8 * u - line * float(lines.size());
+    // The blur is the text in faint black, over and over, less so the farther from where it is.
+    const auto each = [&](float dx, float dy, ImU32 color) {
+        for (size_t k = 0; k < lines.size(); k++) {
+            const auto [from, to] = lines[k];
+            list->AddText({std::round(right - ImGui::CalcTextSize(from, to).x) + dx, std::round(top + line * float(k)) + dy}, color, from, to);
+        }
+    };
+    const float step = std::max(1.f, std::round(u));
+    for (int y = -3; y <= 3; y++)
+        for (int x = -3; x <= 3; x++)
+            if (const int away = x * x + y * y; away <= 10) each(float(x) * step, float(y) * step, rgb(0x000000, 0.22f * std::exp(-float(away) / 5)));
+    each(0, 0, rgb(0xffffff));
+    ImGui::PopFont();
+    places["attribution"] = {right - wide, top, right, top + line * float(lines.size())};
+    return line * float(lines.size());
 }
 
 // What the colors of a qsoup's views mean, at the bottom of the picture. They're the shaders' (quadView).

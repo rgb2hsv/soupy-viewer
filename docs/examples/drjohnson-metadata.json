@@ -1,6 +1,7 @@
 {
     "scene": "drjohnson-soup-small.zsoup",
     "encodings": {"qsoup": "drjohnson-soup-small.zsoup", "gsplats": "drjohnson-splats.spz", "mesh": "drjohnson-mesh.zply"},
+    "attribution": "Deep Blending, Hedman et al. 2018",
     "pose": {
         "rotation": [[0.2925962350805027, 0.8425386432137734, 0.4522345386060302], [-0.8425386432137734, 0.003488248877625999, 0.5386246065779594], [0.4522345386060302, -0.5386246065779594, 0.7108920137971233]],
         "translation": [0.014187600324678015, -0.15834170706406225, -0.058564388577046864]

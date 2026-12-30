@@ -128,6 +128,13 @@ function setCapture(c) {
   else if ($("up").value === "capture") orbitCapture();
   useSettings(c.given);
 }
+// Who made what's open, by the scene's metadata or else its cameras'. It's over the canvas, not in it, so Save PNG leaves it out.
+function showAttribution() {
+  const text = scene && scene.metadata && scene.metadata.attribution || capture && capture.attribution || "", box = $("attribution");
+  if (box.textContent === text) return;
+  box.textContent = text;
+  box.hidden = !text;
+}
 // The settings that a metadata.json may give its scene: the panel's controls by their names, each with a value as the control has
 // it (true or false, a number, one of a menu's values, or a color as #rrggbb). They last as long as the cameras do: then each goes
 // back to what it was, unless it was changed by hand meanwhile.

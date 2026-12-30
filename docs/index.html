@@ -38,7 +38,8 @@
     camera's center takes its photo's pose and field of view.
   - A scene's metadata.json, as gsoup.SceneMetadata writes it: the scene to draw, by its path from the metadata's (or its
     files by their encodings, such as qsoup and gsplats, which the examples' buttons pick from), a pose that
-    puts its center at the origin with up along -y, values for this panel's controls, and its cameras.
+    puts its center at the origin with up along -y, values for this panel's controls, an attribution to show over the view, and its
+    cameras.
   - Or the views of a camera calibration in OpenCV's .yml (its calibration sample's output: camera_matrix, image_width,
     image_height and extrinsic_parameters, a rotation vector and translation for each view), each view a camera, in the
     board's units and axes.
@@ -87,7 +88,10 @@
 <div id="view">
   <canvas id="canvas"></canvas>
   <div id="drop"><span class="phone">Choose an example from the menu at the top left</span><span class="wide">Drop a .zsoup, a .mlod, a soup, gsplat, mesh (with its textures) or point cloud .ply or .zply, a gsplat .spz, or a cameras.json or OpenCV calibration .yml, anywhere in the window, or open one from the panel</span></div>
-  <div id="legend" role="note" aria-label="What the shading's colors mean" hidden></div>
+  <div id="notes">
+    <div id="legend" role="note" aria-label="What the shading's colors mean" hidden></div>
+    <div id="attribution" role="note" aria-label="Attribution" hidden></div>
+  </div>
   <div id="progress" role="progressbar" aria-label="Loading" hidden>
     <div class="what"><span id="progressName"></span><span id="progressText"></span></div>
     <div class="track"><div id="progressFill"></div></div>

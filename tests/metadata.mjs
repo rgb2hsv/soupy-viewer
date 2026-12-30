@@ -106,6 +106,23 @@ async function checks(webgl) {
   for (const bad of [{}, [], { gsplats: "/etc/a.spz" }, { mesh: "a.json" }])
     check(`encodings ${JSON.stringify(bad)} are refused`, /encodings needs names/.test(await quiet(() => show("bad.json", JSON.stringify({ encodings: bad, cameras })))), $("error").textContent);
 
+  // Who made it: over the view, and not in what Save PNG saves.
+  const credit = () => { draw(); return $("attribution").checkVisibility() ? $("attribution").textContent : ""; }, by = "Photos by Ada Lovelace\n© <b>2026</b>";
+  await show("mesh.ply", ply);
+  check("nothing is credited without an attribution", credit() === "", credit());
+  await show("by.json", JSON.stringify({ attribution: `  ${by}\n`, cameras }));
+  check("an attribution shows, as text", credit() === by && !$("attribution").children.length, credit());
+  const view = $("view").getBoundingClientRect(), box = $("attribution").getBoundingClientRect(), style = getComputedStyle($("attribution"));
+  check("small, at the bottom right", view.right - box.right <= 12 && view.right >= box.right && view.bottom - box.bottom <= 8 && view.bottom >= box.bottom && box.left > view.left + view.width / 2 && parseFloat(style.fontSize) <= 12, [view, box]);
+  check("in white, with black blurred around it", style.color === "rgb(255, 255, 255)" && /rgb\(0, 0, 0\) 0px 0px [1-9]/.test(style.textShadow), [style.color, style.textShadow]);
+  const pixels = () => { const c = soupy.capture(); return c.getContext("2d").getImageData(0, 0, c.width, c.height).data; }, signed = pixels();
+  capture.attribution = "";
+  check("it goes with it", credit() === "", credit());
+  const unsigned = pixels();
+  check("the saved picture is the same with it and without", signed.length === unsigned.length && signed.every((v, i) => v === unsigned[i]));
+  setCapture(null);
+  check("an attribution has to be text", /bad\.json: attribution needs text/.test(await quiet(() => show("bad.json", JSON.stringify({ attribution: 3, cameras })))) && !soupy.cameras, $("error").textContent);
+
   // Examples: garden-* bring garden-metadata.json with the frustums hidden; one without cameras has none.
   const real = window.fetch, files = { "garden-soup.ply": ply, "garden-mesh.ply": ply, "garden-metadata.json": posed, "ball.ply": ply };
   window.fetch = async url => { const name = String(url).split("/").pop(); return files[name] ? new Response(files[name]) : new Response("", { status: 404 }); };
@@ -125,17 +142,19 @@ async function checks(webgl) {
   // By its own URL, metadata opens the scene it names, beside it.
   setCapture(null);
   clearScene();
-  files["metadata.json"] = JSON.stringify({ scene: "parts/soup.ply", settings: { fill: 0 }, ...JSON.parse(posed) });
+  files["metadata.json"] = JSON.stringify({ attribution: "Ada", scene: "parts/soup.ply", settings: { fill: 0 }, ...JSON.parse(posed) });
   files["soup.ply"] = ply;
   const asked = [], answer = window.fetch;
   window.fetch = async url => { asked.push(new URL(url, location.href).pathname); return answer(url); };
   await openUrl("scans/one/metadata.json");
   check("metadata opens its scene", asked.join(" ") === "/scans/one/metadata.json /scans/one/parts/soup.ply" && scene && scene.name === "soup.ply" && $("error").textContent === "", [asked, $("error").textContent]);
   check("with its cameras, pose and settings", soupy.cameras.name === "metadata.json" && near(camera.target, center) && near(camera.up, [1, 0, 0]) && settings.fill === 0 && !settings.frustums, [camera.target, settings.fill]);
+  check("and its attribution", credit() === "Ada", credit());
   asked.length = 0;
   await openUrl("scans/one/metadata.json");
   check("and not again if it's open", asked.length === 1 && soupy.cameras.name === "metadata.json" && settings.fill === 0, asked);
   clearScene();
+  check("an empty page credits nobody", credit() === "", credit());
   asked.length = 0;
   await openUrl("examples/ball.ply");
   await openUrl("scans/one/metadata.json", null, true);

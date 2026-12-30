@@ -695,6 +695,11 @@ void Viewer::showFrustums(bool on, bool hidden)
     settings.frustums = on;
     dirty = true;
 }
+std::string Viewer::attribution() const
+{
+    if (scene && scene->metadata && !scene->metadata->attribution.empty()) return scene->metadata->attribution;
+    return cameras ? cameras->attribution : "";
+}
 void Viewer::setCapture(std::shared_ptr<const Metadata> c)
 {
     useSettings(nullptr); // back to what they were before the last ones'

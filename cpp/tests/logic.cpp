@@ -231,6 +231,9 @@ static void cameras()
     for (const char *bad : {"{}", "[]", "{\"gsplats\":\"/etc/a.spz\"}", "{\"mesh\":\"a.json\"}"}) refused(std::string("{\"encodings\":") + bad + ",\"cameras\":[" + list + "]}", "encodings needs names");
     for (const char *bad : {"\"/etc/soup.ply\"", "\"https://example.com/soup.ply\"", "\"//example.com/soup.ply\"", "\"bad.json\"", "\"\"", "3"}) refused(std::string("{\"scene\":") + bad + ",\"cameras\":[" + list + "]}", "scene needs a .zsoup");
     refused("{\"cameras\":[1", "JSON");
+    refused("{\"attribution\":3,\"cameras\":[" + list + "]}", "attribution needs text");
+    check(posed->attribution.empty() && metadata("{\"attribution\":\"  Ada\\n\u00a9 2026 \",\"cameras\":[" + list + "]}")->attribution == "Ada\n\u00a9 2026", "an attribution is read, without the space around it");
+    check(metadata("{\"scene\":\"a.ply\",\"attribution\":\"Ada\"}")->attribution == "Ada", "without cameras too");
 }
 
 int main()

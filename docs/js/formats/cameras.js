@@ -7,11 +7,11 @@
 // scene by. scene is the file to draw, by its path from the metadata's;
 // encodings, that scene's files by what each has it as (qsoup, gsplats, mesh, ...), the first of them its scene without one; web, those of its encodings that this page opens another file for, such as a smaller one to download; pose, a rotation (by rows) and a translation that put
 // what the photos were taken around at the origin, with up along -y; view, the img_name of the photo to open from; settings, values for the panel's controls by their names
-// (useSettings). Each may be left out.
+// (useSettings); attribution, who made the scene, shown over the view. Each may be left out.
 function loadCameras(buffer, name) {
   let data;
   try { data = JSON.parse(new TextDecoder().decode(buffer)); } catch (e) { throw new Error(`${name} isn't valid JSON: ${e.message}`); }
-  let scene = null, encodings = null, pose = null, given = null, view = null;
+  let scene = null, encodings = null, pose = null, given = null, view = null, attribution = "";
   const isScene = file => typeof file === "string" && !/^([a-z][a-z\d+.-]*:|[/\\])/i.test(file) && /\.(zsoup|z?ply|spz|mlod)$/i.test(file);
   if (data && !Array.isArray(data) && (Array.isArray(data.cameras) || data.scene != null || data.encodings != null)) {
     if (data.scene != null) {
@@ -31,11 +31,15 @@ function loadCameras(buffer, name) {
       if (own) scene = data.web[own];
       encodings = { ...encodings, ...data.web };
     }
+    if (data.attribution != null) {
+      if (typeof data.attribution !== "string") throw new Error(`${name}: attribution needs text, such as "Photos by Ada Lovelace, CC BY 4.0"`);
+      attribution = data.attribution.trim();
+    }
     // Only a scene's files, for one that no cameras are known of.
     if (data.cameras == null) {
       const of = ["pose", "view", "settings"].find(key => data[key] != null);
       if (of) throw new Error(`${name}: ${of} needs cameras with it`);
-      return { kind: "metadata", name, scene, encodings };
+      return { kind: "metadata", name, scene, encodings, attribution };
     }
     if (data.pose != null) {
       const { rotation: R, translation: t } = data.pose, three = v => Array.isArray(v) && v.length === 3 && v.every(Number.isFinite);
@@ -64,7 +68,7 @@ function loadCameras(buffer, name) {
   });
   const from = view == null ? null : list.find(c => c.name === view);
   if (from === undefined) throw new Error(`${name}: view needs the img_name of one of its cameras, not ${JSON.stringify(view)}`);
-  return { ...captureOf(list, name, pose), scene, encodings, given, from };
+  return { ...captureOf(list, name, pose), scene, encodings, given, from, attribution };
 }
 
 // A capture of cameras: each a name, center, right, down and forward (in the world), width, height, fx, fy, cx, cy, near, far.

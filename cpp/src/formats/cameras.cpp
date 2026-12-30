@@ -11,7 +11,8 @@ namespace soupy
 // Or a scene's metadata.json: an object with that array as cameras, and what to show the scene by. scene is the file to draw, by its path
 // from the metadata's; encodings, that scene's files by what each has it as (qsoup, gsplats, mesh, ...), the first of them its scene without
 // one; pose, a rotation (by rows) and a translation that put what the photos were taken around at the origin, with up along -y; view, the
-// img_name of the photo to open from; settings, values for the panel's controls by their names. Each may be left out.
+// img_name of the photo to open from; settings, values for the panel's controls by their names; attribution, who made the
+// scene, shown over the view. Each may be left out.
 std::shared_ptr<Metadata> loadCameras(ByteSpan bytes, const std::string &name)
 {
     const rapidjson::Document doc = parseJson(bytes, name);
@@ -47,6 +48,12 @@ std::shared_ptr<Metadata> loadCameras(ByteSpan bytes, const std::string &name)
             if (!out->scene) out->scene = out->encodings[0].second;
         }
         const Json *given = member(doc, "settings"), *from = member(doc, "view"), *stand = member(doc, "pose");
+        if (const Json *by = member(doc, "attribution")) {
+            if (!by->IsString()) throw error(": attribution needs text, such as \"Photos by Ada Lovelace, CC BY 4.0\"");
+            const std::string text = by->GetString();
+            const size_t first = text.find_first_not_of(" \t\r\n"), last = text.find_last_not_of(" \t\r\n");
+            if (first != std::string::npos) out->attribution = text.substr(first, last - first + 1);
+        }
         // Only a scene's files, for one that no cameras are known of.
         if (!list) {
             for (const char *key : {"pose", "view", "settings"}) if (member(doc, key)) throw error(std::string(": ") + key + " needs cameras with it");
