@@ -59,7 +59,8 @@ antsy-library has this repo as a submodule, `external/soupy-viewer`.
 
 On a screen up to 640 pixels wide, or a touch screen up to 500 high, the view fills the page and the panel is hidden. The toolbar has
 only Shading, Wireframe, Orbit and, at the top left, a menu of the examples (or an Open button where there are none). One finger
-orbits, two zoom and pan. The canvas has at most 2 pixels across one of the page's. `node tests/phone.mjs` checks this in Chrome.
+orbits, two zoom and pan. The canvas has at most 2 pixels across one of the page's. A phone starts
+with the garden, unless the URL has a `file` or `cameras`: its qsoup, a download of 131 MB. `node tests/phone.mjs` checks this in Chrome.
 
 ## Qsoup
 
@@ -202,6 +203,8 @@ To add an example, put its files and metadata in the folder, with a line for eac
 ```json
 {"name": "Garden", "metadata": "garden-metadata.json", "encodings": ["qsoup", "gsplats", "mesh"]}
 ```
+
+A row with `"phone": "qsoup"` is the one phones start with, in that encoding.
 
 A file that's opened by its own URL finds its metadata by name: `garden-metadata.json` for `garden-soup.zsoup` and any other
 `garden-*`.

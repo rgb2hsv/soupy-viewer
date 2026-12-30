@@ -29,6 +29,7 @@ async function start() {
   const file = params.get("file");
   examples = listExamples();
   if (file) await openUrl(file);
+  else if (!params.get("cameras")) await openPhoneExample();
   if (params.get("cameras") && !$("error").textContent) await openUrl(params.get("cameras"), null, Boolean(file));
 }
 start();

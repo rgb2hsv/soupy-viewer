@@ -89,6 +89,13 @@ function openExample(metadata, encoding) {
   showExample({ metadata, encoding });
   return openUrl(`examples/${encodeURIComponent(metadata)}`, null, false, encoding);
 }
+// What a phone starts with, which has no file to drop: the example whose row in the list has a `phone`, in that encoding. Not if
+// anything else was opened before the list was in.
+async function openPhoneExample() {
+  if (!PhoneLayout.matches || !matchMedia("(pointer: coarse)").matches) return; // a narrow window isn't one
+  const e = (await examples).find(e => e.encodings.includes(e.phone));
+  if (e && !opening) await openExample(e.metadata, e.phone);
+}
 // The metadata of an example that's opened by its own URL, if there is any: garden-metadata.json for garden-soup.zsoup and every
 // other garden-*, or garden.*. An example opens without it if it can't be read.
 async function exampleMetadata(name) {

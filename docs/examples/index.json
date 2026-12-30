@@ -1,5 +1,5 @@
 [
-  {"name": "Garden", "metadata": "garden-metadata.json", "encodings": ["qsoup", "gsplats", "mesh"]},
+  {"name": "Garden", "metadata": "garden-metadata.json", "encodings": ["qsoup", "gsplats", "mesh"], "phone": "qsoup"},
   {"name": "Kids room", "metadata": "kids_room-metadata.json", "encodings": ["qsoup", "gsplats", "mesh"]},
   {"name": "Truck", "metadata": "truck-metadata.json", "encodings": ["qsoup", "gsplats", "mesh"]}
 ]

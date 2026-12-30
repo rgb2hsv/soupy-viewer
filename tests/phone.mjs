@@ -9,7 +9,7 @@ async function checks(webgl) {
   const near = (a, b, e = 1e-6) => a.length === b.length && a.every((v, i) => Math.abs(v - b[i]) <= e);
   const shows = e => e.checkVisibility({ visibilityProperty: true }), menuOpen = () => shows($("examples")) && $("menu").getAttribute("aria-expanded") === "true";
   const ply = "ply\nformat ascii 1.0\nelement vertex 3\nproperty float x\nproperty float y\nproperty float z\nelement face 1\nproperty list uchar int vertex_indices\nend_header\n1 2 3\n2 2 3\n1 3 3\n3 0 1 2\n";
-  const files = { "a.ply": ply, "b.ply": ply, "index.json": JSON.stringify([{ name: "A", metadata: "a-metadata.json", encodings: ["qsoup", "mesh"] }]),
+  const files = { "a.ply": ply, "b.ply": ply, "index.json": JSON.stringify([{ name: "A", metadata: "a-metadata.json", encodings: ["qsoup", "mesh"], phone: "mesh" }, { name: "C", metadata: "c-metadata.json", encodings: ["qsoup"] }]),
     "a-metadata.json": JSON.stringify({ encodings: { qsoup: "a.ply", mesh: "b.ply" } }) };
   const real = window.fetch;
   window.fetch = async url => { const text = files[String(url).split("/").pop()]; return text === undefined ? new Response("", { status: 404 }) : new Response(text); };
@@ -29,6 +29,19 @@ async function checks(webgl) {
   check("their buttons are big enough for a finger", qsoup.getBoundingClientRect().height >= 40 && $("menu").getBoundingClientRect().height >= 44, qsoup.getBoundingClientRect().height);
   window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
   check("Escape closes it", !menuOpen());
+  // As at the start of the page, which had no examples then.
+  check("nothing opened without examples", !scene && !opening);
+  const media = window.matchMedia;
+  window.matchMedia = () => ({ matches: false });
+  await openPhoneExample();
+  check("a narrow window with a mouse starts empty", !scene && !opening);
+  window.matchMedia = media;
+  await openPhoneExample();
+  check("a phone starts with the example that's for phones", scene && scene.name === "b.ply" && mesh.getAttribute("aria-pressed") === "true" && qsoup.getAttribute("aria-pressed") === "false", scene && scene.name);
+  const before = opening;
+  await openPhoneExample();
+  check("but not once something was opened", opening === before);
+  clearScene();
   const pick = async b => { $("menu").click(); b.click(); for (let i = 0; i < 100 && !$("progress").hidden; i++) await new Promise(r => setTimeout(r, 20)); };
   await pick(mesh);
   check("picking one opens it and closes the menu", scene && scene.name === "b.ply" && !menuOpen(), scene && scene.name);
