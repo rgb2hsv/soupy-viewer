@@ -14,6 +14,8 @@ namespace fs = std::filesystem;
 
 // The meshlets' outlines are 2.5 times the wireframe's lines: a quarter of the mean edge, as meshlet-viewer's, to begin with.
 constexpr double OutlineRatio = 2.5;
+// The least blur of a dithered picture, in the canvas's pixels: less leaves more grain, and more loses more detail than grain.
+constexpr double DitherBlur = 1;
 
 bool isCameras(const std::string &name)
 {
@@ -925,7 +927,7 @@ void Viewer::draw(const Quality &quality, std::function<void(double)> done)
     v.mode = mode;
     v.normalize = soup && settings.normalize;
     v.opaque = dithers;
-    v.pictureBlur = dithers && !lines ? std::max(blurs, 0.5) : blurs * quality.scale; // dithering needs some
+    v.pictureBlur = dithers && !lines ? std::max(blurs, DitherBlur) : blurs * quality.scale;
     v.fill = soup && settings.fill > 0 && !lines ? std::max(1, int(std::lround(settings.fill * perPixel))) : 0;
     v.cut = meshlets ? &s->cut : nullptr;
     v.meshletWidth = meshlets && settings.meshletOutline ? OutlineRatio * lineWidth() : 0;

@@ -36,7 +36,7 @@ void main() {
     alpha = mix(alpha, max(alpha, 0.9), cover);
   }
 #ifdef OPAQUE
-  if (alpha <= dither(p, vOwn)) discard; // how see-through it is comes from how many of its pixels are there
+  if (alpha <= randomDither(p, vOwn)) discard; // how see-through it is comes from how many of its pixels are there
   outColor = vec4(color, 1.0);
   return;
 #endif
