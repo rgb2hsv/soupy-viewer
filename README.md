@@ -198,6 +198,7 @@ A `metadata.json` says how to open a scene, as antsy-library's `gsoup.SceneMetad
   "pose": {"rotation": [[1, 0, 0], [0, 1, 0], [0, 0, 1]], "translation": [0, 0, 0]},
   "view": "DSC07956.JPG",
   "settings": {"fill": 0},
+  "attribution": "Photos by Ada Lovelace, CC BY 4.0",
   "cameras": []
 }
 ```
@@ -220,6 +221,8 @@ A `metadata.json` says how to open a scene, as antsy-library's `gsoup.SceneMetad
   `meshletOutline`, `pointShape`, `pointSize`, `harmonics`, `overflow`, `opacity`, `blur`, `normalize`, `fill`, `background` (it and
   `lineColor` as `"#rrggbb"`), `depthFrustums`, `frustumSize`, `orbitPath`, `fov`, `spin` and `spinSpeed`; the values are the controls' own
   (`docs/index.html`), so `lineWidth`, `pointSize` and `frustumSize` are powers of 10.
+- `attribution` is text that credits who made the scene. It shows in small letters at the bottom right of the view, with line breaks where
+  it has them. Save PNG leaves it out. In a file without `cameras`, it shows when the file is what opens the scene.
 
 The cameras' frustums start hidden; the Cameras button shows them. `node tests/metadata.mjs` checks all this in Chrome.
 

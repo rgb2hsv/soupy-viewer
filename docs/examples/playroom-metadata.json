@@ -1,6 +1,7 @@
 {
     "scene": "playroom-soup-small.zsoup",
     "encodings": {"qsoup": "playroom-soup-small.zsoup", "gsplats": "playroom-splats.spz", "mesh": "playroom-mesh.zply"},
+    "attribution": "Deep Blending, Hedman et al. 2018",
     "pose": {
         "rotation": [[0.9999766170586047, -0.006696850673526945, -0.0013847480222477183], [0.006696850673526945, 0.9179712331891063, 0.39659042755508833], [-0.0013847480222477183, -0.39659042755508833, 0.9179946161305017]],
         "translation": [0.04086736764011049, -0.3914185914936302, -0.2078100306663958]

@@ -122,6 +122,7 @@ class Viewer
     std::shared_ptr<const Metadata> cameras; // the open capture's
     const Capture *capture() const { return cameras ? &*cameras->capture : nullptr; }
     void setCapture(std::shared_ptr<const Metadata> c);
+    std::string attribution() const; // who made what's open, by the scene's metadata or else its cameras'
     void showCapture(); // after what its overlay shows has changed
 
     // ---------- Settings

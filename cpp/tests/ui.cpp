@@ -89,7 +89,7 @@ void runs(GLFWwindow *window, Gpu &gpu, const Folder &folder)
     folder.write("files/mesh.ply", TrianglePly);
     folder.write("files/readme.txt", "not one of ours");
     folder.write("examples/index.json", R"([{"name":"Garden","metadata":"garden-metadata.json","encodings":["qsoup","mesh"]}])");
-    folder.write("examples/garden-metadata.json", R"({"encodings":{"qsoup":"garden-soup.ply","mesh":"garden-mesh.ply"}})");
+    folder.write("examples/garden-metadata.json", R"({"encodings":{"qsoup":"garden-soup.ply","mesh":"garden-mesh.ply"},"attribution":"Ada Lovelace"})");
     folder.write("examples/garden-soup.ply", plyOf(manyQuads(300)));
     folder.write("examples/garden-mesh.ply", TrianglePly);
     folder.write("saved/x", "");
@@ -108,6 +108,22 @@ void runs(GLFWwindow *window, Gpu &gpu, const Folder &folder)
     hand.click("garden-metadata.json/qsoup");
     hand.load();
     check(viewer.scene && viewer.scene->name == "garden-soup.ply" && !s.spin, "an example's button opens it, still", viewer.error);
+    check(viewer.attribution() == "Ada Lovelace" && hand.shows("attribution"), "who made it is over the view");
+    if (const auto &p = ui.places["attribution"], &c = ui.places["canvas"]; check(p[2] <= c[2] && p[3] <= c[3] && c[2] - p[2] < 20 && c[3] - p[3] < 20, "at the bottom right")) {
+        const Image shown = ui.picture(), saved = viewer.snapshot();
+        const auto white = [](const Image &i, int x0, int y0, int x1, int y1) {
+            int n = 0;
+            for (int y = std::max(0, y0); y < std::min(int(i.height), y1); y++) for (int x = std::max(0, x0); x < std::min(int(i.width), x1); x++) {
+                const uint8_t *px = i.pixels.data() + (size_t(y) * i.width + size_t(x)) * 4;
+                n += px[0] > 180 && px[1] > 180 && px[2] > 180; // small letters are mostly edges
+            }
+            return n;
+        };
+        const int W = int(saved.width), H = int(saved.height);
+        const int there = white(shown, int(p[2]) - 60, int(p[1]), int(p[2]), int(p[3])), left = white(saved, W - 80, H - 30, W, H);
+        check(there > 20, "in white", std::to_string(there));
+        check(left == 0, "and not in what's saved", std::to_string(left));
+    }
     hand.click("spin");
     check(s.spin, "Orbit turns it");
     hand.click("spin");
@@ -117,6 +133,7 @@ void runs(GLFWwindow *window, Gpu &gpu, const Folder &folder)
     check(viewer.scene && viewer.scene->name == "garden-mesh.ply" && !s.spin, "the other encoding takes its place", viewer.error);
     hand.click("garden-metadata.json/mesh");
     check(!viewer.scene, "the open one's button closes it");
+    check(!hand.shows("attribution"), "and nobody's credited");
 
     // Dropped files.
     const char *paths[] = {soup.c_str()};

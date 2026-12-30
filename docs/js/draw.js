@@ -62,6 +62,7 @@ function draw(quality = FullQuality) {
   // pixels, as it was in the photos'.
   const mode = settings.mode;
   showLegend();
+  showAttribution();
   const dithers = quality.opaque && s && (soup || s.kind === "splats" || mode === 0 && seesThrough(s));
   const blurs = soup && renderer.keepsCoverage && mode === 0 && !settings.outline && !settings.cells;
   const view = {

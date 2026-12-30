@@ -43,6 +43,7 @@ class Ui
     void statsSection();
     void toolbar(float width);
     void canvas(ImVec2 at, ImVec2 size);
+    float attribution(ImVec2 at, ImVec2 size);
     void legend(ImVec2 at, ImVec2 size);
     void progress(ImVec2 at, ImVec2 size);
     void browser();

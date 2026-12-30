@@ -38,6 +38,7 @@ struct Metadata {
     std::optional<Capture> capture;
     std::optional<size_t> from; // the photo to open from
     std::vector<std::pair<std::string, GivenValue>> given; // settings
+    std::string attribution; // who made the scene, or empty
 
     const std::string *encoding(const std::string &key) const
     {
