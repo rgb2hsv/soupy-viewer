@@ -71,6 +71,21 @@ async function checks(webgl, files) {
       check(`${name} from ${way}`, Math.max(...off) <= 4, `${off.map(x => x.toFixed(1))} of 255 off`);
     }
   }
+  // Blending the seams between quads knows what changes inside one, cells of a constant size too: with none that touch, nothing is left to blend.
+  if (!webgl && !await load(bytesOf(files["quads.ply"]), "quads.ply")) {
+    const before = settings.seams, pictures = [];
+    for (const seams of [0, 64]) { settings.seams = seams; pictures.push(await show(front)); }
+    settings.seams = before;
+    const off = quads.map(({ half }, p) => {
+      let most = 0;
+      for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+        if (Math.abs((x + 0.5 - W / 2) / 100 - (p - 2)) > half[1] - 0.03 || Math.abs((y + 0.5 - H / 2) / 100) > half[0] - 0.03) continue;
+        for (let ch = 0; ch < 3; ch++) most = Math.max(most, Math.abs(pictures[0][(y * W + x) * 4 + ch] - pictures[1][(y * W + x) * 4 + ch]));
+      }
+      return most;
+    });
+    check("blending seams leaves the colors inside a quad", Math.max(...off) <= 2, `${off} of 255 off`);
+  }
   // The same without blending: grid_blend is soup_info's last field but those after it, by its place in the header.
   const flat = bytesOf(files["quads.ply"]), header = new TextDecoder("latin1").decode(flat), fields = header.slice(header.indexOf("element soup_info"), header.indexOf("end_header")).match(/property \w+ \w+/g).map(f => f.split(" ")[2]);
   const at = flat.length - 4 * (fields.length - fields.indexOf("grid_blend"));

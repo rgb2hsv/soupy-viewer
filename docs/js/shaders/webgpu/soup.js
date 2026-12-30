@@ -198,11 +198,38 @@ fn quadView(i: Out, mode: u32, share: f32) -> vec3f {
   return scaleColor((i.stores.z - V.depth.x) / max(V.depth.y - V.depth.x, 1e-9));
 }
 
+// A cell's color at uv, in cells, or what's blended between their centers.
+fn gridColor(i: Out, uv: vec2f, n: vec2i) -> vec3f {
+  if (V.counts.w == 0u) { return cellColor(i, n, vec2i(floor(uv))); }
+  let at = clamp(uv - 0.5, vec2f(0.0), vec2f(n - 1));
+  let low = floor(at);
+  let cell = vec2i(low);
+  let part = at - low;
+  return mix(mix(cellColor(i, n, cell), cellColor(i, n, cell + vec2i(1, 0)), part.x),
+    mix(cellColor(i, n, cell + vec2i(0, 1)), cellColor(i, n, cell + vec2i(1, 1)), part.x), part.y);
+}
+// The way from the eye through a pixel.
+fn toward(p: vec2f) -> vec3f { return vec3f((p.x - (V.lens.z - 0.5)) / V.lens.x, (p.y - (V.lens.w - 0.5)) / V.lens.y, 1.0); }
+
+#ifdef SEAMS
+// For gpu-seams: how much the quad's own color changes to the next pixel to the right, and down, and the color without the harmonics.
+struct Seams { @location(0) color: vec4f, @location(1) right: vec4f, @location(2) down: vec4f, @location(3) base: vec4f }
+var<private> own: Seams;
 @fragment
-fn fragmentMain(i: Out) -> @location(0) vec4f {
+fn fragmentMain(i: Out) -> Seams {
+  own.color = quadColor(i);
+  return own;
+}
+#endif
+#ifndef SEAMS
+@fragment
+fn fragmentMain(i: Out) -> @location(0) vec4f { return quadColor(i); }
+#endif
+
+fn quadColor(i: Out) -> vec4f {
   let p = i.position.xy - 0.5; // from the top left, whole numbers at pixel centers, as the trainer numbers them
   let n = max(vec2i(i32(i.tile.x), i32(i.opacities.z)), vec2i(1)); // columns and rows
-  let hit = planeHit(i, vec3f((p.x - (V.lens.z - 0.5)) / V.lens.x, (p.y - (V.lens.w - 0.5)) / V.lens.y, 1.0));
+  let hit = planeHit(i, toward(p));
   let across = gridUV(i, hit, V.shape.z);
   let uv = across * i.grid.xy + i.grid.zw;
   let uvWidth = fwidth(uv);
@@ -254,22 +281,21 @@ fn fragmentMain(i: Out) -> @location(0) vec4f {
   var alpha = -expm1(-tau) * select(share, 1.0, mode == 8u); // its view shows the texels that are clear too
 
   var color: vec3f;
+  var varies = false; // from pixel to pixel
+  var harmonics = vec3f(0.0); // its part of the color
   if (mode == 1u) { color = matcap(normalize(i.normalCamera)); }
   else if (mode == 2u) { color = 0.5 + 0.5 * normalize(i.normal); }
   else if (mode == 3u) { color = depthColor(hit.z); }
   else if (mode >= 5u) { color = quadView(i, mode, share); }
   else {
-    if (i.tile.x == 0.0) { color = max(0.5 + i.harmonic, vec3f(0.0)); }
+    if (i.tile.x == 0.0) { color = max(0.5 + i.harmonic, vec3f(0.0)); harmonics = i.harmonic; }
     // A page that isn't in yet is empty.
     else if (V.flags.w > 0.0 && textureLoad(atlas, vec2i(i.tile.zw) + 1, i32(i.tile.y), 0).a == 0.0) { color = matcap(normalize(i.normalCamera)); }
-    else if (V.counts.w > 0u) {
-      let at = clamp(uv - 0.5, vec2f(0.0), vec2f(n - 1));
-      let low = floor(at);
-      let cell = vec2i(low);
-      let part = at - low;
-      color = mix(mix(cellColor(i, n, cell), cellColor(i, n, cell + vec2i(1, 0)), part.x),
-        mix(cellColor(i, n, cell + vec2i(0, 1)), cellColor(i, n, cell + vec2i(1, 1)), part.x), part.y);
-    } else { color = cellColor(i, n, vec2i(floor(uv))); }
+    else {
+      color = gridColor(i, uv, n);
+      varies = max(n.x, n.y) > 1;
+      harmonics = i.harmonic;
+    }
   }
 #ifdef LAYER
   color = ShadeColor;
@@ -306,6 +332,15 @@ fn fragmentMain(i: Out) -> @location(0) vec4f {
 #endif
 #ifdef OPAQUE
   alpha = 1.0;
+#endif
+#ifdef SEAMS
+  own.right = vec4f(0.0, 0.0, 0.0, alpha);
+  own.down = own.right;
+  own.base = vec4f((color - harmonics) * alpha, alpha);
+  if (varies) {
+    own.right = vec4f((gridColor(i, gridUV(i, planeHit(i, toward(p + vec2f(1.0, 0.0))), V.shape.z) * i.grid.xy + i.grid.zw, n) - color) * alpha, alpha);
+    own.down = vec4f((gridColor(i, gridUV(i, planeHit(i, toward(p + vec2f(0.0, 1.0))), V.shape.z) * i.grid.xy + i.grid.zw, n) - color) * alpha, alpha);
+  }
 #endif
 #ifndef LAYER
   return vec4f(color * alpha, alpha);

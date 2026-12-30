@@ -7,6 +7,9 @@
         "translation": [0.014187600324678015, -0.15834170706406225, -0.058564388577046864]
     },
     "view": "IMG_6340.jpg",
+    "settings": {
+        "opacity": 2.0
+    },
     "cameras": [{
             "id": 0,
             "img_name": "IMG_6292.jpg",

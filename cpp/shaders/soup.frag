@@ -20,6 +20,11 @@ layout(location = 13) flat in vec3 vNormalCamera;
 layout(location = 14) flat in vec4 vGrid;
 
 layout(location = 0) out vec4 outColor;
+#ifdef SEAMS
+layout(location = 1) out vec4 outRight; // how much the quad's own color changes to the next pixel to the right, and down, for seams.comp
+layout(location = 2) out vec4 outDown;
+layout(location = 3) out vec4 outBase; // the color without the harmonics
+#endif
 
 // Where this pixel's ray (direction d from the eye) meets the springl's plane, in the camera's axes; a ray that misses
 // it goes off toward a side, as gridCellAt takes it.
@@ -41,6 +46,14 @@ vec3 cellColor(ivec2 cell, ivec2 n) {
   vec3 color = texelFetch(uAtlas, texel, 0).rgb;
   if (uOverflow) color += vec3(texelFetch(uOver, texel, 0).rgb) * uOverStep;
   return max(color + vSh, 0.0);
+}
+
+vec3 gridColor(vec2 uv, ivec2 n) {
+  if (!uBlend) return cellColor(ivec2(floor(uv)), n);
+  vec2 at = clamp(uv - 0.5, vec2(0.0), vec2(n - 1)), low = floor(at);
+  ivec2 cell = ivec2(low);
+  return mix(mix(cellColor(cell, n), cellColor(cell + ivec2(1, 0), n), at.x - low.x),
+    mix(cellColor(cell + ivec2(0, 1), n), cellColor(cell + 1, n), at.x - low.x), at.y - low.y);
 }
 
 // How much of the quad's opacity there is at (u, v) of its grid, blended between the centers of its cells.
@@ -70,11 +83,14 @@ vec3 quadView(float share) {
   return scaleColor((vStores.z - uDepthRange.x) / max(uDepthRange.y - uDepthRange.x, 1e-9));
 }
 
+// The way from the eye through a pixel.
+vec3 toward(vec2 p) { return vec3((p.x - (uLens.z - 0.5)) / uLens.x, (p.y - (uLens.w - 0.5)) / uLens.y, 1.0); }
+
 void main() {
   // Pixels as the trainer numbers them: from the top left, whole numbers at their centers.
   vec2 p = gl_FragCoord.xy - 0.5;
   ivec2 n = max(ivec2(int(vTile.x), vOpacity.z), 1); // columns and rows
-  vec3 hit = planeHit(vec3((p.x - (uLens.z - 0.5)) / uLens.x, (p.y - (uLens.w - 0.5)) / uLens.y, 1.0));
+  vec3 hit = planeHit(toward(p));
   vec2 across = gridUV(hit, uBeyond), uv = across * vGrid.xy + vGrid.zw, uvWidth = fwidth(uv);
   // The hit's world distance to the rectangle's edges, in its plane (before any discard, for the derivative).
   vec3 o = hit - vP0;
@@ -113,20 +129,21 @@ void main() {
   float share = texelOpacity(across), alpha = -expm1(-tau) * (uMode == 8 ? 1.0 : share);
 
   vec3 color;
+  bool varies = false; // from pixel to pixel
+  vec3 harmonics = vec3(0.0); // its part of the color
   if (uMode == 1) color = matcap(normalize(vNormalCamera));
   else if (uMode == 2) color = 0.5 + 0.5 * normalize(vNormal);
   else if (uMode >= 5) color = quadView(share);
   else if (uMode == 3) color = turbo(1.0 - (hit.z - uDepthRange.x) / max(uDepthRange.y - uDepthRange.x, 1e-9));
   else {
-    if (vTile.x == 0.0) color = max(0.5 + vSh, 0.0);
+    if (vTile.x == 0.0) color = max(0.5 + vSh, 0.0), harmonics = vSh;
     // A page that isn't in yet is empty.
     else if (uPartial && texelFetch(uAtlas, ivec3(ivec2(vTile.zw) + 1, int(vTile.y)), 0).a == 0.0) color = matcap(normalize(vNormalCamera));
-    else if (uBlend) {
-      vec2 at = clamp(uv - 0.5, vec2(0.0), vec2(n - 1)), low = floor(at);
-      ivec2 cell = ivec2(low);
-      color = mix(mix(cellColor(cell, n), cellColor(cell + ivec2(1, 0), n), at.x - low.x),
-        mix(cellColor(cell + ivec2(0, 1), n), cellColor(cell + 1, n), at.x - low.x), at.y - low.y);
-    } else color = cellColor(ivec2(floor(uv)), n);
+    else {
+      color = gridColor(uv, n);
+      varies = max(n.x, n.y) > 1;
+      harmonics = vSh;
+    }
   }
 #ifdef LAYER
   color = ShadeColor;
@@ -163,5 +180,13 @@ void main() {
   outColor = layer(ivec2(gl_FragCoord.xy), normalize(vNormal), color, alpha);
 #else
   outColor = vec4(color * alpha, alpha);
+#ifdef SEAMS
+  outRight = outDown = vec4(0.0, 0.0, 0.0, alpha);
+  outBase = vec4((color - harmonics) * alpha, alpha);
+  if (varies) {
+    outRight.rgb = (gridColor(gridUV(planeHit(toward(p + vec2(1.0, 0.0))), uBeyond) * vGrid.xy + vGrid.zw, n) - color) * alpha;
+    outDown.rgb = (gridColor(gridUV(planeHit(toward(p + vec2(0.0, 1.0))), uBeyond) * vGrid.xy + vGrid.zw, n) - color) * alpha;
+  }
+#endif
 #endif
 }

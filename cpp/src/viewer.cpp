@@ -722,6 +722,7 @@ void Viewer::addControls()
     range("blur", 0, 2, 0.05, s.blur);
     check("normalize", s.normalize);
     controls["fill"] = {Control::Range, 0, 64, 1, [&s] { return GivenValue(double(s.fill)); }, [&s](const GivenValue &g) { s.fill = int(std::get<double>(g)); }, nullptr};
+    controls["seams"] = {Control::Range, 0, 64, 1, [&s] { return GivenValue(double(s.seams)); }, [&s](const GivenValue &g) { s.seams = int(std::get<double>(g)); }, nullptr};
     const auto color = [&](const char *name, std::function<std::array<double, 3>()> get, std::function<void(const std::array<double, 3> &)> set) {
         controls[name] = {Control::Color, 0, 0, 0, [get] {
             const std::array<double, 3> c = get();
@@ -1156,7 +1157,7 @@ void Viewer::resize(double scale)
     shown = box;
 }
 
-void Viewer::draw(const Quality &quality, std::function<void(double)> done)
+void Viewer::draw(const Quality &quality, std::function<void(double)> done, bool still)
 {
     resize(quality.scale);
     const Projection p = projection();
@@ -1190,6 +1191,12 @@ void Viewer::draw(const Quality &quality, std::function<void(double)> done)
     v.opaque = dithers;
     v.pictureBlur = dithers && !lines ? std::max(blurs, DitherBlur) : blurs * quality.scale;
     v.fill = soup && settings.fill > 0 && !lines ? std::max(1, int(std::lround(settings.fill * perPixel))) : 0;
+    // Quads' own colors, sorted: without all of what they're trained with, there's more between them than seams.
+    const bool blends = soup && settings.seams > 0 && mode == 0 && !lines && !quality.opaque && !quality.plain;
+    v.seams = blends && still ? settings.seams / 255.0 : 0;
+    v.seamReach *= perPixel;
+    v.seamHold *= perPixel;
+    seamsLeft = blends && !still;
     v.cut = meshlets ? &s->cut : nullptr;
     v.meshletWidth = meshlets && settings.meshletOutline ? OutlineRatio * lineWidth() : 0;
     const bool grid = meshlets && s->hasUvs && settings.uvGrid;
@@ -1249,14 +1256,18 @@ bool Viewer::moves(double now, bool driven)
 {
     const Camera &c = camera;
     const std::array<double, 10> is{c.yaw, c.pitch, c.distance, c.fov, c.target[0], c.target[1], c.target[2], c.up[0], c.up[1], c.up[2]};
-    if (is != was) was = is, movedAt = now;
+    const std::array<double, 4> size{box[0], box[1], screen, settings.scale};
+    const bool changed = is != was || size != sizeWas;
+    if (is != was) movedAt = now;
+    was = is, sizeWas = size;
     driven = driven || (settings.spin && (scene || cameras)) || now - wheeledAt < Settled;
+    if (changed && !driven) changedAt = now;
     return driven && now - movedAt < Settled;
 }
 
 bool Viewer::lively() const
 {
-    return dirty || grown || drawnId || renderer.busy() || ((scene || cameras) && settings.spin) || plays() || (scene && scene->kind == Kind::Meshlets && settings.lodSweep) || loading();
+    return dirty || grown || drawnId || seamsLeft || renderer.busy() || ((scene || cameras) && settings.spin) || plays() || (scene && scene->kind == Kind::Meshlets && settings.lodSweep) || loading();
 }
 
 void Viewer::step(double now, const std::string &held, bool fast, bool dragging)
@@ -1302,7 +1313,8 @@ void Viewer::step(double now, const std::string &held, bool fast, bool dragging)
     // Once the camera and the animation stop, all that was left out while they moved is drawn.
     const bool turns = moves(now, dragging || !held.empty()), moving = (turns || plays()) && settings.adapt && scene;
     const Quality quality = moving ? adapter.quality() : Quality{};
-    if (!quality.id && drawnId) dirty = true;
+    const bool still = !turns && now - changedAt >= Settled; // nor is the panel changing the view, or the window its size
+    if ((!quality.id && drawnId) || (still && seamsLeft)) dirty = true;
     // At most one draw waits for another: more would only fall behind the camera.
     if (dirty && renderer.waiting() < 2) {
         dirty = grown = false;
@@ -1313,7 +1325,7 @@ void Viewer::step(double now, const std::string &held, bool fast, bool dragging)
         const auto recorded = std::make_shared<double>(0);
         draw(quality, [this, moving, id = quality.id, from, recorded](double gpuMs) {
             if (moving) adapter.took(id, std::isfinite(gpuMs) ? *recorded + gpuMs : nowMs() - from, nowMs());
-        });
+        }, still);
         *recorded = nowMs() - from;
         frames.push_back(now);
     }

@@ -25,6 +25,7 @@ async function start() {
   showModes(null);
   showStats();
   if (!renderer.keepsCoverage) for (const id of ["normalize", "fill"]) { $(id).disabled = true; $(id).title = "This needs WebGPU, or WebGL2 with float targets"; }
+  if (!renderer.blendsSeams) { $("seams").disabled = true; $("seams").title = "This needs WebGPU"; }
   requestAnimationFrame(loop); // before the file, which is drawn as it comes
   const file = params.get("file");
   examples = listExamples();

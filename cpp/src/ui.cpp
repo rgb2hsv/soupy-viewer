@@ -930,6 +930,12 @@ void Ui::displaySection()
         if (slider("Fill gaps", "Fill the gaps between quads up to about twice this many of the screen's pixels wide with the colors around them. The scene's outer edges stay where they are. 0 is off, and so are Polys and Outline cells",
                 fill, 0, 64, 1, format("%d px", s.fill)))
             s.fill = int(fill);
+        double seams = s.seams;
+        ImGui::BeginDisabled(plain);
+        if (slider("Blend seams", "While the camera is still, blend the steps of color between quads, the smaller the more of them. Ones as large as this, out of 255, without the harmonics too are taken for real edges and stay, as do each quad's own colors. 0 is off, and so are the other shadings, Polys and Outline cells",
+                seams, 0, 64, 1, s.seams ? std::to_string(s.seams) : "off"))
+            s.seams = int(seams);
+        ImGui::EndDisabled();
     }
     const bool map = viewer.hasEnvironment();
     if (const auto c = color("Background", nullptr, s.background, map && s.environment)) s.background = *c;
