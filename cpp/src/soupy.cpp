@@ -94,10 +94,10 @@ SceneInfo SceneRenderer::info() const
     if (v.capture()) out.photos = v.capture()->list.size();
     if (!v.scene) return out;
     const Scene &s = *v.scene;
-    static constexpr const char *Names[] = {"soup", "splats", "mesh", "points", "meshlets", "model"};
+    static constexpr const char *Names[] = {"soup", "splats", "mesh", "points", "meshlets", "model", "volume"};
     out.name = s.name;
     out.kind = Names[size_t(s.kind)];
-    out.count = s.count;
+    out.count = s.volume ? s.volume->grid().active : s.count;
     out.low = s.bounds->low;
     out.high = s.bounds->high;
     for (const int mode : modesOf(&s)) out.shadings.push_back(Shading(mode));
@@ -117,7 +117,11 @@ Image SceneRenderer::render(const Shot &shot)
         ~Back() { in.viewer.restore(in.base); }
     } back{*in};
     v.setBox(shot.width, shot.height, 1);
-    for (const auto &[name, value] : shot.settings)
+    // Which grid and how it's drawn come first, as the others depend on them.
+    std::vector<std::pair<std::string, Value>> settings(shot.settings.begin(), shot.settings.end());
+    std::stable_partition(settings.begin(), settings.end(), [](const auto &s) { return s.first == "render"; });
+    std::stable_partition(settings.begin(), settings.end(), [](const auto &s) { return s.first == "grid"; });
+    for (const auto &[name, value] : settings)
         if (!v.give(name, givenOf(value), false)) throw std::invalid_argument(name + (v.controls.contains(name) ? " was given something that isn't a value for it" : " isn't a setting"));
     if (const auto *pose = std::get_if<PoseCamera>(&shot.camera)) {
         const auto &[w, x, y, z] = pose->rotation;

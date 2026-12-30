@@ -31,3 +31,6 @@
 [submodule "cpp/external/meshoptimizer"]
 	path = cpp/external/meshoptimizer
 	url = https://github.com/zeux/meshoptimizer.git
+[submodule "cpp/external/tinyvdb"]
+	path = cpp/external/tinyvdb
+	url = https://github.com/syoyo/tinyvdb.git

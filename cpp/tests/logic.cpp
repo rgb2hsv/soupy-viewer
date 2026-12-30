@@ -123,6 +123,11 @@ static void adapting()
     check(g.quality().opaque && g.quality().scale == 1 && g.quality().says == "depth buffer", "a model's see-through parts are dithered first", g.quality().says);
     run(h, [](const Quality &q) { return 100 * q.scale * q.scale; }, 100, 0);
     check(!h.quality().opaque && h.quality().scale == 0.5, "and one without any only gets fewer pixels", h.quality().says);
+    Adapter fog(Kind::Volume, true), surface(Kind::Volume);
+    run(fog, [](const Quality &q) { return q.opaque ? 20.0 : 60.0; }, 100, 0);
+    check(fog.quality().opaque && fog.quality().scale == 1 && fog.quality().says == "fewer steps", "fog is dithered first", fog.quality().says);
+    run(surface, [](const Quality &q) { return 100 * q.scale * q.scale; }, 100, 0);
+    check(!surface.quality().opaque && surface.quality().scale == 0.5, "and a volume's surface only gets fewer pixels", surface.quality().says);
 }
 
 static void words()

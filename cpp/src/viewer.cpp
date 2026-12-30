@@ -27,6 +27,7 @@ const char *modeName(int mode, const Scene *s)
 {
     // Meshlets' own colors are their levels'.
     if (mode == 0 && s && s->kind == Kind::Meshlets) return "LOD levels";
+    if (mode == 0 && s && s->kind == Kind::Volume) return "Density";
     static constexpr const char *Names[] = {"Color", "Matcap", "Normals", "Depth", "Triangles", "Double-sided", "View-dependent", "Grid size", "Opacity", "Quad area",
         "Base color", "Metallic", "Roughness", "Specular", "Occlusion", "Emissive", "Opacity", "Normal map", "UVs"};
     return Names[mode];
@@ -456,6 +457,7 @@ void Viewer::place(const std::shared_ptr<Scene> &s, const Renderer::Staged &stag
         frozen = false;
     }
     setMode(settings.mode); // what's picked stays if it's one that this scene has
+    if (s->volume) showVolume(s->volume->current);
     resetAdapter();
     showExample();
     dirty = true;
@@ -562,7 +564,7 @@ void Viewer::setAdapt(bool on)
     dirty = true;
 }
 // What it can save depends on the scene: a model without see-through materials has nothing to dither.
-void Viewer::resetAdapter() { adapter.reset(scene ? scene->kind : Kind::Soup, scene && seesThrough(*scene)); }
+void Viewer::resetAdapter() { adapter.reset(scene ? scene->kind : Kind::Soup, scene && (seesThrough(*scene) || (scene->volume && settings.fog))); }
 std::array<double, 3> Viewer::lineColorAtFirst() const { return scene && scene->kind == Kind::Meshlets ? std::array<double, 3>{0, 0, 0} : std::array<double, 3>{0.35, 0.85, 1}; }
 void Viewer::setLineColor(const std::array<double, 3> &color)
 {
@@ -574,15 +576,64 @@ void Viewer::setLineColor(const std::array<double, 3> &color)
     dirty = true;
 }
 bool Viewer::hasEnvironment() const { return scene && scene->model && scene->model->environment; }
-// A glTF's up is +y. What it was before one was opened comes back with the next file that isn't, unless it was changed since.
+// Files whose up is +y: a glTF, and OpenVDB's by custom, but not a gsoup TSDF, which is where its capture was.
+static bool upIsY(const Scene *s) { return s && (s->kind == Kind::Model || (s->volume && !s->volume->grid().onlyActive)); }
+bool Viewer::hasUpY() const { return upIsY(scene.get()); }
+// What it was before one was opened comes back with the next file that isn't, unless it was changed since.
 void Viewer::setUpFor(const Scene *s)
 {
-    if (s && s->kind == Kind::Model) {
+    if (upIsY(s)) {
         if (!upBefore && settings.up != "y" && settings.up != "capture") upBefore = std::exchange(settings.up, "y");
     } else if (upBefore) {
         if (settings.up != "capture") settings.up = *upBefore;
         upBefore.reset();
     }
+}
+
+// ---------- An OpenVDB file's grids ----------
+// What the settings are for a grid that's just been opened or picked.
+void Viewer::showVolume(size_t which)
+{
+    const Volume::Grid &g = scene->volume->grids[which];
+    settings.grid = int(which);
+    settings.sliceAt = g.places;
+    settings.byWeight = settings.byWeight && g.weights != Volume::None;
+    setFog(!g.distance);
+}
+void Viewer::setGrid(size_t which)
+{
+    if (!volume() || which >= volume()->grids.size() || which == volume()->current) return;
+    const Bounds before = *scene->bounds;
+    try {
+        renderer.setGrid(volume()->grids[which]);
+    } catch (const std::exception &e) {
+        error = e.what();
+        return;
+    }
+    error = scene->warning;
+    showGrid(*scene, which);
+    showVolume(which);
+    // The camera stays, unless this one is elsewhere.
+    if (length(scene->bounds->mid - before.mid) > 0.25 * before.size || std::abs(std::log(scene->bounds->size / before.size)) > 0.7) leaveFixed(), frame();
+}
+void Viewer::setFog(bool on)
+{
+    settings.fog = on;
+    if (scene && scene->volume) scene->hasColors = on;
+    if (volume()) setMode(modesOf(scene.get())[0]);
+    resetAdapter();
+}
+double Viewer::surfaceValue() const
+{
+    const Volume::Grid &g = volume()->grid();
+    return g.distance ? 0 : g.low + settings.surfaceAt * (g.high - g.low);
+}
+Vec3 Viewer::slicePlace() const
+{
+    const Bounds &b = volume()->grid().bounds;
+    Vec3 p;
+    for (size_t k = 0; k < 3; k++) p[k] = b.low[k] + settings.sliceAt[k] * (b.high[k] - b.low[k]);
+    return p;
 }
 
 // ---------- A model's animation ----------
@@ -701,6 +752,22 @@ void Viewer::addControls()
     range("clipSpeed", 0, 3, 0.1, playback.speed);
     controls["clipTime"] = {Control::Range, 0, 1e6, 0, [this] { return GivenValue(playback.time); }, [this](const GivenValue &g) { setTime(std::get<double>(g)); }, nullptr};
     check("play", playback.playing);
+    menu("grid", {}, [this] { return volume() ? volume()->grid().name : std::string(); }, [this](const std::string &v) {
+        for (size_t k = 0; k < volume()->grids.size(); k++) if (volume()->grids[k].name == v) return setGrid(k);
+    });
+    controls["grid"].options = [this] {
+        std::vector<std::string> out;
+        if (volume()) for (const Volume::Grid &g : volume()->grids) out.push_back(g.name);
+        return out;
+    };
+    menu("render", {"surface", "fog"}, [&s] { return s.fog ? "fog" : "surface"; }, [this](const std::string &v) { if ((v == "fog") != settings.fog) setFog(v == "fog"); });
+    range("density", -2, 2, 0.05, s.density);
+    range("surfaceAt", 0, 1, 0.01, s.surfaceAt);
+    check("slices", s.slices);
+    range("sliceX", 0, 1, 0, s.sliceAt[0]);
+    range("sliceY", 0, 1, 0, s.sliceAt[1]);
+    range("sliceZ", 0, 1, 0, s.sliceAt[2]);
+    menu("sliceColors", {"values", "weight"}, [&s] { return s.byWeight ? "weight" : "values"; }, [&s](const std::string &v) { s.byWeight = v == "weight"; });
     menu("up", {"-y", "y", "z", "-z", "capture"}, [&s] { return s.up; }, [this](const std::string &v) { if (v != "capture" || cameras) setUp(v); });
     menu("scale", {"1", "0.5", "2"}, [&s] { return shortest(s.scale); }, [this](const std::string &v) { setScale(std::stod(v)); });
     menu("lodMode", {"auto", "fixed"}, [&s] { return s.lodAuto ? "auto" : "fixed"; }, [&s](const std::string &v) { s.lodAuto = v == "auto"; });
@@ -789,6 +856,13 @@ void Viewer::restore(const State &s)
     playback = s.playback;
     upBefore = s.upBefore;
     sweepPhase = settings.lodLevel;
+    if (volume()) {
+        if (const size_t which = size_t(settings.grid); which != volume()->current && which < volume()->grids.size()) {
+            renderer.setGrid(volume()->grids[which]);
+            showGrid(*scene, which);
+        }
+        scene->hasColors = settings.fog;
+    }
     showCapture();
 }
 
@@ -828,7 +902,7 @@ void Viewer::setCapture(std::shared_ptr<const Metadata> c)
     if (!cameras) {
         if (settings.up == "capture") {
             settings.up = "-y";
-            if (scene && scene->kind == Kind::Model) {
+            if (hasUpY()) {
                 if (!upBefore) upBefore = "-y";
                 settings.up = "y";
             }
@@ -968,7 +1042,7 @@ void Viewer::frame()
     }
     camera.target = scene ? scene->bounds->mid : capture()->center;
     camera.distance = framed(scene ? scene->bounds->size : 2 * capture()->size);
-    camera.yaw = scene && scene->kind == Kind::Model && settings.up == "y" ? Pi : -Pi / 2; // a glTF faces +z
+    camera.yaw = hasUpY() && settings.up == "y" ? Pi : -Pi / 2; // a glTF faces +z
     camera.pitch = 0.15;
 }
 void Viewer::reset()
@@ -1084,7 +1158,7 @@ void Viewer::draw(const Quality &quality, std::function<void(double)> done)
     }
     const bool lines = settings.outline || settings.cells;
     const int mode = settings.mode;
-    const bool dithers = quality.opaque && s && (soup || s->kind == Kind::Splats || (mode == 0 && seesThrough(*s)));
+    const bool dithers = quality.opaque && s && (soup || s->kind == Kind::Splats || (mode == 0 && seesThrough(*s)) || (s->volume && settings.fog));
     // Only a soup's own colors: its shading isn't what it was trained to look like, and lines would blur with it. In the canvas's
     // pixels, as it was in the photos'.
     const double blurs = soup && mode == 0 && !lines ? s->pictureBlur : 0, perPixel = W / shown[0]; // the canvas's pixels to one of the page's
@@ -1133,6 +1207,15 @@ void Viewer::draw(const Quality &quality, std::function<void(double)> done)
         visibleLeaves(*s, v, v.opaque, leaves);
         v.visible = &leaves;
         inView = leaves.count;
+    }
+    if (volume()) {
+        v.volume.grid = &volume()->grid();
+        v.volume.fog = settings.fog;
+        v.volume.slices = settings.slices;
+        v.volume.byWeight = settings.byWeight;
+        v.volume.density = 10 * std::pow(10, settings.density);
+        v.volume.surfaceAt = surfaceValue();
+        v.volume.at = slicePlace();
     }
     renderer.draw(v, std::move(done));
 }

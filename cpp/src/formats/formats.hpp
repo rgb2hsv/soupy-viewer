@@ -19,6 +19,10 @@ std::shared_ptr<Scene> loadMlod(ByteSpan bytes, const std::string &name);
 // Whether it's glTF, and one, with the files beside it from `source.other`.
 bool isGltf(ByteSpan bytes, const std::string &name);
 std::shared_ptr<Scene> loadGltf(ByteSpan bytes, ByteSource &source, Sink &sink);
+// Whether it's OpenVDB's, and one's grids. showGrid makes another of them the scene's.
+bool isVdb(ByteSpan bytes);
+std::shared_ptr<Scene> loadVdb(ByteSpan bytes, const std::string &name, Sink &sink);
+void showGrid(Scene &s, size_t which);
 std::shared_ptr<Metadata> loadCameras(ByteSpan bytes, const std::string &name);
 std::shared_ptr<Metadata> loadCalibration(ByteSpan bytes, const std::string &name);
 } // namespace soupy

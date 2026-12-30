@@ -45,6 +45,11 @@ struct Settings {
     bool meshletOutline = true, uvGrid = false, lodAuto = true, lodSweep = false;
     double uvCells = 16, lodError = 1;
     uint32_t lodLevel = 0;
+    // An OpenVDB file's: which grid, how it's drawn, and where its slices are, from 0 to 1 across its box.
+    int grid = 0;
+    bool fog = false, slices = true, byWeight = false;
+    double density = 0, surfaceAt = 0.5;
+    std::array<double, 3> sliceAt{0.5, 0.5, 0.5};
 };
 
 // Where a model's animation is. It starts playing.
@@ -136,6 +141,11 @@ class Viewer
     const Model::Clip *clip() const; // what's playing, or paused, or null
     void setClip(int which);
     void setTime(double time); // and pauses
+    const Volume *volume() const { return scene ? scene->volume.get() : nullptr; }
+    void setGrid(size_t which);
+    void setFog(bool on);
+    double surfaceValue() const; // where a grid's surface is
+    Vec3 slicePlace() const;     // where its slices are, in the world
     bool plays() const;
     std::map<std::string, Control> controls;
     // Sets one by its name. Whether it's one that fits.
@@ -221,6 +231,8 @@ class Viewer
     void useSettings(const Metadata *from);
     void showExample();
     void setUpFor(const Scene *s);
+    void showVolume(size_t which);
+    bool hasUpY() const;
     void startPlaying();
     void resetAdapter();
     void hideProgress() { progress.shown = false; }

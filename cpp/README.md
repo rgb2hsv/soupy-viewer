@@ -3,7 +3,7 @@
 The [page](../README.md)'s viewer as a desktop program, in C++20 and Vulkan 1.3. It opens the same files, with the same panel, and draws the
 same pictures: `.zsoup` files, soup PLYs, gsplats (`.ply` or `.spz`), meshes (with their textures, from beside the `.ply` or in its `.zply`),
 point clouds, `.zply`, meshlet hierarchies (`.mlod`), models in glTF 2.0 (`.glb` and `.gltf`), and a capture's cameras or a scene's
-`metadata.json`. The root README says what each setting does.
+`metadata.json`. The root README says what each setting does. Only this one opens OpenVDB files (`.vdb`), as [below](#openvdb-files).
 
 ## Building
 
@@ -30,11 +30,39 @@ downloaded by the system's `curl`. The examples are those in `docs/examples`; `-
 - Drag to orbit, right-drag or Shift-drag to pan, and scroll to zoom. W, A, S, D, Q and E move the camera, faster with Shift.
 - `--camera` views it from a COLMAP camera, as the page's `camera` does.
 - `--set NAME=VALUE` sets one of the panel's settings, by the names that metadata has them under. For a glTF there are also `environment`, `clip`,
-  `clipTime` (in seconds), `clipSpeed` and `play`; pictures are of its first clip's start without them.
+  `clipTime` (in seconds), `clipSpeed` and `play`; pictures are of its first clip's start without them. OpenVDB files' are [below](#openvdb-files).
 - `--screenshot PNG` draws the view without a window; `--window-screenshot PNG` has the panel around it. `--size` sets how large.
 - `--bench FRAMES` prints how long the graphics card takes, around the scene.
 - `--threads COUNT` sets how many threads load files. `--device NAME` picks a graphics card.
 - `--validate` checks the use of Vulkan, if its validation layer is installed.
+
+## OpenVDB files
+
+A `.vdb`'s grids are drawn by casting a ray for each pixel, with slices through them. Grid picks one of the file's: floats, doubles, half floats,
+whole numbers, masks, or vectors by their length. Those that can't be shown, such as points, are named under the button. Files written as a
+stream, without where their grids start, aren't read.
+
+- Render is Surface or Fog. Level sets and TSDFs open as a surface, where the distance is 0, and densities as fog. Density sets how thick the fog
+  is, and Surface at which density a surface is at. Shading has matcap, normals and depth, and for fog its density too.
+- Slices in 3D shows the slices in the view: blue in front of the surface, red behind it, yellow at it, and like glass where there are no
+  distances. Densities have the fog's colors. A TSDF of gsoup-viewer's can be colored by its weights instead.
+- X, Y and Z are the same slices, flat, with a slider beneath each that moves it in both. Their colors are the depth in the tree, with the blocks
+  outlined, lighter inside the surface, and the surface in white.
+- springls' octrees (`phi_d0`, `blocks_d0` and so on) open as one, with every depth's blocks in their places.
+
+If the graphics card can't draw 30 frames a second while the camera moves, fog is dithered: a ray takes a quarter of the steps, from a different
+place in each pixel, and reads one voxel for each instead of 8. A surface has nothing to blend, so it only gets fewer pixels, which fog does next.
+Once the camera stops, everything is drawn.
+
+| `--set` | |
+| --- | --- |
+| `grid` | a grid's name |
+| `render` | `surface` or `fog` |
+| `density` | the fog's, from -2 to 2, a power of 10 |
+| `surfaceAt` | from 0 to 1 between a density grid's least and most |
+| `slices` | whether they're in the view |
+| `sliceX`, `sliceY`, `sliceZ` | from 0 to 1 across the grid's box |
+| `sliceColors` | `values` or `weight` |
 
 ## As a library
 
@@ -88,10 +116,10 @@ There's no OpenMP, as compilers differ in how much of it they have.
 ctest --test-dir cpp/build --output-on-failure
 ```
 
-- `formats`: every format, damaged files, and the same data from any number of threads.
+- `formats`: every format (OpenVDB files by a writer of the tests' own, `tests/vdb.hpp`), damaged files, and the same data from any number of threads.
 - `logic`: the tree, what's in view, adapting, names, cameras and metadata.
-- `render`: small scenes drawn with and without culling, the page's glTF files with the same colors expected, metadata and examples, and
-  files that are replaced or closed while they load.
+- `render`: small scenes drawn with and without culling, the page's glTF files with the same colors expected, volumes against the balls and boxes they're
+  made of, metadata and examples, and files that are replaced or closed while they load.
 - `library`: the library by its own header alone: cameras, settings, and what it says when something's wrong.
 - `ui`: the panel, toolbar, view and file box, by a made-up mouse and keyboard.
 
@@ -115,6 +143,7 @@ copy of its transcoder, version 1.16.4.
 | [libwebp](https://github.com/webmproject/libwebp) | only decoding | BSD |
 | [meshoptimizer](https://github.com/zeux/meshoptimizer) | only decoding, for glTF | MIT |
 | [Basis Universal](https://github.com/BinomialLLC/basis_universal), and the [Zstandard](https://github.com/facebook/zstd) in it | only KTX2's textures, for glTF | Apache 2.0, BSD |
+| [tinyvdb](https://github.com/syoyo/tinyvdb), with the LZ4 and miniz in it | reading OpenVDB files, and making them NanoVDB's layout | Apache 2.0, BSD, MIT |
 | [stb](https://github.com/nothings/stb) | reading and writing PNGs | public domain or MIT |
 
 Setting up Vulkan and the build of the dependencies follow [meshlet-viewer](https://github.com/rgb2hsv/meshlet-viewer).

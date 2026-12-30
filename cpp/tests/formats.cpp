@@ -1,6 +1,8 @@
 // What the loaders decode, with one thread and with many; and what they make of damaged files.
 #include "check.hpp"
 #include "collect.hpp"
+#include "vdb.hpp"
+#include "volume.hpp"
 #include "json.hpp"
 #include "pool.hpp"
 #include "zip.hpp"
@@ -58,6 +60,121 @@ class Pieces : public ByteSource
     Bytes bytes;
     size_t size, next = 0;
 };
+
+// OpenVDB files, as the tests' own writer makes them.
+static void volumes()
+{
+    const auto opened = [](const std::vector<VdbGrid> &grids, const std::string &name = "grids.vdb") { return load(bytesOf(vdbOf(grids)), name).scene; };
+    const auto says = [](const std::string &bytes) { return errorOf([&] { load(bytesOf(bytes), "grids.vdb"); }); };
+    const auto near = [](const Vec3 &a, const Vec3 &b) { return length(a - b) < 1e-6; };
+
+    // A level set, on both sides of 0, where its transform puts it.
+    VdbGrid ball = levelSet("ball", ballAt({0.1, -0.2, 0.3}, 1), -32, 32, 1 / 16.);
+    const auto one = opened({ball});
+    if (check(one && one->kind == Kind::Volume && one->volume && one->volume->grids.size() == 1, "a level set opens")) {
+        const Volume::Grid &g = one->volume->grid();
+        check(g.name == "ball" && g.distance && !g.octree && !g.onlyActive && std::abs(g.band - 3 / 16.) < 1e-6 && std::abs(g.voxel - 1 / 16.) < 1e-9 && one->feature == g.voxel, "with its distances and voxels");
+        check(g.active == ball.voxels.size(), "all of them", std::to_string(g.active) + " of " + std::to_string(ball.voxels.size()));
+        Voxel low{99, 99, 99}, high{-99, -99, -99};
+        for (const auto &[v, d] : ball.voxels) for (size_t c = 0; c < 3; c++) low[c] = std::min(low[c], v[c]), high[c] = std::max(high[c], v[c]);
+        Vec3 from, to;
+        for (size_t c = 0; c < 3; c++) from[c] = (low[c] - 0.5) / 16, to[c] = (high[c] + 0.5) / 16;
+        check(near(g.bounds.low, from) && near(g.bounds.high, to) && g.cells[0] == high[0] - low[0] + 1, "in its box");
+        bool close = one->count > 10 && one->centers.size() == one->count * 3;
+        for (size_t k = 0; k < one->centers.size(); k += 3) close = close && std::abs(length(Vec3{one->centers[k], one->centers[k + 1], one->centers[k + 2]} - Vec3{0.1, -0.2, 0.3}) - 1) < 0.7;
+        check(close, "with the middles of its blocks by its surface");
+    }
+
+    // The same whole numbers in every type.
+    VdbGrid counts;
+    counts.name = "counts";
+    for (int k = 0; k < 4000; k++) counts.voxels[{k * 7 % 90 - 40, k * 13 % 70 - 60, k * 31 % 300 - 150}] = k % 5 + 1;
+    counts.tiles = {{{-8 * 20, 0, 0}, 8, 3}, {{128 * 3, 128, 0}, 128, 2}, {{-4096, -4096, 0}, 4096, 4}, {{4096, 0, 0}, 4096, 9, false}};
+    std::vector<uint32_t> expected;
+    for (const char *type : {"float", "double", "int32", "int64", "vec3s"}) {
+        counts.type = type;
+        const auto s = opened({counts});
+        if (!check(s && s->volume, std::string(type) + " opens")) continue;
+        const Volume::Grid &g = s->volume->grid();
+        const std::vector<uint32_t> tree(g.words.begin() + 168, g.words.end());
+        if (expected.empty()) expected = tree;
+        check(tree == expected && !g.distance && std::abs(g.low) < 1e-6 && std::abs(g.high - 5) < 1e-5, std::string(type) + " becomes the same floats", format("%g to ", g.low) + format("%g", g.high));
+        check(g.active == counts.voxels.size() + 512 + 128 * 128 * 128 + 4096ull * 4096 * 4096, "tiles count as their voxels", std::to_string(g.active));
+    }
+    VdbGrid mask = counts;
+    mask.type = "bool", mask.tiles.clear();
+    const auto masked = opened({mask});
+    check(masked && masked->volume->grid().active == mask.voxels.size() && masked->volume->grid().high == 1, "and so does a mask");
+    VdbGrid odd = counts;
+    odd.voxels.begin()->second = std::numeric_limits<double>::quiet_NaN(), odd.voxels.rbegin()->second = std::numeric_limits<double>::infinity();
+    const auto evened = opened({odd});
+    check(evened && evened->volume->grid().high == 5 && evened->volume->grid().low == 0, "what isn't a number is the background");
+
+    // Several grids: a level set first, and those that can't be shown said.
+    VdbGrid words = counts, nothing;
+    words.type = "string", words.name = "words", words.tiles.clear();
+    words.voxels = {{{0, 0, 0}, 1}};
+    nothing.name = "nothing";
+    counts.type = "float";
+    const auto several = opened({counts, nothing, words, ball, ball});
+    if (check(several && several->volume->grids.size() == 3, "a file's grids open together", several ? std::to_string(several->volume->grids.size()) : "")) {
+        check(several->volume->current == 1 && several->volume->grids[2].name == "ball (2)", "the level set first, and names that differ", several->volume->grids[2].name);
+        check(has(several->warning, "words"), "the ones that can't be shown are named", several->warning);
+        const Bounds box = *several->bounds;
+        showGrid(*several, 0);
+        check(several->volume->current == 0 && several->bounds->size > box.size * 100 && several->rows.back().second != "", "another takes its place");
+    }
+    check(has(says(vdbOf({words})), "words"), "a file with only those says why", says(vdbOf({words})));
+    check(has(says(vdbOf({nothing})), "only empty grids"), "and so does one with nothing in it", says(vdbOf({nothing})));
+    check(has(says(vdbOf({})), "no grids"), "or no grids", says(vdbOf({})));
+    check(has(says(vdbOf({counts}, false)), "stream"), "a streamed one says what it is", says(vdbOf({counts}, false)));
+    check(!says(vdbOf({counts}, true, 230)).empty(), "one from the future is refused");
+
+    // gsoup-viewer's: what was seen too little to be meshed has no surface, but is kept for the slices.
+    const auto two = tsdf(ballAt({0, 0, 0}, 1), [](const Vec3 &p) { return p[2] < 0 ? 40. : p[2] < 0.5 ? 1. : 0.; }, -24, 24, 1 / 16.);
+    const auto fused = opened(two);
+    if (check(fused && fused->volume->grids.size() == 2, "a gsoup TSDF opens, with its weights to look at too")) {
+        const Volume::Grid &g = fused->volume->grid();
+        size_t meshed = 0;
+        for (const auto &[v, w] : two[1].voxels) meshed += w >= 2;
+        check(g.name == "tsdf" && g.distance && g.onlyActive && g.weights != Volume::None && g.minWeight == 2 && g.maxWeight == 64 && std::abs(g.band - 3 / 16.) < 1e-9, "as what it is");
+        check(g.active == meshed && meshed < two[0].voxels.size(), "only what's meshed counts", std::to_string(g.active));
+        check(g.bounds.high[2] < 0.01, "and has a box");
+    }
+
+    // springls': one octree, with its parts left out of the list.
+    auto parts = octree(ballAt({14, 16, 17}, 9), 4, 3, "", [](const Vec3 &p) { return p[0] < 8; });
+    const auto more = octree(ballAt({14, 16, 17}, 6), 4, 2, "second.");
+    const size_t first = parts.size();
+    parts.insert(parts.end(), more.begin(), more.end());
+    parts.push_back(ball);
+    const auto tree = opened(parts);
+    if (check(tree && tree->volume->grids.size() == 3 && first >= 7, "springls' octrees open, and what's beside them", tree ? std::to_string(tree->volume->grids.size()) : "")) {
+        const Volume::Grid &g = tree->volume->grids[0];
+        check(tree->volume->current == 0 && g.octree && g.name == "octree" && tree->volume->grids[1].name == "second" && tree->volume->grids[2].name == "ball", "by name", g.name + ", " + tree->volume->grids[1].name);
+        check(g.levels.size() == 3 && g.band == 3 && near(g.bounds.low, {0, 0, 0}) && near(g.bounds.high, {32, 32, 32}) && g.cells[0] == 128 && std::abs(g.voxel - 0.25) < 1e-9, "with its depths, over its whole domain");
+        // Every block is divided, one value or has corners: the leaves fill the domain.
+        std::map<Voxel, double> blocks[3];
+        for (const VdbGrid &p : parts) for (int d = 0; d < 3; d++) if (p.name == "blocks_d" + std::to_string(d)) blocks[d] = p.voxels;
+        double filled = 0;
+        size_t leaves = 0;
+        for (int d = 0; d < 3; d++) for (const auto &[b, flags] : blocks[d]) if (d == 2 || !blocks[d + 1].contains({b[0] * 2, b[1] * 2, b[2] * 2})) filled += std::ldexp(1, -3 * d), leaves++;
+        const auto row = std::find_if(g.rows.begin(), g.rows.end(), [](const auto &r) { return r.first == "Leaf blocks"; });
+        check(filled == 64 && row != g.rows.end() && row->second == grouped(leaves), "and all its leaves", std::to_string(leaves));
+        const auto depths = depthNames(g);
+        check(depths.size() == 3 && has(depths[0], "32") && has(depths[2], "128"), "its legend counts cells", depths.empty() ? "" : depths.back());
+    }
+
+    // Cut short, or with a byte changed where its grids are described or its trees branch.
+    const Bytes whole = bytesOf(vdbOf({levelSet("ball", ballAt({0, 0, 0}, 0.4), -10, 10, 1 / 16.)}));
+    Random random;
+    for (int k = 0; k < 60; k++) check(!errorOf([&] { load(Bytes(whole.begin(), whole.begin() + std::ptrdiff_t(random.below(whole.size()))), "cut.vdb"); }).empty(), "a .vdb that's cut short is refused");
+    for (int k = 0; k < 500; k++) {
+        Bytes changed = whole;
+        changed[random.below(k % 2 ? 1000 : changed.size())] = uint8_t(random.below(256));
+        errorOf([&] { load(std::move(changed), "changed.vdb"); });
+    }
+}
 
 int main()
 {
@@ -197,6 +314,8 @@ int main()
         d["accessors"][0].RemoveMember("bufferView");
         d["accessors"][0]["count"] = 4000000000u;
     }), "still.gltf"), "accessor");
+
+    volumes();
 
     // What isn't a scene.
     check(has(fails({}, "empty.ply"), "empty.ply"), "an empty file is refused by name");

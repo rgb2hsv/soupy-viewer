@@ -1,5 +1,5 @@
 #pragma once
-// Soupy's renderers as a library: opens what Soupy Viewer does (qsoups, gsplats, meshes, point clouds, meshlet hierarchies, glTF models and a
+// Soupy's renderers as a library: opens what Soupy Viewer does (qsoups, gsplats, meshes, point clouds, meshlet hierarchies, glTF models, OpenVDB grids and a
 // capture's cameras) and makes pictures of it with whatever settings, without a window. Needs a graphics driver with Vulkan 1.3, or a software one such as lavapipe.
 //
 //     soupy::SceneRenderer renderer;
@@ -76,8 +76,8 @@ struct Shot {
 };
 
 struct SceneInfo {
-    std::string name, kind; // soup, splats, mesh, points, meshlets or model (a glTF); empty if only cameras are open
-    uint64_t count = 0;     // quads, Gaussians, points or vertices
+    std::string name, kind; // soup, splats, mesh, points, meshlets, model (a glTF) or volume (an OpenVDB file); empty if only cameras are open
+    uint64_t count = 0;     // quads, Gaussians, points, vertices or active voxels
     std::array<double, 3> low{}, high{};                    // its box
     std::vector<Shading> shadings;                          // the one it opens with first
     std::vector<std::pair<std::string, std::string>> facts; // what the viewer's panel says about it

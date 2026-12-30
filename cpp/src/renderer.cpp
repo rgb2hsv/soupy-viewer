@@ -24,6 +24,12 @@ const VertexInput Position{12, {{VK_FORMAT_R32G32B32_SFLOAT, 0}}}, Color{4, {{VK
 // twice as long to draw with those, for pictures that differ by a step or two of 255.
 const VertexInput Corner{CornerBytes, {{VK_FORMAT_R32G32B32_SFLOAT, 0}, {VK_FORMAT_R16G16B16A16_SNORM, 12}, {VK_FORMAT_R16G16B16A16_SNORM, 20}, {VK_FORMAT_R32G32B32A32_SFLOAT, 28}, {VK_FORMAT_R16G16B16A16_UNORM, 44}}},
     Deform{DeformBytes, {{VK_FORMAT_R16G16B16A16_UINT, 0}, {VK_FORMAT_R16G16B16A16_UNORM, 8}, {VK_FORMAT_R32_UINT, 16}}};
+// What volume.glsl has of a grid.
+struct VolumeData {
+    float toVoxels[3][4], low[4], high[4], at[4], range[4], weights[4];
+    uint32_t is[4], more[4], levels[Volume::MostLevels][4];
+    float depthColors[DepthColors.size()][4];
+};
 constexpr VkFormat TargetFormat = VK_FORMAT_R16G16B16A16_SFLOAT;
 constexpr VkBufferUsageFlags InStorage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, InVertices = VK_BUFFER_USAGE_VERTEX_BUFFER_BIT;
 } // namespace
@@ -33,6 +39,7 @@ struct Renderer::Pipelines {
     std::array<Pipeline, 3> soupLayers, splatLayers; // the normals that Matcap and Normals blend
     Pipeline shade, mesh, textured, meshlets, points, overlay, resolve, filled, around;
     std::map<uint32_t, Pipeline> models; // made as they're needed: one that deforms or not, of triangles, lines or points, solid or see-through
+    Pipeline volume, slice;
     Pipeline keys, count, scan, scatter, seed, grow, shrink, blur;
 };
 
@@ -90,6 +97,7 @@ struct Renderer::Uploaded {
     BufferPtr pose, materials, morphs;
     std::vector<VkSampler> samplers;
     ImagePtr blank, environment;
+    BufferPtr volume; // a grid's words
 };
 
 struct Renderer::Targets {
@@ -130,6 +138,9 @@ Renderer::Renderer(Gpu &g) : gpu(g), pipes(std::make_unique<Pipelines>())
     p.resolve = gpu.graphics({kScreenVert, kResolveFrag, {Uniform, Sampled}, VK_FORMAT_R8G8B8A8_UNORM, false, false, false, {}, false});
     p.filled = gpu.graphics({kScreenVert, kResolveFragFill, {Uniform, Sampled, Sampled}, VK_FORMAT_R8G8B8A8_UNORM, false, false, false, {}, false});
     p.around = gpu.graphics({kScreenVert, kResolveFragEnvironment, {Uniform, Storage, Sampled, None, None, None, None, None, None, Textured}, VK_FORMAT_R8G8B8A8_UNORM, false, false, false, {}, false});
+    // An OpenVDB file's grid: blended, as fog and the slices' glass are, over the capture's cameras behind it.
+    p.volume = gpu.graphics({kScreenVert, kVolumeFrag, {Uniform, Uniform, Storage}, TargetFormat, false, true, true, {}, false});
+    p.slice = gpu.graphics({kScreenVert, kSliceFrag, {None, Uniform, Storage}, VK_FORMAT_R8G8B8A8_UNORM, false, false, false, {}, false, 32});
     p.keys = gpu.compute(kKeysComp, {Uniform, Storage, Storage, Storage, Storage});
     p.count = gpu.compute(kRadixCount, {Storage, Storage}, 16);
     p.scan = gpu.compute(kRadixScan, {Storage}, 16);
@@ -139,6 +150,7 @@ Renderer::Renderer(Gpu &g) : gpu(g), pipes(std::make_unique<Pipelines>())
     p.shrink = gpu.compute(kFillShrink, {Sampled, StorageImage});
     p.blur = gpu.compute(kBlurComp, {Sampled, StorageImage}, 12);
     viewBuffer = gpu.buffer(256, VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT);
+    volumeBuffer = gpu.buffer(sizeof(VolumeData), VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT);
 }
 
 Renderer::~Renderer()
@@ -147,7 +159,9 @@ Renderer::~Renderer()
     scene.reset();
     targets.reset();
     canvas.reset();
+    slices = {};
     viewBuffer.reset();
+    volumeBuffer.reset();
     overlay.reset();
     try {
         gpu.flush();
@@ -179,6 +193,10 @@ Renderer::Staged Renderer::stage(const Scene &s) const
         add(s.sh, s.opacities, s.atlasHalf, s.over);
     } else if (s.kind == Kind::Splats) add(s.splat, s.shHalf);
     else if (s.kind == Kind::Points) add(s.centers, s.color, s.normal);
+    else if (s.kind == Kind::Volume) {
+        checkRoom(s.volume->grid());
+        add(s.volume->grid().words);
+    }
     else if (s.kind == Kind::Model) {
         const Model &m = *s.model;
         add(m.corners, m.deform, m.morphs);
@@ -200,6 +218,8 @@ Renderer::Staged Renderer::stage(const Scene &s) const
 void Renderer::upload(Scene *s, const Staged &given)
 {
     scene.reset();
+    slices = {};
+    slicesOf.clear();
     sortMs.reset();
     drawMs.reset();
     if (!s) return;
@@ -231,6 +251,7 @@ void Renderer::upload(Scene *s, const Staged &given)
         }
         for (Texture &t : s->textures) t.pixels = {};
     } else if (s->kind == Kind::Model) uploadModel(*s->model, *next, staged);
+    else if (s->kind == Kind::Volume) next->volume = made(s->volume->grid().words, InStorage);
     else if (s->kind == Kind::Points) next->vertices = {made(s->centers, InVertices), made(s->color, InVertices), made(s->normal, InVertices)};
     else {
         // A soup that's still coming has room for all of itself.
@@ -326,6 +347,65 @@ void Renderer::uploadModel(Model &m, Uploaded &next, const Staged &staged)
     m.morphs = {};
     for (Model::Texture &t : m.textures) t.image.reset();
     if (m.environment) m.environment->levels = {};
+}
+
+void Renderer::checkRoom(const Volume::Grid &grid) const
+{
+    const uint64_t needs = uint64_t(grid.words.size()) * 4, most = gpu.properties.limits.maxStorageBufferRange;
+    if (needs > most) throw std::runtime_error(grid.name + " takes " + megabytes(double(needs)) + ", and the graphics card reads " + megabytes(double(most)) + " at once");
+}
+void Renderer::setGrid(const Volume::Grid &grid)
+{
+    checkRoom(grid);
+    const BufferPtr b = gpu.buffer(grid.words.size() * 4, InStorage);
+    gpu.copy(*gpu.staged(grid.words), *b, 0, b->size);
+    scene->volume = b;
+    slicesOf.clear();
+}
+void Renderer::writeVolume(const View &v)
+{
+    const VolumeView &how = v.volume;
+    const Volume::Grid &g = *how.grid;
+    VolumeData d{};
+    const auto put = [](float (&to)[4], double x, double y, double z, double w) { to[0] = float(x), to[1] = float(y), to[2] = float(z), to[3] = float(w); };
+    for (size_t r = 0; r < 3; r++) put(d.toVoxels[r], g.toIndex[r * 4], g.toIndex[r * 4 + 1], g.toIndex[r * 4 + 2], g.toIndex[r * 4 + 3]);
+    put(d.low, g.bounds.low[0], g.bounds.low[1], g.bounds.low[2], g.voxel);
+    put(d.high, g.bounds.high[0], g.bounds.high[1], g.bounds.high[2], g.band);
+    put(d.at, how.at[0], how.at[1], how.at[2], how.slices);
+    put(d.range, how.surfaceAt, g.low, g.high, how.density / g.bounds.size);
+    put(d.weights, g.minWeight, g.maxWeight, how.byWeight && g.weights != Volume::None, 0);
+    const uint32_t is[4] = {g.octree ? uint32_t(g.levels.size()) : 0, g.distance, g.onlyActive, how.fog};
+    std::memcpy(d.is, is, sizeof is);
+    d.more[0] = g.weights;
+    for (size_t k = 0; k < g.levels.size(); k++) d.levels[k][0] = g.levels[k].values, d.levels[k][1] = g.levels[k].blocks, d.levels[k][2] = g.levels[k].tiles;
+    for (size_t k = 0; k < DepthColors.size(); k++) put(d.depthColors[k], (DepthColors[k] >> 16) / 255.0, (DepthColors[k] >> 8 & 255) / 255.0, (DepthColors[k] & 255) / 255.0, 1);
+    gpu.write(*volumeBuffer, 0, &d, sizeof d);
+}
+void Renderer::drawSlices(const VolumeView &v)
+{
+    std::vector<double> now{v.surfaceAt, v.at[0], v.at[1], v.at[2], double(sliceSize)};
+    if (slices[0] && now == slicesOf) return;
+    slicesOf = std::move(now);
+    const Vec3 across = v.grid->bounds.high - v.grid->bounds.low;
+    for (size_t axis = 0; axis < 3; axis++) {
+        const auto [right, up] = sliceAxes(axis);
+        const double longer = std::max({across[right], across[up], 1e-30});
+        const auto size = [&](size_t a) { return uint32_t(std::clamp(std::ceil(across[a] / longer * sliceSize), 8.0, double(sliceSize))); };
+        const uint32_t width = size(right), height = size(up);
+        ImagePtr &i = slices[axis];
+        if (!i || i->width != width || i->height != height) i = gpu.image(width, height, VK_FORMAT_R8G8B8A8_UNORM, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT);
+        gpu.become(*i, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, true);
+        gpu.beginRendering({i->view, width, height, true, nullptr, false, {}});
+        gpu.bind(pipes->slice, {{}, volumeBuffer, scene->volume});
+        const struct {
+            int32_t axes[4];
+            float size[4];
+        } params{{int32_t(axis), int32_t(right), int32_t(up), 0}, {float(width), float(height), float(std::max(1u, (sliceSize + 128) / 256)), 0}};
+        gpu.push(pipes->slice, &params, sizeof params);
+        vkCmdDraw(gpu.cmd(), 3, 1, 0, 0);
+        gpu.endRendering();
+        gpu.become(*i, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+    }
 }
 
 // Solid parts by the depth buffer, and then the see-through ones, far to near.
@@ -475,6 +555,10 @@ void Renderer::draw(const View &v, std::function<void(double)> done)
     if (listed) sortKeys(*listed, sort != nullptr);
     gpu.barrier();
     gpu.timestamp(1);
+    if (scene && scene->volume && v.volume.grid) {
+        writeVolume(v);
+        drawSlices(v.volume);
+    }
 
     const bool shaded = sort && (v.mode == 1 || v.mode == 2); // from the normals, blended by slerp (common.glsl)
     const bool soup = scene && scene->kind == Kind::Soup;
@@ -519,6 +603,11 @@ void Renderer::draw(const View &v, std::function<void(double)> done)
             vkCmdDraw(gpu.cmd(), 4, scene->count, 0, 0);
             break;
         case Kind::Model: drawModel(v); break;
+        case Kind::Volume:
+            if (!v.volume.grid) break;
+            gpu.bind(pipes->volume, {viewBuffer, volumeBuffer, scene->volume});
+            vkCmdDraw(gpu.cmd(), 3, 1, 0, 0);
+            break;
         default:
             if (listed && !shaded) quads(v.opaque ? (soup ? pipes->soupOpaque : pipes->splatsOpaque) : (soup ? pipes->soup : pipes->splats));
         }

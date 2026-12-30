@@ -2,6 +2,7 @@
 #include "check.hpp"
 #include "json.hpp"
 #include "pool.hpp"
+#include "vdb.hpp"
 #include "viewer.hpp"
 
 using namespace soupy;
@@ -695,6 +696,248 @@ void textures(Gpu &gpu, const Folder &folder)
         check(v.error.empty() && v.scene->kind == Kind::Points && v.scene->count == 1600 && like(at(i, 152, 152), {200, 0, 0}) && like(at(i, 252, 152), {0, 200, 0}), nameOf(place) + " has its points' colors", v.error + say(at(i, 152, 152)));
     }
 }
+// OpenVDB's grids: rays against what they'd hit, slices against the values there.
+void volumes(Gpu &gpu, const Folder &folder)
+{
+    Viewer v(gpu, "");
+    v.setBox(400, 400, 1);
+    using Rgb = std::array<double, 3>;
+    const auto pixel = [](const Image &i, double x, double y) {
+        const size_t k = 4 * (size_t(std::clamp(y, 0., i.height - 1.)) * i.width + size_t(std::clamp(x, 0., i.width - 1.)));
+        return Rgb{double(i.pixels[k]), double(i.pixels[k + 1]), double(i.pixels[k + 2])};
+    };
+    const auto at = [&](const Image &i, const Vec3 &p) {
+        const Projection to = v.projection();
+        const double z = dot(row(to.R, 2), p) + to.T[2];
+        return pixel(i, to.lens[0] * (dot(row(to.R, 0), p) + to.T[0]) / z + to.lens[2], to.lens[1] * (dot(row(to.R, 1), p) + to.T[1]) / z + to.lens[3]);
+    };
+    const auto say = [](const Rgb &c) { return format("%.0f,", c[0]) + format("%.0f,", c[1]) + format("%.0f", c[2]); };
+    const auto like = [](const Rgb &a, const Rgb &b, double most) { return std::abs(a[0] - b[0]) <= most && std::abs(a[1] - b[1]) <= most && std::abs(a[2] - b[2]) <= most; };
+    const auto open = [&](const std::string &name, const std::vector<VdbGrid> &grids) { return check(opened(v, gpu, folder.write(name, vdbOf(grids))).empty() && v.volume(), name + " opens", v.error); };
+    const auto lookAlong = [&](size_t axis) {
+        v.camera.pitch = 0;
+        for (const double yaw : {0., Pi / 2}) {
+            v.camera.yaw = yaw;
+            if (std::abs(eyeOf(v)[axis] - v.camera.target[axis]) > 0.9 * v.camera.distance) return;
+        }
+    };
+    // How many of a picture's rays find a ball where there's none, or don't where it is, or on another side of it. Those that graze it may.
+    const auto wrongs = [&](const Vec3 &center, double radius, double graze, double most, const std::function<bool(const Vec3 &)> &there = {}) {
+        v.settings.slices = false;
+        v.setMode(2);
+        const Image i = v.snapshot();
+        const Projection to = v.projection();
+        size_t missed = 0, extra = 0, turned = 0, hits = 0;
+        for (uint32_t y = 0; y < i.height; y += 2) for (uint32_t x = 0; x < i.width; x += 2) {
+            const Vec3 d = unit(row(to.R, 0) * ((x + 0.5 - to.lens[2]) / to.lens[0]) + row(to.R, 1) * ((y + 0.5 - to.lens[3]) / to.lens[1]) + row(to.R, 2)), o = to.eye - center;
+            const double b = dot(o, d), off = std::sqrt(std::max(0., dot(o, o) - b * b));
+            if (std::abs(off - radius) < graze) continue;
+            const Rgb c = pixel(i, x, y);
+            const bool drawn = c[0] + c[1] + c[2] > 0;
+            if (off > radius) {
+                extra += drawn;
+                continue;
+            }
+            const Vec3 n = (o + d * (-b - std::sqrt(radius * radius - off * off))) * (1 / radius);
+            if (there && !there(center + n * radius)) continue;
+            hits++;
+            if (!drawn) missed++;
+            else if (!like(c, {127.5 + 127.5 * n[0], 127.5 + 127.5 * n[1], 127.5 + 127.5 * n[2]}, most)) turned++;
+        }
+        return hits < 500 ? "only " + std::to_string(hits) + " rays" : missed + extra + turned ? std::to_string(missed) + " missed, " + std::to_string(extra) + " extra, " + std::to_string(turned) + " turned of " + std::to_string(hits) : "";
+    };
+
+    // A ball from many sides, by its distances.
+    const Vec3 center{0.1, -0.06, 0.03};
+    if (open("ball.vdb", {levelSet("ball", ballAt(center, 1), -32, 32, 1 / 24.)})) {
+        check(!v.settings.fog && v.settings.mode == 1 && v.settings.up == "y", "a level set opens as a surface, upright");
+        const Image first = v.snapshot();
+        check(drawn(first) > 0.1, "and shows");
+        for (const auto &[yaw, pitch] : {std::pair{0., 0.}, {0.7, 0.4}, {2.4, -0.9}, {-Pi / 2, 0.}, {Pi / 4, 1.5}}) {
+            v.camera.yaw = yaw, v.camera.pitch = pitch;
+            const std::string wrong = wrongs(center, 1, 0.02, 9);
+            check(wrong.empty(), "rays hit the ball where it is, from " + format("%g, ", yaw) + format("%g", pitch), wrong);
+        }
+        v.frame();
+        v.camera.distance = 0.3; // inside it
+        v.camera.target = center;
+        check(drawn(v.snapshot()) > 0.99, "from inside, it's all around");
+        v.frame();
+
+        // Slices, with hardly any fog around them.
+        v.settings.slices = true;
+        v.setFog(true);
+        v.settings.density = -2;
+        lookAlong(2);
+        const Bounds &box = v.volume()->grid().bounds;
+        v.settings.sliceAt = {0, 0, (center[2] - box.low[2]) / (box.high[2] - box.low[2])};
+        check(near(v.slicePlace(), {box.low[0], box.low[1], center[2]}, 1e-9), "a slice's slider says where it is");
+        const Image cut = v.snapshot();
+        const auto along = [&](double r) { return at(cut, center + Vec3{0.6, 0.8, 0} * r); };
+        const double band = 3 / 24.;
+        check(like(along(1 + band / 2), {147, 182, 237}, 14), "in front of the surface it's blue", say(along(1 + band / 2)));
+        check(like(along(1 - band / 2), {235, 157, 150}, 14), "and red behind it", say(along(1 - band / 2)));
+        bool yellow = false;
+        for (double r = 0.985; r < 1.015; r += 0.0025) yellow = yellow || like(along(r), {255, 215, 40}, 14);
+        check(yellow, "and yellow at it");
+        check(like(along(1.3), {25, 32, 38}, 3), "and glass where there are no distances", say(along(1.3)));
+    }
+
+    // Turned, moved and scaled by its transform, far below 0.
+    {
+        const double c = std::cos(0.5) / 20, s = std::sin(0.5) / 20;
+        const Vec3 middle{3, -2, 5};
+        VdbGrid g;
+        g.name = "turned", g.background = 0.15;
+        g.say("class", "level set");
+        g.matrix = {c, 0, s, 0, 0, 0.05, 0, 0, -s, 0, c, 0, 0, 0, 0, 1};
+        const auto place = [&](const Vec3 &p) { return Vec3{p[0] * c - p[2] * s, p[1] * 0.05, p[0] * s + p[2] * c}; };
+        const Voxel from{-5000, -140, 4090};
+        const Vec3 shift = middle - place({from[0] + 24., from[1] + 24., from[2] + 24.});
+        for (size_t k = 0; k < 3; k++) g.matrix[12 + k] = shift[k];
+        for (int x = 0; x < 49; x++) for (int y = 0; y < 49; y++) for (int z = 0; z < 49; z++) {
+            const Voxel at{from[0] + x, from[1] + y, from[2] + z};
+            const double d = length(place({double(at[0]), double(at[1]), double(at[2])}) + shift - middle) - 1;
+            if (std::abs(d) < 0.15) g.voxels[at] = d;
+            else if (d < 0) g.inactive[at] = -0.15;
+        }
+        if (open("turned.vdb", {g})) {
+            v.camera.yaw = 0.4, v.camera.pitch = 0.3;
+            const std::string wrong = wrongs(middle, 1, 0.03, 10);
+            check(wrong.empty(), "a transform turns and moves it", wrong);
+        }
+    }
+
+    // springls' octree, with depths side by side.
+    const Vec3 inside{15, 16.5, 17};
+    if (open("octree.vdb", octree(ballAt(inside, 9), 4, 3, "", [](const Vec3 &p) { return p[0] < 12; }))) {
+        for (const auto &[yaw, pitch] : {std::pair{0.3, 0.2}, {2.5, -0.5}, {-1.2, 1.1}}) {
+            v.camera.yaw = yaw, v.camera.pitch = pitch;
+            const std::string wrong = wrongs(inside, 9, 0.3, 16);
+            check(wrong.empty(), "an octree's surface is whole across its depths, from " + format("%g", yaw), wrong);
+        }
+        v.settings.sliceAt = {0.5, 0.5, 0.53125};
+        v.snapshot();
+        const auto &flat = v.renderer.slices[2];
+        if (check(flat && flat->width == flat->height && flat->width > 100, "its slices are drawn flat")) {
+            const Image i{flat->width, flat->height, gpu.read(*flat)};
+            const auto on = [&](double x, double y) { return pixel(i, x / 32 * i.width, (1 - y / 32) * i.height); };
+            const auto depth = [](size_t d, double shade) {
+                const uint32_t c = DepthColors[d];
+                return Rgb{std::min(255., (c >> 16) * shade), std::min(255., (c >> 8 & 255) * shade), std::min(255., (c & 255) * shade)};
+            };
+            check(like(on(2.5, 2.5), depth(0, 1), 2), "with the coarsest blocks in their color", say(on(2.5, 2.5)));
+            check(like(on(inside[0] + 9.8, inside[1] + 0.3), depth(2, 1), 2), "the finest in theirs", say(on(inside[0] + 9.8, inside[1] + 0.3)));
+            check(like(on(inside[0] + 8.2, inside[1] + 0.3), depth(2, 1.25), 2), "lighter inside", say(on(inside[0] + 8.2, inside[1] + 0.3)));
+            bool white = false, line = false;
+            for (double k = -0.3; k < 0.3; k += 0.05) white = white || like(on(inside[0] + 9 + k, inside[1] + 0.3), {255, 255, 255}, 2);
+            for (double k = -0.3; k < 0.3; k += 0.05) line = line || like(on(8 + k, 2.5), depth(0, 0.55), 2);
+            check(white && line, "with the surface in white, and outlines");
+        }
+    }
+
+    // A TSDF that wasn't seen all around: no surface where nothing was seen, or too little.
+    const auto seen = [](const Vec3 &p) { return p[2] < 0 ? 40. : p[2] < 0.4 ? 1. : 0.; };
+    if (open("tsdf.vdb", tsdf(ballAt({0, 0, 0}, 1), seen, -28, 28, 1 / 20.))) {
+        check(v.settings.up == "-y", "a TSDF keeps the capture's way up");
+        v.camera.target = {0, 0, 0}, v.camera.distance = 4, v.camera.pitch = 0.1;
+        v.camera.yaw = -Pi / 2 - 0.3;
+        const std::string wrong = wrongs({0, 0, 0}, 1, 0.05, 9, [](const Vec3 &p) { return p[2] < -0.1; });
+        check(wrong.empty(), "a TSDF's surface is where it was seen", wrong);
+        v.settings.slices = true;
+        v.setFog(true);
+        v.settings.density = -2;
+        lookAlong(0);
+        v.settings.sliceAt = {0.5, 0, 0};
+        const double x = v.slicePlace()[0], r = 1.03;
+        const auto side = [&](const Image &i, double z) { return at(i, {x, std::sqrt(r * r - x * x - z * z), z}); };
+        const Image distances = v.snapshot();
+        v.settings.byWeight = true;
+        const Image weights = v.snapshot();
+        check(like(side(distances, -0.5), {212, 226, 248}, 22), "its slices are by distance", say(side(distances, -0.5)));
+        check(like(side(weights, -0.5), {95, 190, 105}, 12), "or by weight", say(side(weights, -0.5)));
+    }
+
+    // A cube of 1s, right at its blocks' edges: as fog, by its thickness, and as a surface from every side.
+    VdbGrid cube;
+    cube.name = "cube";
+    cube.scale(1 / 16.);
+    cube.say("class", "fog volume");
+    for (int x = -16; x < 16; x++) for (int y = -16; y < 16; y++) for (int z = -16; z < 16; z++) cube.voxels[{x, y, z}] = 1;
+    VdbGrid tiles = cube, bits = cube;
+    bits.type = "bool", bits.metadata.clear();
+    tiles.voxels.clear();
+    for (int x = -16; x < 16; x += 8) for (int y = -16; y < 16; y += 8) for (int z = -16; z < 16; z += 8) tiles.tiles.push_back({{x, y, z}, 8, 1});
+    std::vector<Image> same;
+    for (const auto &[name, g] : {std::pair{"cube.vdb", cube}, {"bits.vdb", bits}, {"tiles.vdb", tiles}}) {
+        v.settings.slices = false;
+        if (!open(name, {g})) continue;
+        check(v.settings.fog && modesOf(v.scene.get()).size() == 4 && v.settings.mode == 0, std::string(name) + " opens as fog");
+        v.camera.yaw = 0, v.camera.pitch = 0;
+        for (const double density : {-1., -0.5, 0.}) {
+            v.settings.density = density;
+            const double through = std::exp(-10 * std::pow(10, density) * 2 / v.scene->bounds->size), light = pixel(v.snapshot(), 200, 200)[0] / 255;
+            check(std::abs(1 - through - light) < 0.04, std::string(name) + "'s fog is as thick as it is", format("%.3f", light) + format(" for %.3f", 1 - through));
+        }
+        v.settings.density = 0;
+        same.push_back(v.snapshot());
+        v.setFog(false);
+        v.setMode(2);
+        for (const auto &[yaw, pitch, n] : {std::tuple{0., 0., Vec3{1, 0, 0}}, {Pi / 2, 0., Vec3{0, 0, -1}}, {Pi, 0., Vec3{-1, 0, 0}}, {-Pi / 2, 0., Vec3{0, 0, 1}}, {0., 1.55, Vec3{0, 1, 0}}, {0., -1.55, Vec3{0, -1, 0}}}) {
+            v.camera.yaw = yaw, v.camera.pitch = pitch;
+            Vec3 eye;
+            v.pose(eye);
+            Vec3 toward{};
+            for (size_t k = 0; k < 3; k++) if (std::abs(eye[k] - v.camera.target[k]) > 0.9 * v.camera.distance) toward[k] = eye[k] > v.camera.target[k] ? 1 : -1;
+            const Rgb c = pixel(v.snapshot(), 190, 210);
+            check(like(c, {127.5 + 127.5 * toward[0], 127.5 + 127.5 * toward[1], 127.5 + 127.5 * toward[2]}, 3), std::string(name) + " has a surface toward " + show(toward), say(c));
+        }
+    }
+    check(same.size() == 3 && same[0].pixels == same[1].pixels, "a mask's fog is that of 1s");
+    check(same.size() == 3 && apart(same[0], same[2]) < 3, "and tiles' about that of their voxels", same.size() == 3 ? format("%.2f apart", apart(same[0], same[2])) : "");
+
+    // For slow cards, the same fog with grain: fewer steps, at random.
+    VdbGrid cloud = levelSet("cloud", ballAt({0, 0, 0}, 1), -28, 28, 1 / 20., 60);
+    cloud.metadata.clear();
+    cloud.say("class", "fog volume");
+    cloud.background = 0;
+    for (auto &[at, d] : cloud.voxels) d = std::max(0., -d) * (1 + std::sin(at[0] * 0.4) * 0.5);
+    if (open("cloud.vdb", {cloud})) {
+        Quality rough;
+      rough.opaque = true;
+      const auto mean = [](const Image &i) {
+          double sum = 0;
+          for (size_t k = 0; k < i.pixels.size(); k += 4) sum += i.pixels[k];
+          return sum / double(i.pixels.size() / 4);
+      };
+      for (const int mode : {0, 2}) {
+          v.setMode(mode);
+          const Image full = v.snapshot(), grain = pictureOf(v, gpu, rough);
+          check(grain.pixels != full.pixels && std::abs(mean(grain) - mean(full)) < 0.06 * mean(full) && apart(grain, full) < 8, "dithered, mode " + std::to_string(mode) + " is the same fog with grain", format("%.2f", mean(grain)) + format(" against %.2f", mean(full)) + format(", %.2f apart", apart(grain, full)));
+      }
+      v.setFog(false);
+      check(pictureOf(v, gpu, rough).pixels == v.snapshot().pixels, "and a surface, which has nothing to blend, stays as it is");
+    }
+
+    // From one grid to another, and to something else.
+    v.settings.slices = true;
+    if (open("both.vdb", {cube, levelSet("ball", ballAt(center, 1), -32, 32, 1 / 24.)})) {
+        check(v.volume()->current == 1 && !v.settings.fog, "a level set comes first");
+        const Image ball = v.snapshot();
+        check(!v.give("grid", std::string("none"), false) && v.give("grid", std::string("cube"), false) && v.volume()->current == 0 && v.settings.fog && v.error.empty(), "a grid is picked by name", v.error);
+        const Image other = v.snapshot();
+        v.setGrid(1);
+        check(apart(ball, other) > 1 && v.snapshot().pixels == ball.pixels, "and back again it's the same", format("%.3f apart", apart(ball, other)));
+        const auto before = v.state();
+        v.setGrid(0);
+        v.restore(before);
+        check(v.volume()->current == 1 && v.snapshot().pixels == ball.pixels, "or as it was before");
+        check(v.give("render", std::string("fog"), false) && v.settings.fog && v.give("sliceX", 0.25, false) && v.settings.sliceAt[0] == 0.25 && v.give("slices", false, false), "its settings have names");
+    }
+    check(opened(v, gpu, folder.write("after.ply", TrianglePly)).empty() && !v.volume() && !v.renderer.slices[0] && v.settings.up == "-y", "what's opened next has none of it", v.error);
+    v.orbitBy(200, 0); // it was edge-on
+    check(drawn(v.snapshot()) > 0.01, "and shows", format("%.4f drawn", drawn(v.snapshot())));
+}
 } // namespace
 
 int main()
@@ -715,6 +958,7 @@ int main()
     examples(*gpu, folder);
     interrupted(*gpu, folder);
     models(*gpu, folder);
+    volumes(*gpu, folder);
     textures(*gpu, folder);
     return report("render");
 }

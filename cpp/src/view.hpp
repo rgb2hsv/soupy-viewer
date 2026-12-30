@@ -1,6 +1,7 @@
 #pragma once
 // What a frame is drawn with.
 #include "scene.hpp"
+#include "volume.hpp"
 
 namespace soupy
 {
@@ -27,5 +28,6 @@ struct View {
     double linePixels = 2, nearest = 0.01, lineWidth = 0, pointRadius = 0, overStep = 1.0 / 255;
     int pointShape = 0;
     const Leaves *visible = nullptr; // null: all
+    VolumeView volume;
 };
 } // namespace soupy

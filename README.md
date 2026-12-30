@@ -87,6 +87,10 @@ Two decoders in `docs/js/vendor` run only for files that need them: [meshoptimiz
 ## On the desktop
 
 [`cpp`](cpp/README.md) has the same viewer as a desktop program, in C++ and Vulkan. Only it uses the submodules, so the page needs none of them.
+It also opens OpenVDB files (`.vdb`), which the page doesn't: level sets, TSDFs, densities and springls' octrees, raycast as a surface or fog, with
+slices through them in the view and flat beside it.
+
+![A springls octree's level set with slices through it, and each slice in the panel colored by the octree's depth](screenshot-vdb.jpg)
 
 ## Phones
 

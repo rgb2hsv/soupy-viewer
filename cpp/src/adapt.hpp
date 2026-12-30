@@ -20,7 +20,7 @@ class Adapter
   public:
     explicit Adapter(Kind kind = Kind::Soup, bool through = false) { reset(kind, through); }
     const Quality &quality() const { return now; }
-    void reset(Kind kind, bool through = false); // for a kind of scene, and whether a model has see-through parts
+    void reset(Kind kind, bool through = false); // for a kind of scene, and whether a model has see-through parts, or a volume is fog
     // A frame of `drawn` quality took `ms`.
     void took(uint32_t drawn, double ms, double at);
 

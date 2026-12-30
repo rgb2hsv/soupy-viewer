@@ -131,6 +131,7 @@ Ui::~Ui()
         std::fprintf(stderr, "%s\n", e.what());
     }
     if (texture) ImGui_ImplVulkan_RemoveTexture(setOf(texture));
+    for (const ImTextureID t : sliceTextures) if (t) ImGui_ImplVulkan_RemoveTexture(setOf(t));
     ImGui_ImplVulkan_Shutdown();
     ImGui_ImplGlfw_Shutdown();
     ImGui::DestroyContext();
@@ -163,6 +164,8 @@ void Ui::frame()
                     if (!c.TexRef._TexData && c.TexRef._TexID == before) c.TexRef = ImTextureRef(texture);
     }
 
+    showSlices();
+
     const auto render = [&](VkImageView to, uint32_t width, uint32_t height) {
         gpu.beginRendering({to, width, height, true, nullptr, false, {15 / 255.f, 17 / 255.f, 21 / 255.f, 1}});
         ImGui_ImplVulkan_RenderDrawData(ImGui::GetDrawData(), gpu.cmd());
@@ -184,6 +187,19 @@ void Ui::frame()
     render(gpu.swapchain.views[acquired->index], gpu.swapchain.extent.width, gpu.swapchain.extent.height);
     gpu.turnShown(*acquired, true);
     gpu.present(*acquired);
+}
+
+// The renderer's slices, for the panel to show from the next frame on.
+void Ui::showSlices()
+{
+    for (size_t k = 0; k < 3; k++) {
+        const ImagePtr &now = viewer.renderer.slices[k];
+        if (now == shownSlices[k]) continue;
+        if (const ImTextureID before = sliceTextures[k]) gpu.retire([before, kept = shownSlices[k]] { ImGui_ImplVulkan_RemoveTexture(setOf(before)); });
+        shownSlices[k] = now;
+        sliceTextures[k] = now ? reinterpret_cast<ImTextureID>(ImGui_ImplVulkan_AddTexture(now->view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL)) : 0;
+        stir();
+    }
 }
 
 Image Ui::picture()
@@ -495,12 +511,12 @@ void Ui::toolbar(float width)
     float rest = 0;
     ImGui::PushFont(nullptr, 12);
     for (const char *t : {"Polys", "Orbit", "Frustums", "Reset view", "Save PNG"})
-        if (viewer.cameras || t != std::string_view("Frustums")) rest += 34 * u + (compact ? 0 : 6 * u + ImGui::CalcTextSize(t).x) + 2 * u;
+        if ((viewer.cameras || t != std::string_view("Frustums")) && (!viewer.volume() || t != std::string_view("Polys"))) rest += 34 * u + (compact ? 0 : 6 * u + ImGui::CalcTextSize(t).x) + 2 * u;
     ImGui::PopFont();
     ImGui::SetCursorPos({std::max(ImGui::GetCursorPosX(), width - rest - 5 * u), 6 * u});
     const char *wire = !s ? "" : s->kind == Kind::Soup ? "Outline each quad" : s->kind == Kind::Splats ? "Outline each Gaussian's 2σ ellipse" : s->kind == Kind::Mesh ? "Draw the polygons' edges"
         : s->kind == Kind::Points ? "Draw a ring around each point" : "Draw the triangles' edges";
-    if (tool("outline", IconWire, "Polys", wire, viewer.settings.outline)) viewer.settings.outline = !viewer.settings.outline, viewer.redraw();
+    if (!viewer.volume() && tool("outline", IconWire, "Polys", wire, viewer.settings.outline)) viewer.settings.outline = !viewer.settings.outline, viewer.redraw();
     if (tool("spin", IconOrbit, "Orbit", "Turn the camera around the up axis. With a capture's cameras: around the point they look at and their plane's normal, from their typical distance and pitch", viewer.settings.spin))
         viewer.spinByHand(!viewer.settings.spin);
     if (viewer.cameras && tool("frustums", IconFrustum, "Frustums", "Show the capture's cameras: each one's image, a little in front of its center, with a triangle over its top edge. Click a camera's center, the blue ball, to see the scene as its photo does", viewer.settings.frustums)) {
@@ -519,7 +535,7 @@ void Ui::save()
 {
     try {
         std::string name = viewer.scene ? viewer.scene->name : "view";
-        for (const char *end : {".zsoup", ".ply", ".zply", ".spz", ".mlod", ".glb", ".gltf"}) if (endsWith(lower(name), end)) name.resize(name.size() - std::strlen(end));
+        for (const char *end : {".zsoup", ".ply", ".zply", ".spz", ".mlod", ".vdb", ".glb", ".gltf"}) if (endsWith(lower(name), end)) name.resize(name.size() - std::strlen(end));
         fs::path to = pathOf(saveFolder) / pathOf(name + ".png");
         for (int k = 1; fs::exists(to); k++) to = pathOf(saveFolder) / pathOf(name + " (" + std::to_string(k) + ").png");
         savePng(textOf(to), viewer.snapshot());
@@ -576,7 +592,7 @@ void Ui::canvas(ImVec2 at, ImVec2 size)
 
     if (viewer.progress.shown) progress(at, size);
     else if (!viewer.scene && !viewer.cameras) {
-        const char *hint = "Drop a .zsoup, a .mlod, a soup, gsplat, mesh (with its textures) or point cloud .ply or .zply, a gsplat .spz, a glTF .glb or .gltf, or a cameras.json or OpenCV calibration .yml, anywhere in the window, or open one from the panel";
+        const char *hint = "Drop a .zsoup, a .mlod, a soup, gsplat, mesh (with its textures) or point cloud .ply or .zply, a gsplat .spz, a glTF .glb or .gltf, an OpenVDB .vdb, or a cameras.json or OpenCV calibration .yml, anywhere in the window, or open one from the panel";
         ImGui::PushFont(nullptr, 14);
         const float wrap = std::min(size.x - 48 * u, 720 * u);
         const ImVec2 extent = ImGui::CalcTextSize(hint, nullptr, false, wrap);
@@ -766,7 +782,7 @@ void Ui::panel()
     list->AddText({at.x + 66 * u, at.y + 10 * u}, Text, "Soupy Viewer");
     ImGui::PopFont();
     ImGui::PushFont(nullptr, 12);
-    list->AddText({at.x + 66 * u, at.y + 30 * u}, Dim, "soups, gsplats, meshes, points, glTF");
+    list->AddText({at.x + 66 * u, at.y + 30 * u}, Dim, "soups, gsplats, meshes, points, glTF, VDB");
     ImGui::PopFont();
     list->AddLine({at.x, at.y + 56.5f * u}, {at.x + 320 * u, at.y + 56.5f * u}, Line, std::max(1.f, u));
     ImGui::SetCursorPos({0, 57 * u});
@@ -775,6 +791,7 @@ void Ui::panel()
     ImGui::PopStyleVar();
     fileSection();
     displaySection();
+    if (viewer.volume()) volumeSection();
     if (viewer.clip()) animationSection();
     if (viewer.scene && viewer.scene->kind == Kind::Meshlets) lodSection();
     if (viewer.cameras) captureSection();
@@ -792,7 +809,7 @@ void Ui::panel()
 void Ui::fileSection()
 {
     heading("File");
-    const char *text = "Open .zsoup, .ply, .spz, .mlod, .glb, .gltf, .json…";
+    const char *text = "Open .zsoup, .ply, .spz, .mlod, .glb, .vdb, .json…";
     ImGui::PushFont(nullptr, 11.5f);
     const float room = ImGui::GetContentRegionAvail().x;
     if (ImGui::Button("##open", {room, 28 * u})) browse();
@@ -802,7 +819,7 @@ void Ui::fileSection()
     drawIcon(ImGui::GetWindowDrawList(), IconFolder, {x, at.y + 7 * u}, 14 * u, Text);
     ImGui::GetWindowDrawList()->AddText({x + 20 * u, at.y + (28 * u - extent.y) / 2}, Text, text);
     ImGui::PopFont();
-    tip("Open a .zsoup, .ply, .zply, .spz, .mlod, .glb or .gltf, or a capture's cameras.json or OpenCV calibration .yml");
+    tip("Open a .zsoup, .ply, .zply, .spz, .mlod, .vdb, .glb or .gltf, or a capture's cameras.json or OpenCV calibration .yml");
     if (!viewer.examples.empty()) {
         ImGui::Dummy({0, 2 * u});
         heading("Or example");
@@ -883,9 +900,11 @@ void Ui::displaySection()
     const bool none = !scene, soup = none || scene->kind == Kind::Soup, splats = none || scene->kind == Kind::Splats, points = none || scene->kind == Kind::Points, meshlets = none || scene->kind == Kind::Meshlets;
     const bool plain = s.mode != 0; // what only the colors use is dim in other shadings
     if (meshlets) check("Outline meshlets", "The edges around each meshlet, two and a half times as wide as the wireframe's", s.meshletOutline);
-    slider("Line width", "The wireframe's width in world units, from a hundredth to three times the scene's typical quad, Gaussian, edge or point spacing", s.lineWidth, -2, 0.5, 0.05,
+    if (!viewer.volume()) slider("Line width", "The wireframe's width in world units, from a hundredth to three times the scene's typical quad, Gaussian, edge or point spacing", s.lineWidth, -2, 0.5, 0.05,
         scene ? precise(viewer.lineWidth(), 2) : "—");
-    if (const auto c = color("Line color", "The color of the lines that Polys draws", viewer.lineColor())) viewer.setLineColor(*c);
+    if (viewer.volume()) {
+        // Its own settings are in the section after this one.
+    } else if (const auto c = color("Line color", "The color of the lines that Polys draws", viewer.lineColor())) viewer.setLineColor(*c);
     if (points) {
         menu("Point shape", "Disc: a round disc facing the camera at each point. Cone: a right cone under each point, its tip the point and pointing toward the camera's plane, as deep as it is wide: where neighbors overlap, they meet along lines (the nearer reaching further), as in a Voronoi diagram. Sphere: a ball around each point, its depth displaced per pixel, so neighbors meet where their spheres intersect",
             s.pointShape, {"Disc", "Cone", "Sphere"});
@@ -915,6 +934,87 @@ void Ui::displaySection()
     const bool map = viewer.hasEnvironment();
     if (const auto c = color("Background", nullptr, s.background, map && s.environment)) s.background = *c;
     if (map) check("Environment map", "Show the environment map that the file has behind it, in place of the background's color. It lights the model either way", s.environment);
+    endSection();
+}
+
+// How a grid is drawn, and its slices: each across an axis, flat, over the slider that moves it here and in the view.
+void Ui::volumeSection()
+{
+    heading("Volume");
+    Settings &s = viewer.settings;
+    const Volume &v = *viewer.volume();
+    if (v.grids.size() > 1) {
+        std::vector<std::string> names;
+        for (const Volume::Grid &g : v.grids) names.push_back(g.name);
+        int at = int(v.current);
+        if (menu("Grid", "The file's grids", at, names)) viewer.setGrid(size_t(at));
+    }
+    const Volume::Grid &g = v.grid();
+    int by = s.fog ? 1 : 0;
+    if (menu("Render", "Surface: where the distances are 0, or densities reach a value. Fog: how much there is along the view, in the grid's own colors for it", by, {"Surface", "Fog"})) viewer.setFog(by == 1);
+    if (s.fog) slider("Density", "How much the fog hides what's behind it, from a hundredth to a hundred times the usual", s.density, -2, 2, 0.05, precise(std::pow(10, s.density), 2) + "×");
+    else if (!g.distance) slider("Surface at", "The density at the surface", s.surfaceAt, 0, 1, 0.01, precise(viewer.surfaceValue(), 2));
+    check("Slices in 3D", g.distance ? "The slices below, in the view too: blue in front of the surface, red behind it, yellow at it, and like glass where there are no values" : "The slices below, in the view too, colored by density, and like glass where there are no values", s.slices);
+    const auto swatch = [&](ImU32 color, const std::string &text) {
+        const float size = 11 * u, line = ImGui::GetTextLineHeight(), wide = size + 5 * u + ImGui::CalcTextSize(text.c_str()).x;
+        if (ImGui::GetCursorPosX() > ImGui::GetCursorStartPos().x && ImGui::GetCursorPosX() + wide > rightEnd()) ImGui::NewLine();
+        const ImVec2 at = ImGui::GetCursorScreenPos();
+        ImDrawList *list = ImGui::GetWindowDrawList();
+        list->AddRectFilled({at.x, at.y + (line - size) / 2}, {at.x + size, at.y + (line + size) / 2}, color, 2 * u);
+        list->AddText({at.x + size + 5 * u, at.y}, Dim, text.c_str());
+        ImGui::Dummy({wide, line});
+        ImGui::SameLine(0, 10 * u);
+    };
+    if (g.weights != Volume::None) {
+        int colors = s.byWeight ? 1 : 0;
+        if (menu("Slice colors", "What the slices in the view are colored by: the distances, or how often each voxel was seen", colors, {"Distance", "Weight"}, !s.slices)) s.byWeight = colors == 1;
+    }
+    ImGui::PushFont(nullptr, 11.5f);
+    if (s.slices && g.distance && !s.byWeight) {
+        swatch(rgb(0x286edc), "in front");
+        swatch(rgb(0xd73c2d), "behind");
+        swatch(rgb(0xffd728), "surface");
+        swatch(rgb(0x9ec7eb, .3f), "no data");
+        ImGui::NewLine();
+    }
+    ImGui::PopFont();
+
+    static constexpr const char *Axes[] = {"X", "Y", "Z"};
+    const Vec3 across = g.bounds.high - g.bounds.low;
+    // As wide as the panel, each with its slider beneath, and drawn at just that size.
+    const float left = ImGui::GetCursorPosX(), most = rightEnd() - left;
+    viewer.renderer.sliceSize = uint32_t(std::clamp(std::lround(most * ImGui::GetIO().DisplayFramebufferScale.x), 64l, 2048l));
+    for (size_t k = 0; k < 3; k++) {
+        const auto [a, b] = sliceAxes(k);
+        const double longer = std::max(across[a], across[b]);
+        const float width = std::max(4 * u, most * float(across[a] / longer)), height = std::max(4 * u, most * float(across[b] / longer));
+        const std::string axes = std::string(Axes[a]) + " right, " + Axes[b] + " up";
+        ImGui::PushID(int(k));
+        ImGui::Text("%s = %s", Axes[k], precise(viewer.slicePlace()[k], 3).c_str());
+        ImGui::PushFont(nullptr, 11.5f);
+        ImGui::SameLine();
+        ImGui::SetCursorPosX(left + most - ImGui::CalcTextSize(axes.c_str()).x);
+        ImGui::TextDisabled("%s", axes.c_str());
+        ImGui::PopFont();
+        ImGui::SetCursorPosX(left + (most - width) / 2);
+        if (sliceTextures[k]) ImGui::Image(ImTextureRef(sliceTextures[k]), {width, height});
+        else ImGui::Dummy({width, height});
+        remember((std::string("Slice picture ") + Axes[k]).c_str());
+        ImGui::SetNextItemWidth(most);
+        ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(0, 1.5f * u));
+        float at = float(s.sliceAt[k]);
+        if (ImGui::SliderFloat("##slice", &at, 0, 1, "", ImGuiSliderFlags_AlwaysClamp | ImGuiSliderFlags_NoInput)) s.sliceAt[k] = at, viewer.redraw();
+        ImGui::PopStyleVar();
+        remember((std::string("Slice ") + Axes[k]).c_str());
+        ImGui::Dummy({0, 4 * u});
+        ImGui::PopID();
+    }
+    ImGui::PushFont(nullptr, 11.5f);
+    ImGui::TextDisabled("%s", g.octree ? "Octree depth, and cells across at each" : "Blocks of the grid's tree");
+    const std::vector<std::string> names = depthNames(g);
+    for (size_t k = 0; k < names.size(); k++) swatch(rgb(DepthColors[std::min(k, DepthColors.size() - 1)]), names[k]);
+    ImGui::NewLine();
+    ImGui::PopFont();
     endSection();
 }
 
@@ -1007,7 +1107,7 @@ void Ui::cameraSection()
     const std::array<double, 3> scales = {1, 0.5, 2};
     int scale = int(std::find(scales.begin(), scales.end(), s.scale) - scales.begin());
     if (menu("Resolution", nullptr, scale, {"Screen", "Half", "Double"})) viewer.setScale(scales[size_t(scale)]);
-    if (check("Adapt while moving", "If the graphics card can't draw 30 frames a second while the camera moves or a model plays: dither quads, Gaussians and a model's see-through parts by the depth buffer instead of sorting and blending them, without view-dependent color, then draw fewer pixels, then plainer colors. Once it stops, everything is drawn", s.adapt))
+    if (check("Adapt while moving", "If the graphics card can't draw 30 frames a second while the camera moves or a model plays: dither quads, Gaussians and a model's see-through parts by the depth buffer instead of sorting and blending them, without view-dependent color, and dither fog with fewer steps, then draw fewer pixels, then plainer colors. Once it stops, everything is drawn", s.adapt))
         viewer.setAdapt(s.adapt);
     endSection();
 }
@@ -1038,7 +1138,7 @@ void Ui::browse()
 
 void Ui::readFolder(const std::string &path)
 {
-    static const std::vector<std::string> Kinds = {".zsoup", ".ply", ".zply", ".spz", ".mlod", ".glb", ".gltf", ".json", ".yml", ".yaml"};
+    static const std::vector<std::string> Kinds = {".zsoup", ".ply", ".zply", ".spz", ".mlod", ".vdb", ".glb", ".gltf", ".json", ".yml", ".yaml"};
     try {
         std::vector<Entry> found;
         const fs::path at = fs::canonical(pathOf(path));

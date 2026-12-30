@@ -135,6 +135,14 @@ int main()
     r.open({mesh});
     check(upNow() == before && r.render(plain).pixels.size() == color.pixels.size(), "the next scene has the up from before it", upNow());
 
+    // An OpenVDB file, with its settings by name.
+    r.open({std::string(SOUPY_VDB)});
+    const Image fog = r.render({400, 300, {}, {}}), hard = r.render({400, 300, {}, {{"mode", Shading::Matcap}, {"render", "surface"}}});
+    check(r.info().kind == "volume" && r.info().count > 0 && r.info().shadings.size() == 4 && fog.pixels != hard.pixels && r.render({400, 300, {}, {}}).pixels == fog.pixels, "an OpenVDB file opens, as fog or a surface", r.info().kind);
+    check(r.render({400, 300, {}, {{"sliceX", 0.2}}}).pixels != fog.pixels && r.render({400, 300, {}, {{"slices", false}}}).pixels != fog.pixels, "with its slices as settings");
+    check(errorOf([&] { r.render({400, 300, {}, {{"grid", "none"}}}); }).find("isn't a value") != std::string::npos, "and a grid that it doesn't have says so");
+    r.open({mesh});
+
     // Files that don't open.
     check(!errorOf([&] { r.open({(folder / "gone.ply").string()}); }).empty() && r.info().name.empty(), "a file that isn't there says so, and nothing is open");
     check(!errorOf([&] { r.open({write("bad.ply", "ply\nnothing")}); }).empty(), "a damaged one too");

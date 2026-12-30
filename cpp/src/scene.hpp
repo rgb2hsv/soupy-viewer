@@ -12,8 +12,9 @@ namespace soupy
 struct Bvh;
 struct Metadata;
 struct Model;
+struct Volume;
 
-enum class Kind { Soup, Splats, Mesh, Points, Meshlets, Model };
+enum class Kind { Soup, Splats, Mesh, Points, Meshlets, Model, Volume };
 
 // Which of a hierarchy's meshlets are drawn (chooseMeshlets).
 struct Cut {
@@ -103,6 +104,7 @@ struct Scene {
     Cut cut;
 
     std::shared_ptr<Model> model; // a glTF's (model.hpp)
+    std::shared_ptr<Volume> volume; // an OpenVDB file's (volume.hpp)
 
     std::shared_ptr<Bvh> bvh;
     std::string place;                        // its path or URL

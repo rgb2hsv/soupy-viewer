@@ -24,7 +24,7 @@ endif()
 
 find_package(Threads REQUIRED)
 set(EXTERNAL_DIR ${CMAKE_CURRENT_SOURCE_DIR}/external)
-set(NEEDED cereal glslang libwebp meshoptimizer stb volk vulkan-headers zlib)
+set(NEEDED cereal glslang libwebp meshoptimizer stb tinyvdb volk vulkan-headers zlib)
 if(SOUPY_APP)
     list(APPEND NEEDED argparse glfw imgui)
 endif()
@@ -83,6 +83,21 @@ else()
     target_compile_options(basisu PRIVATE -w -fno-strict-aliasing)
 endif()
 
+# OpenVDB files: only reading them, and NanoVDB's layout. Its Zstandard is Basis Universal's copy.
+set(TINYVDB_DIR ${EXTERNAL_DIR}/tinyvdb/src)
+add_library(tinyvdb STATIC EXCLUDE_FROM_ALL ${TINYVDB_DIR}/tinyvdb_io.c ${TINYVDB_DIR}/lz4.c ${TINYVDB_DIR}/miniz.c ${TINYVDB_DIR}/tinyvdb_to_nanovdb.c)
+target_include_directories(tinyvdb SYSTEM PUBLIC ${TINYVDB_DIR})
+target_include_directories(tinyvdb PRIVATE ${BASISU_DIR}/zstd)
+target_compile_definitions(tinyvdb PRIVATE TVDB_USE_ZSTD)
+target_compile_features(tinyvdb PRIVATE c_std_11)
+target_link_libraries(tinyvdb PRIVATE basisu)
+if(MSVC)
+    target_compile_options(tinyvdb PRIVATE /w)
+else()
+    target_compile_options(tinyvdb PRIVATE -w)
+    target_link_libraries(tinyvdb PRIVATE m)
+endif()
+
 # --- Generated headers: the shaders as SPIR-V, and the font -----------------------------------------------------------
 set(GENERATED ${CMAKE_CURRENT_BINARY_DIR}/generated)
 file(MAKE_DIRECTORY ${GENERATED})
@@ -127,6 +142,8 @@ foreach(stage vert frag)
     shader(model.${stage} kModel${s})
 endforeach()
 shader(model.vert kModelVertDeform DEFORM)
+shader(volume.frag kVolumeFrag)
+shader(slice.frag kSliceFrag)
 shader(screen.vert kScreenVert)
 shader(shade.frag kShadeFrag)
 shader(resolve.frag kResolveFrag)
@@ -148,13 +165,13 @@ add_library(soupy_render STATIC
     src/adapt.cpp src/bvh.cpp src/bytes.cpp src/capture.cpp src/gpu.cpp src/image.cpp src/model.cpp src/pool.cpp src/process.cpp src/renderer.cpp src/scene.cpp src/soupy.cpp src/util.cpp
     src/viewer.cpp src/zip.cpp
     src/formats/cameras.cpp src/formats/gltf.cpp src/formats/ktx2.cpp src/formats/load.cpp src/formats/mesh_ply.cpp src/formats/mlod.cpp src/formats/ply.cpp src/formats/soup_ply.cpp
-    src/formats/splats.cpp src/formats/textures.cpp src/formats/zsoup.cpp
+    src/formats/splats.cpp src/formats/textures.cpp src/formats/vdb.cpp src/formats/zsoup.cpp
     ${SHADER_HEADERS})
 add_library(soupy::render ALIAS soupy_render)
 target_compile_features(soupy_render PUBLIC cxx_std_20)
 target_include_directories(soupy_render PUBLIC include PRIVATE src ${GENERATED})
 target_include_directories(soupy_render SYSTEM PRIVATE ${EXTERNAL_DIR}/stb ${EXTERNAL_DIR}/cereal/include ${EXTERNAL_DIR}/libwebp/src)
-target_link_libraries(soupy_render PRIVATE volk::volk Threads::Threads webpdecoder inflate meshopt basisu)
+target_link_libraries(soupy_render PRIVATE volk::volk Threads::Threads webpdecoder inflate meshopt basisu tinyvdb)
 set(OURS soupy_render)
 # With the headers in src.
 add_library(soupy_inside INTERFACE)
@@ -208,6 +225,7 @@ if(SOUPY_TESTS)
         add_executable(test_${name} tests/${name}.cpp)
         if(name STREQUAL "library") # built as another program would be: with only the library and its own header
             target_link_libraries(test_${name} PRIVATE soupy::render)
+            target_compile_definitions(test_${name} PRIVATE SOUPY_VDB="${EXTERNAL_DIR}/tinyvdb/data/sphere-div2.vdb")
         else()
             target_compile_definitions(test_${name} PRIVATE SOUPY_FIXTURES="${CMAKE_CURRENT_SOURCE_DIR}/../tests")
             target_include_directories(test_${name} SYSTEM PRIVATE ${EXTERNAL_DIR}/cereal/include)

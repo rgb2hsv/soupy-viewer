@@ -38,6 +38,8 @@ class Ui
     void displaySection();
     void lodSection();
     void animationSection();
+    void volumeSection();
+    void showSlices();
     void captureSection();
     void cameraSection();
     void statsSection();
@@ -72,6 +74,8 @@ class Ui
     bool compact = false;
     ImagePtr shownCanvas, offscreen;
     ImTextureID texture = 0;
+    std::array<ImagePtr, 3> shownSlices; // a grid's, and their textures
+    std::array<ImTextureID, 3> sliceTextures{};
     std::string held;
     bool fast = false, dragging = false, panning = false, moved = false;
     ImVec2 dragFrom{};

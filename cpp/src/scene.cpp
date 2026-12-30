@@ -27,7 +27,7 @@ Bounds boundsOf(const Scene &s)
 double featureSize(const Scene &s)
 {
     const auto some = [](double v) { return v > 0 ? v : 1e-3; };
-    if (s.kind == Kind::Meshlets || s.kind == Kind::Model) return some(s.feature);
+    if (s.kind == Kind::Meshlets || s.kind == Kind::Model || s.kind == Kind::Volume) return some(s.feature);
     if (s.kind == Kind::Points) return some(s.bounds->size / std::sqrt(double(std::max(1u, s.count))));
     const size_t n = s.kind == Kind::Mesh ? s.corners / 3 : s.count, every = std::max<size_t>(1, n / 20000);
     std::vector<double> v;

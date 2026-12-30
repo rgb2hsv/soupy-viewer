@@ -1,6 +1,7 @@
 // The window's panel, toolbar and view, by a made-up mouse and keyboard, without a display.
 #include "check.hpp"
 #include "ui.hpp"
+#include "vdb.hpp"
 
 #include <GLFW/glfw3.h>
 #include <imgui_impl_glfw.h>
@@ -262,6 +263,40 @@ void runs(GLFWwindow *window, Gpu &gpu, const Folder &folder)
     ImGui::GetIO().AddKeyEvent(ImGuiKey_Escape, true);
     ImGui::GetIO().AddKeyEvent(ImGuiKey_Escape, false);
     hand.frames(4);
+
+    // An OpenVDB file's grids, how they're drawn, and its slices with a slider beneath each.
+    VdbGrid cloud = levelSet("cloud", ballAt({0, 0, 0}, 1), -12, 12, 1 / 8.);
+    cloud.metadata.clear();
+    cloud.say("class", "fog volume");
+    const std::string grids = folder.write("files/grids.vdb", vdbOf({levelSet("ball", ballAt({0, 0, 0}, 1), -12, 12, 1 / 8.), cloud}));
+    const char *volume[] = {grids.c_str()};
+    ui.drop(1, volume);
+    hand.load();
+    if (check(viewer.volume() && hand.shows("Grid") && hand.shows("Render") && !hand.shows("outline") && !hand.shows("Line color"), "a .vdb has a Volume section, and no lines", viewer.error)) {
+        for (const char *axis : {"X", "Y", "Z"}) {
+            const auto slider = ui.places[std::string("Slice ") + axis], picture = ui.places[std::string("Slice picture ") + axis];
+            check(slider[1] >= picture[3] && slider[1] - picture[3] < 20 && picture[2] - picture[0] > 0.95 * (slider[2] - slider[0]) && picture[2] - picture[0] > 250, std::string(axis) + "'s slider is beneath its picture, which is as wide");
+        }
+        const Image before = viewer.snapshot();
+        const auto flat = viewer.renderer.slices[0];
+        const auto was = gpu.read(*flat);
+        hand.click("Slice X", 0.25);
+        check(std::abs(s.sliceAt[0] - 0.25) < 0.03, "which moves it", format("%g", s.sliceAt[0]));
+        const auto is = gpu.read(*viewer.renderer.slices[0]);
+        check(is != was && viewer.snapshot().pixels != before.pixels, "there and in the view");
+        hand.click("Slices in 3D");
+        check(!s.slices, "the ones in the view can be left out");
+        hand.click("Render");
+        hand.click("Render/Fog");
+        check(s.fog && hand.shows("Density"), "it can be fog");
+        hand.click("Grid");
+        hand.click("Grid/cloud");
+        check(viewer.volume()->grid().name == "cloud" && s.fog && viewer.error.empty(), "the menu picks another grid", viewer.error);
+        hand.click("Render");
+        hand.click("Render/Surface");
+        check(!s.fog && hand.shows("Surface at"), "with a value for its surface");
+        s.slices = true;
+    }
 
     // Another one while one is loading, by the mouse.
     hand.click("garden-metadata.json/qsoup");
