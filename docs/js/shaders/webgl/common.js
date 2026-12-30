@@ -48,6 +48,28 @@ vec3 turbo(float x) {
               dot(v4, vec4(0.10667330, 12.64194608, -60.58204836, 110.36276771)) + dot(v2, vec2(-89.90310912, 27.34824973)));
 }
 const vec3 WireColor = vec3(0.35, 0.85, 1.0);
+
+// Matcap and Normals blend the normals in a pixel by slerp, then shade the one that comes out. Blending can't slerp, but it can add
+// up, so what's see-through is drawn twice, each time "over" as colors are: first the normals, for their mean, then how far each is
+// from it around the sphere, as an angle times a direction (the sphere's log map). gl-shade goes that far from the mean. For two
+// normals that's slerp by their opacities; for more, about their mean on the sphere, weighted the same.
+vec3 meanNormal(vec4 sum) { float l = length(sum.xyz); return l > 1e-5 * sum.a ? sum.xyz / l : vec3(0.0, 0.0, 1.0); }
+#ifdef LAYER
+uniform int uLayer;       // 0 the normals, 1 how far they are from their mean, 2 how much of the shading and of the lines shows
+uniform sampler2D uMean;  // what 0 drew
+const vec3 LineColor = vec3(0.0, 1.0, 0.0), ShadeColor = vec3(1.0, 0.0, 0.0); // 2's
+vec4 layer(ivec2 pixel, vec3 normal, vec3 parts, float alpha) {
+  if (uLayer == 0) return vec4(normal * alpha, alpha);
+  if (uLayer == 2) return vec4(parts * alpha, alpha);
+  vec3 mean = meanNormal(texelFetch(uMean, pixel, 0));
+  float c = dot(mean, normal);
+  vec3 away = normal - c * mean;
+  float s = length(away);
+  return vec4(s > 1e-6 ? away * (atan(s, c) / s * alpha) : vec3(0.0), alpha);
+}
+#else
+const vec3 LineColor = WireColor;
+#endif
 // How much of a pixel a line covers: the line reaches reach (world units) from where d = 0, d is this pixel's world
 // distance from there and pixel the world size of a pixel there, for antialiasing.
 float lineCover(float d, float pixel, float reach) { return clamp(0.5 + (reach - d) / max(pixel, 1e-20), 0.0, 1.0); }

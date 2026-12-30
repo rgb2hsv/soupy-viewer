@@ -91,14 +91,22 @@ fn fragmentMain(i: Out) -> @location(0) vec4f {
   if (mode == 1u) { color = matcap(normalize(i.normalCamera)); }
   else if (mode == 2u) { color = 0.5 + 0.5 * normalize(i.normal); }
   else if (mode == 3u) { color = depthColor(i.opacityDepth.y); }
+#ifdef LAYER
+  color = ShadeColor;
+#endif
   if (V.flags.z > 0.0) {
     // The 2-sigma ellipse, the wireframe's width: pixels from it, in world units at the Gaussian's depth.
     let pixel = i.opacityDepth.y / V.lens.x;
     let cover = lineCover(abs(sigmas - 2.0) / max(sigmasSlope, 1e-20) * pixel, pixel, 0.5 * V.line.x);
-    color = mix(color, WireColor, cover);
+    color = mix(color, LineColor, cover);
     alpha = mix(alpha, max(alpha, 0.9), cover);
   }
   if (alpha < 1.0 / 255.0) { discard; }
+#ifdef LAYER
+  return layer(vec2i(i.position.xy), normalize(i.normal), color, alpha);
+#endif
+#ifndef LAYER
   return vec4f(color * alpha, alpha);
+#endif
 }
 `;

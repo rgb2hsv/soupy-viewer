@@ -251,6 +251,9 @@ void main() {
         mix(cellColor(cell + ivec2(0, 1), n), cellColor(cell + 1, n), at.x - low.x), at.y - low.y);
     } else color = cellColor(ivec2(floor(uv)), n);
   }
+#ifdef LAYER
+  color = ShadeColor;
+#endif
   if (uCells && vTile.x > 0.0) {
     vec2 f = fract(uv), toEdge = min(f, 1.0 - f) / max(uvWidth, vec2(1e-6));
     if (min(toEdge.x, toEdge.y) < 0.75 && all(greaterThan(uv, vec2(0.0))) && all(lessThan(uv, vec2(n)))) color *= 0.35;
@@ -258,10 +261,14 @@ void main() {
   if (uOutline) {
     // A band uLineWidth wide inside the rectangle's edges.
     float cover = lineCover(toEdge, edgePixel, uLineWidth) * clamp(0.5 + toEdge / max(edgePixel, 1e-20), 0.0, 1.0);
-    color = mix(color, WireColor, cover);
+    color = mix(color, LineColor, cover);
     alpha = mix(alpha, max(alpha, 0.9), cover);
   }
   if (alpha < 1.0 / 1024.0) discard;
+#ifdef LAYER
+  outColor = layer(ivec2(gl_FragCoord.xy), normalize(vNormal), color, alpha);
+#else
   outColor = vec4(color * alpha, alpha);
+#endif
 }
 `;

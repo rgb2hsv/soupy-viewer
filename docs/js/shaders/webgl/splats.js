@@ -96,13 +96,20 @@ void main() {
   else if (uMode == 2) color = 0.5 + 0.5 * normalize(vNormal);
   else if (uMode == 3) color = turbo(1.0 - (vDepth - uDepthRange.x) / max(uDepthRange.y - uDepthRange.x, 1e-9));
   else color = vColor;
+#ifdef LAYER
+  color = ShadeColor;
+#endif
   if (uOutline) {
     // The 2-sigma ellipse, uLineWidth wide: pixels from it, in world units at the Gaussian's depth.
     float pixel = vDepth / uLens.x, cover = lineCover(abs(sigmas - 2.0) / max(sigmasSlope, 1e-20) * pixel, pixel, 0.5 * uLineWidth);
-    color = mix(color, WireColor, cover);
+    color = mix(color, LineColor, cover);
     alpha = mix(alpha, max(alpha, 0.9), cover);
   }
   if (alpha < 1.0 / 255.0) discard;
+#ifdef LAYER
+  outColor = layer(ivec2(gl_FragCoord.xy), normalize(vNormal), color, alpha);
+#else
   outColor = vec4(color * alpha, alpha);
+#endif
 }
 `;

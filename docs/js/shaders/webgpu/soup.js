@@ -252,6 +252,9 @@ fn fragmentMain(i: Out) -> @location(0) vec4f {
         mix(cellColor(i.tile, i.harmonic, cell + vec2i(0, 1)), cellColor(i.tile, i.harmonic, cell + vec2i(1, 1)), part.x), part.y);
     } else { color = cellColor(i.tile, i.harmonic, vec2i(floor(uv))); }
   }
+#ifdef LAYER
+  color = ShadeColor;
+#endif
   if (V.flags.y > 0.0 && i.tile.x > 0.0) {
     let f = fract(uv);
     let toEdge = min(f, 1.0 - f) / max(uvWidth, vec2f(1e-6));
@@ -260,10 +263,15 @@ fn fragmentMain(i: Out) -> @location(0) vec4f {
   if (V.flags.z > 0.0) {
     // A band the wireframe's width inside the rectangle's edges.
     let cover = lineCover(toEdge, edgePixel, V.line.x) * clamp(0.5 + toEdge / max(edgePixel, 1e-20), 0.0, 1.0);
-    color = mix(color, WireColor, cover);
+    color = mix(color, LineColor, cover);
     alpha = mix(alpha, max(alpha, 0.9), cover);
   }
   if (alpha < 1.0 / 1024.0) { discard; }
+#ifdef LAYER
+  return layer(vec2i(i.position.xy), normalize(i.normal), color, alpha);
+#endif
+#ifndef LAYER
   return vec4f(color * alpha, alpha);
+#endif
 }
 `;

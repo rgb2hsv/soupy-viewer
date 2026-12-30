@@ -90,7 +90,14 @@ canvas's pixels as its file says (`picture_blur` in a PLY's `soup_info`, `pictur
 aren't blurred, nor are the other shadings, or quads with their outlines or cells drawn. It needs WebGPU, or WebGL2 with float
 targets.
 
-`node tests/fill-gaps.mjs`, `node tests/blend-texels.mjs` and `node tests/picture-blur.mjs` check these in Chrome, with WebGL2 and WebGPU (Node 22 or later).
+`node tests/fill-gaps.mjs`, `node tests/blend-texels.mjs`, `node tests/picture-blur.mjs` and `node tests/blend-normals.mjs` check these in Chrome, with WebGL2 and WebGPU (Node 22 or later).
+
+## Normals
+
+Matcap and Normals of quads and gsplats blend the normals in each pixel, not their shades, and then shade the one that comes out.
+Normals have two sides: one that faces away from the camera is turned around first. Two normals blend by slerp, by their
+opacities. More blend into their mean on the sphere, weighted as colors are. It takes two draws (three with the
+wireframe or cells outlined), and WebGPU, or WebGL2 with float targets; without them the shades are blended.
 
 ## Capture cameras
 

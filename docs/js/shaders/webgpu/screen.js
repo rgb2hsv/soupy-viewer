@@ -24,6 +24,34 @@ fn fragmentMain(@builtin(position) position: vec4f) -> @location(0) vec4f {
   return vec4f(clamp(color, vec3f(0.0), vec3f(1.0)), 1.0);
 }
 `;
+Shaders["gpu-shade"] = `
+// Matcap and Normals of what gpu-common's layers drew, over the capture's cameras.
+@group(0) @binding(0) var<uniform> V: View;
+@group(0) @binding(1) var means: texture_2d<f32>;
+@group(0) @binding(2) var aways: texture_2d<f32>;
+@group(0) @binding(3) var partsShown: texture_2d<f32>;
+@vertex
+fn vertexMain(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f {
+  let p = vec2f(f32((i << 1u) & 2u), f32(i & 2u));
+  return vec4f(p * 2.0 - 1.0, 0.0, 1.0);
+}
+@fragment
+fn fragmentMain(@builtin(position) position: vec4f) -> @location(0) vec4f {
+  let p = vec2i(position.xy);
+  let sum = textureLoad(means, p, 0);
+  let away = textureLoad(aways, p, 0);
+  if (sum.a <= 0.0 || away.a <= 0.0) { discard; }
+  var n = meanNormal(sum);
+  let t = away.xyz / away.a;
+  let angle = length(t);
+  if (angle > 1e-6) { n = normalize(cos(angle) * n + sin(angle) / angle * t); }
+  var parts = vec2f(sum.a, 0.0);
+  if (V.flags.y > 0.0 || V.flags.z > 0.0) { parts = textureLoad(partsShown, p, 0).xy; }
+  var color = 0.5 + 0.5 * n;
+  if (V.j.w == 1.0) { color = matcap(turn(n)); }
+  return vec4f(color * parts.x + WireColor * parts.y, sum.a);
+}
+`;
 Shaders["gpu-blur"] = `
 // The picture blurred along one axis by a Gaussian, as in WebGL2.
 struct Blur { axis: vec2i, sigma: f32 }

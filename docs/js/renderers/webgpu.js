@@ -22,11 +22,11 @@ async function createGpuRenderer() {
   // Shaders that don't compile leave the pipelines invalid: catch that here and fall back to WebGL2.
   device.pushErrorScope("validation");
   const common = Shaders["gpu-common"];
-  const module = (code, defines = []) => {
-    const source = defines.reduce((s, d) => s.replace(new RegExp(`#ifdef ${d}\\n([\\s\\S]*?)#endif`, "g"), "$1"), code)
+  const module = (shader, defines = []) => {
+    const code = (shader.includes("var<uniform> V") ? common : "") + shader, source = defines.reduce((s, d) => s.replace(new RegExp(`#ifdef ${d}\\n([\\s\\S]*?)#endif`, "g"), "$1"), code)
       .replace(/#ifdef \w+\n[\s\S]*?#endif/g, "")
       .replace(/#ifndef (\w+)\n([\s\S]*?)#endif/g, (all, d, body) => defines.includes(d) ? "" : body);
-    return device.createShaderModule({ code: (source.includes("var<uniform> V") ? common : "") + source });
+    return device.createShaderModule({ code: source });
   };
   const depthFormat = "depth32float";
   const blend = { color: { srcFactor: "one", dstFactor: "one-minus-src-alpha" }, alpha: { srcFactor: "one", dstFactor: "one-minus-src-alpha" } };
@@ -40,6 +40,12 @@ async function createGpuRenderer() {
     depthStencil: { format: depthFormat, depthWriteEnabled: false, depthCompare: "less-equal" },
   });
   const soupPipeline = blended(module(Shaders["gpu-soup"])), splatPipeline = blended(module(Shaders["gpu-splat"]));
+  // The same, for the normals that Matcap and Normals blend, and their shading.
+  const layersOf = code => ["MEAN", "AWAY", "PARTS"].map(d => blended(module(code, ["LAYER", d])));
+  const layerPipelines = { soup: layersOf(Shaders["gpu-soup"]), splats: layersOf(Shaders["gpu-splat"]) };
+  const shadeModule = module(Shaders["gpu-shade"]);
+  const shadePipeline = device.createRenderPipeline({ layout: "auto", vertex: { module: shadeModule, entryPoint: "vertexMain" },
+    fragment: { module: shadeModule, entryPoint: "fragmentMain", targets: [{ format: targetFormat, blend }] } });
   const meshModule = module(Shaders["gpu-mesh"]);
   const meshPipeline = device.createRenderPipeline({
     layout: "auto",
@@ -115,7 +121,7 @@ async function createGpuRenderer() {
   };
   const storage = data => buffer(data, GPUBufferUsage.STORAGE);
   const entries = list => list.map((resource, binding) => ({ binding, resource: resource instanceof GPUTextureView ? resource : { buffer: resource } }));
-  const group = (pipeline, list) => device.createBindGroup({ layout: pipeline.getBindGroupLayout(0), entries: entries(list) });
+  const group = (pipeline, list, index = 0) => device.createBindGroup({ layout: pipeline.getBindGroupLayout(index), entries: entries(list) });
   const overlayGroup = group(overlayPipeline, [viewBuffer]);
   // The gaps' fill for a target: two textures to go back and forth between, made the first time it's needed.
   const makePair = (width, height) => [0, 1].map(() => device.createTexture({ size: [width, height], format: "rgba16float", usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.STORAGE_BINDING }));
@@ -131,6 +137,13 @@ async function createGpuRenderer() {
     const textures = makePair(t.width, t.height), [a, b] = textures.map(x => x.createView());
     return { width: t.width, height: t.height, textures, view: b, across: group(blurPipeline, [blurAxes[0], t.view, a]), down: group(blurPipeline, [blurAxes[1], a, b]),
       group: group(resolvePipeline, [viewBuffer, b]) };
+  };
+  // A target's layers for the normals: a texture each, and the shading of what's in them, made the first time they're needed.
+  const makeLayers = (t, count) => {
+    const textures = Array.from({ length: count }, () => device.createTexture({ size: [t.width, t.height], format: targetFormat, usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING }));
+    const views = textures.map(x => x.createView());
+    return { textures, views, means: { soup: group(layerPipelines.soup[1], [views[0]], 1), splats: group(layerPipelines.splats[1], [views[0]], 1) },
+      shade: group(shadePipeline, [viewBuffer, views[0], views[1], views[count - 1]]) };
   };
   let overlay = null;
 
@@ -219,12 +232,15 @@ async function createGpuRenderer() {
           s.atlasHalf = s.over = s.opacities = null;
           owned.push(poly, sh, atlas, over, opacity);
           Object.assign(next, { poly, sh, atlas, over, opacity });
-          next.drawGroup = group(soupPipeline, [viewBuffer, poly, sh, next.sort.sorted,
-            atlas.createView({ dimension: "2d-array" }), over.createView({ dimension: "2d-array" }), opacity]);
+          const list = [viewBuffer, poly, sh, next.sort.sorted, atlas.createView({ dimension: "2d-array" }), over.createView({ dimension: "2d-array" }), opacity];
+          next.drawGroup = group(soupPipeline, list);
+          next.layerGroups = layerPipelines.soup.map(p => group(p, list));
         } else {
           const splat = storage(s.splat.subarray(0, s.count * 16)), sh = storage(s.sh.subarray(0, s.count * s.shTexels * 4));
           owned.push(splat, sh);
-          next.drawGroup = group(splatPipeline, [viewBuffer, splat, sh, next.sort.sorted]);
+          const list = [viewBuffer, splat, sh, next.sort.sorted];
+          next.drawGroup = group(splatPipeline, list);
+          next.layerGroups = layerPipelines.splats.map(p => group(p, list));
         }
       }
       scene = next;
@@ -266,7 +282,7 @@ async function createGpuRenderer() {
         if (target) {
           target.texture.destroy();
           target.depth.destroy();
-          for (const made of [target.fill, target.blurred, target.blurred && target.blurred.fill]) if (made) made.textures.forEach(t => t.destroy());
+          for (const made of [target.fill, target.layers, target.blurred, target.blurred && target.blurred.fill]) if (made) made.textures.forEach(t => t.destroy());
         }
         const texture = device.createTexture({ size: [v.W, v.H], format: targetFormat, usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING });
         const depth = device.createTexture({ size: [v.W, v.H], format: depthFormat, usage: GPUTextureUsage.RENDER_ATTACHMENT });
@@ -310,10 +326,11 @@ async function createGpuRenderer() {
         }
         p.end();
       }
+      const shaded = sort && (v.mode === 1 || v.mode === 2); // from the normals, blended by slerp (gpu-common)
       const pass = encoder.beginRenderPass({
         colorAttachments: [{ view: target.view, clearValue: { r: 0, g: 0, b: 0, a: 0 }, loadOp: "clear", storeOp: "store" }], // the background comes at the end
-        depthStencilAttachment: { view: target.depthView, depthClearValue: 1, depthLoadOp: "clear", depthStoreOp: "discard" },
-        ...(timing ? { timestampWrites: { querySet, beginningOfPassWriteIndex: 2, endOfPassWriteIndex: 3 } } : {}),
+        depthStencilAttachment: { view: target.depthView, depthClearValue: 1, depthLoadOp: "clear", depthStoreOp: shaded ? "store" : "discard" },
+        ...(timing ? { timestampWrites: { querySet, beginningOfPassWriteIndex: 2, ...(shaded ? {} : { endOfPassWriteIndex: 3 }) } } : {}),
       });
       if (overlay) {
         pass.setPipeline(overlayPipeline);
@@ -338,13 +355,35 @@ async function createGpuRenderer() {
           pass.setBindGroup(0, scene.drawGroup);
           scene.vertexBuffers.forEach((vb, k) => pass.setVertexBuffer(k, vb));
           pass.draw(4, scene.count);
-        } else {
+        } else if (!shaded) {
           pass.setPipeline(scene.kind === "soup" ? soupPipeline : splatPipeline);
           pass.setBindGroup(0, scene.drawGroup);
           pass.draw(4, sort.n);
         }
       }
       pass.end();
+      if (shaded) {
+        const count = v.outline || v.cells ? 3 : 2;
+        if (target.layers && target.layers.textures.length < count) { target.layers.textures.forEach(t => t.destroy()); target.layers = null; }
+        const layers = target.layers || (target.layers = makeLayers(target, count));
+        for (let k = 0; k < count; k++) {
+          const p = encoder.beginRenderPass({
+            colorAttachments: [{ view: layers.views[k], clearValue: { r: 0, g: 0, b: 0, a: 0 }, loadOp: "clear", storeOp: "store" }],
+            depthStencilAttachment: { view: target.depthView, depthLoadOp: "load", depthStoreOp: "store" }, // the overlay's
+          });
+          p.setPipeline(layerPipelines[scene.kind][k]);
+          p.setBindGroup(0, scene.layerGroups[k]);
+          if (k === 1) p.setBindGroup(1, layers.means[scene.kind]);
+          p.draw(4, sort.n);
+          p.end();
+        }
+        const p = encoder.beginRenderPass({ colorAttachments: [{ view: target.view, loadOp: "load", storeOp: "store" }],
+          ...(timing ? { timestampWrites: { querySet, endOfPassWriteIndex: 3 } } : {}) });
+        p.setPipeline(shadePipeline);
+        p.setBindGroup(0, layers.shade);
+        p.draw(3);
+        p.end();
+      }
       let picture = target;
       if (v.pictureBlur) {
         picture = target.blurred || (target.blurred = makeBlurred(target));

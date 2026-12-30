@@ -34,6 +34,9 @@ function createGlRenderer() {
     meshlets: link("gl-mesh-vertex", "gl-mesh-fragment", ["aPosition", "aColor", "aNormal", "aUv"], ["MESHLETS"]),
     points: link("gl-points-vertex", "gl-points-fragment", ["aPosition", "aColor", "aNormal"]),
   };
+  // The same, for the normals that Matcap and Normals blend.
+  const layerPrograms = { soup: link("gl-soup-vertex", "gl-soup-fragment", ["aId"], ["LAYER"]), splats: link("gl-splat-vertex", "gl-splat-fragment", ["aId"], ["LAYER"]) };
+  const shade = link("gl-resolve-vertex", "gl-shade-fragment");
   const overlayProgram = link("gl-overlay-vertex", "gl-overlay-fragment", ["aFrom", "aTo", "aColor"]);
   const resolve = link("gl-resolve-vertex", "gl-resolve-fragment"), resolveFilled = link("gl-resolve-vertex", "gl-resolve-fragment", [], ["FILL"]);
   const [seed, grow, shrink] = ["SEED", "GROW", "SHRINK"].map(d => link("gl-resolve-vertex", "gl-fill-fragment", [], [d]));
@@ -166,12 +169,56 @@ function createGlRenderer() {
     gl.drawArrays(gl.TRIANGLES, 0, 3);
   };
   // Two textures to go back and forth between, for the gaps' fill or the blur of the target, made the first time they're needed.
-  const makePair = (width, height) => [0, 1].map(() => {
+  const makeImage = (width, height) => {
     const t = texture(null, width, height, gl.RGBA16F, gl.RGBA, gl.HALF_FLOAT), framebuffer = gl.createFramebuffer();
     gl.bindFramebuffer(gl.FRAMEBUFFER, framebuffer);
     gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, t, 0);
     return { texture: t, framebuffer };
-  });
+  };
+  const makePair = (width, height) => [0, 1].map(() => makeImage(width, height));
+  // The uploaded springls or Gaussians, far to near, into the bound framebuffer.
+  const drawBlended = (program, v, layer = 0, mean = null) => {
+    gl.useProgram(program.program);
+    scene.units.forEach(([kind, name, t], i) => {
+      gl.activeTexture(gl.TEXTURE0 + i);
+      gl.bindTexture(kind, t);
+      if (program.uniform[name]) gl.uniform1i(program.uniform[name], i);
+    });
+    setUniforms(program, v);
+    if (mean) {
+      gl.activeTexture(gl.TEXTURE0 + scene.units.length);
+      gl.bindTexture(gl.TEXTURE_2D, mean);
+      gl.uniform1i(program.uniform.uMean, scene.units.length);
+      gl.uniform1i(program.uniform.uLayer, layer);
+    }
+    gl.enable(gl.DEPTH_TEST); // only against the overlay
+    gl.depthFunc(gl.LEQUAL);
+    gl.depthMask(false);
+    gl.enable(gl.BLEND);
+    gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA); // far to near: "over", premultiplied
+    gl.bindVertexArray(instances);
+    gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, scene.n);
+    gl.disable(gl.BLEND);
+    gl.disable(gl.DEPTH_TEST);
+  };
+  // Matcap or Normals of them, with their normals blended by slerp (gl-common), over what's in the target.
+  const drawShaded = v => {
+    const layers = target.layers || (target.layers = []), count = v.outline || v.cells ? 3 : 2;
+    while (layers.length < count) {
+      layers.push(makeImage(v.W, v.H));
+      gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.RENDERBUFFER, target.depth);
+    }
+    for (let k = 0; k < count; k++) {
+      gl.bindFramebuffer(gl.FRAMEBUFFER, layers[k].framebuffer);
+      gl.clearBufferfv(gl.COLOR, 0, [0, 0, 0, 0]);
+      drawBlended(layerPrograms[scene.kind], v, k, layers[k === 0 ? 1 : 0].texture); // the first doesn't read it, but it can't be what's drawn to
+    }
+    gl.bindFramebuffer(gl.FRAMEBUFFER, target.framebuffer);
+    gl.bindVertexArray(empty);
+    gl.enable(gl.BLEND);
+    screenPass(shade, v, { uMean: layers[0].texture, uAway: layers[1].texture, uParts: layers[count === 3 ? 2 : 0].texture });
+    gl.disable(gl.BLEND);
+  };
 
   return {
     name: "WebGL2",
@@ -277,7 +324,7 @@ function createGlRenderer() {
     draw(v) {
       const [r, g, b] = v.background;
       if (floatTarget && (!target || target.width !== v.W || target.height !== v.H)) {
-        if (target) { gl.deleteTexture(target.texture); gl.deleteRenderbuffer(target.depth); gl.deleteFramebuffer(target.framebuffer); [...(target.fill || []), ...(target.blurred || [])].forEach(f => { gl.deleteTexture(f.texture); gl.deleteFramebuffer(f.framebuffer); }); }
+        if (target) { gl.deleteTexture(target.texture); gl.deleteRenderbuffer(target.depth); gl.deleteFramebuffer(target.framebuffer); [...(target.fill || []), ...(target.blurred || []), ...(target.layers || [])].forEach(f => { gl.deleteTexture(f.texture); gl.deleteFramebuffer(f.framebuffer); }); }
         const t = texture(null, v.W, v.H, gl.RGBA16F, gl.RGBA, gl.HALF_FLOAT);
         const depth = gl.createRenderbuffer();
         gl.bindRenderbuffer(gl.RENDERBUFFER, depth);
@@ -308,13 +355,10 @@ function createGlRenderer() {
       if (scene) {
         const program = programs[scene.kind];
         if (scene.kind === "soup" || scene.kind === "splats") stats.sortMs = sortByDepth(v.R, v.T); // the draw's own time isn't known without timer queries
-        gl.useProgram(program.program);
-        scene.units.forEach(([kind, name, t], i) => {
-          gl.activeTexture(gl.TEXTURE0 + i);
-          gl.bindTexture(kind, t);
-          if (program.uniform[name]) gl.uniform1i(program.uniform[name], i);
-        });
-        setUniforms(program, v);
+        if (scene.kind === "mesh" || scene.kind === "meshlets" || scene.kind === "points") {
+          gl.useProgram(program.program);
+          setUniforms(program, v);
+        }
         if (scene.kind === "mesh") {
           gl.enable(gl.DEPTH_TEST);
           gl.depthFunc(gl.LESS);
@@ -338,15 +382,8 @@ function createGlRenderer() {
           gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, scene.n);
           gl.disable(gl.DEPTH_TEST);
         } else {
-          gl.enable(gl.DEPTH_TEST); // only against the overlay
-          gl.depthFunc(gl.LEQUAL);
-          gl.depthMask(false);
-          gl.enable(gl.BLEND);
-          gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA); // far to near: "over", premultiplied
-          gl.bindVertexArray(instances);
-          gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, scene.n);
-          gl.disable(gl.BLEND);
-          gl.disable(gl.DEPTH_TEST);
+          // Without float targets, the shades are blended.
+          if (floatTarget && (v.mode === 1 || v.mode === 2)) drawShaded(v); else drawBlended(program, v);
         }
         gl.bindVertexArray(null);
       }

@@ -59,6 +59,37 @@ fn turbo(t: f32) -> vec3f {
                dot(v4, vec4f(0.09140261, 2.19418839, 4.84296658, -14.18503333)) + dot(v2, vec2f(4.27729857, 2.82956604)),
                dot(v4, vec4f(0.10667330, 12.64194608, -60.58204836, 110.36276771)) + dot(v2, vec2f(-89.90310912, 27.34824973)));
 }
+// Matcap and Normals blend the normals in a pixel by slerp, in layers, as in WebGL2: the normals (MEAN), how far each is from
+// their mean around the sphere (AWAY), and how much of the shading and of the lines shows (PARTS).
+fn meanNormal(sum: vec4f) -> vec3f {
+  let l = length(sum.xyz);
+  if (l > 1e-5 * sum.a) { return sum.xyz / l; }
+  return vec3f(0.0, 0.0, 1.0);
+}
+#ifdef LAYER
+const LineColor = vec3f(0.0, 1.0, 0.0); // PARTS's
+const ShadeColor = vec3f(1.0, 0.0, 0.0);
+#endif
+#ifndef LAYER
+const LineColor = WireColor;
+#endif
+#ifdef MEAN
+fn layer(pixel: vec2i, normal: vec3f, parts: vec3f, alpha: f32) -> vec4f { return vec4f(normal * alpha, alpha); }
+#endif
+#ifdef AWAY
+@group(1) @binding(0) var means: texture_2d<f32>; // what MEAN drew
+fn layer(pixel: vec2i, normal: vec3f, parts: vec3f, alpha: f32) -> vec4f {
+  let mean = meanNormal(textureLoad(means, pixel, 0));
+  let c = dot(mean, normal);
+  let away = normal - c * mean;
+  let s = length(away);
+  if (s <= 1e-6) { return vec4f(0.0, 0.0, 0.0, alpha); }
+  return vec4f(away * (atan2(s, c) / s * alpha), alpha);
+}
+#endif
+#ifdef PARTS
+fn layer(pixel: vec2i, normal: vec3f, parts: vec3f, alpha: f32) -> vec4f { return vec4f(parts * alpha, alpha); }
+#endif
 fn depthColor(z: f32) -> vec3f { return turbo(1.0 - (z - V.depth.x) / max(V.depth.y - V.depth.x, 1e-9)); }
 // Pixel x, y (from the top left, whole numbers at their centers) to clip space, for a primitive drawn whole at camera
 // depth z: tested against the overlay at the depth the meshes' projection has there, or at the near plane if it's nearer.
