@@ -665,7 +665,7 @@ void Renderer::draw(const View &v, std::function<void(double)> done)
     const uint32_t counts[4] = {sorts ? sorts->n : 0, sorts ? sorts->across : 0, v.shTexels, v.blend};
     std::memcpy(&f[44], counts, sizeof counts);
     put(48, {v.lineWidth, v.pointRadius, double(v.pointShape), v.linePixels, v.meshletWidth, v.uvCells, double(v.opaque), scene && scene->model ? double(scene->model->environmentAt) : scene ? double(scene->latticeAt) : 0});
-    put(56, {v.background[0], v.background[1], v.background[2], double(v.normalize), v.lineColor[0], v.lineColor[1], v.lineColor[2]});
+    put(56, {v.background[0], v.background[1], v.background[2], double(v.normalize), v.lineColor[0], v.lineColor[1], v.lineColor[2], double(v.centered)});
     gpu.write(*viewBuffer, 0, f.data(), sizeof f);
     if (v.cut && scene && scene->version != v.cut->version) {
         gpu.write(*scene->indices, 0, v.cut->indices.data(), v.cut->corners * 4);

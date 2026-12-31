@@ -4,6 +4,8 @@
 // The Gaussian blur, in pixels, that a soup was trained to be drawn with, from its file's info: 0 if it doesn't say.
 const MostPictureBlur = 4;
 const pictureBlurOf = value => value > 0 ? Math.min(value, MostPictureBlur) : 0;
+// What a soup's fade is like, for its rows. Centered: half on each side of a quad's edges, not from there on.
+const falloffOf = (exponent, centered) => centered ? "centered on the edges" : exponent === 0 ? "smoothstep" : `exponent ${exponent}`;
 const pictureBlurRow = pixels => pixels > 0 ? [["Blur", `${+pixels.toFixed(2)} px, as trained`]] : [];
 
 function gamma(x) {

@@ -1,44 +1,7 @@
 // Checks that a soup's picture is blurred as its file says it was trained to be, in Chrome, with WebGL2 and WebGPU: node tests/picture-blur.mjs
 import { readFileSync } from "node:fs";
-import { crc32, inflateRawSync } from "node:zlib";
 import { runChecks } from "./chrome.mjs";
-
-// blended.zsoup, with a pictureBlur in its info.
-function zsoupWithBlur(pictureBlur) {
-  const zip = readFileSync(new URL("blended.zsoup", import.meta.url)), files = [];
-  const end = zip.lastIndexOf(Buffer.from([0x50, 0x4b, 5, 6]));
-  for (let at = zip.readUInt32LE(end + 16), n = zip.readUInt16LE(end + 10); n > 0; n--) {
-    const [size, name, extra, comment] = [zip.readUInt32LE(at + 20), ...[28, 30, 32].map(o => zip.readUInt16LE(at + o))], local = zip.readUInt32LE(at + 42);
-    const from = local + 30 + zip.readUInt16LE(local + 26) + zip.readUInt16LE(local + 28), data = zip.subarray(from, from + size);
-    files.push({ name: zip.toString("utf8", at + 46, at + 46 + name), data: zip.readUInt16LE(at + 10) ? inflateRawSync(data) : data });
-    at += 46 + name + extra + comment;
-  }
-  const gltf = files.find(f => f.name.endsWith(".gltf")), json = JSON.parse(gltf.data);
-  json.extensions.GSOUP_springl_atlas.info.pictureBlur = pictureBlur;
-  gltf.data = Buffer.from(JSON.stringify(json));
-  const parts = [], central = [];
-  let offset = 0;
-  for (const { name, data } of files) {
-    const both = Buffer.alloc(26); // what the two headers share
-    both.writeUInt16LE(20, 0);
-    both.writeUInt32LE(crc32(data), 10);
-    both.writeUInt32LE(data.length, 14);
-    both.writeUInt32LE(data.length, 18);
-    both.writeUInt16LE(name.length, 22);
-    const last = Buffer.alloc(14);
-    last.writeUInt32LE(offset, 10);
-    parts.push(Buffer.from([0x50, 0x4b, 3, 4]), both, Buffer.from(name), data);
-    central.push(Buffer.from([0x50, 0x4b, 1, 2, 20, 0]), both, last, Buffer.from(name));
-    offset += 30 + name.length + data.length;
-  }
-  const directory = Buffer.concat(central), tail = Buffer.alloc(22);
-  tail.writeUInt32LE(0x06054b50, 0);
-  tail.writeUInt16LE(files.length, 8);
-  tail.writeUInt16LE(files.length, 10);
-  tail.writeUInt32LE(directory.length, 12);
-  tail.writeUInt32LE(offset, 16);
-  return Buffer.concat([...parts, directory, tail]).toString("base64");
-}
+import { zsoupWith } from "./zsoup-info.mjs";
 
 // Runs in the page. Upright quads 5 away, 100 pixels a unit, in a 400 x 300 view: a checkerboard of 16 x 16 cells that leaves the view on
 // the left, a gap of 6 pixels, a blue quad and a faint green one.
@@ -153,4 +116,4 @@ async function checks(webgl, zsoups) {
   return { done: done.length, failures };
 }
 
-await runChecks(checks, { plain: readFileSync(new URL("blended.zsoup", import.meta.url)).toString("base64"), blurred: zsoupWithBlur(1.5) });
+await runChecks(checks, { plain: readFileSync(new URL("blended.zsoup", import.meta.url)).toString("base64"), blurred: zsoupWith({ pictureBlur: 1.5 }) });

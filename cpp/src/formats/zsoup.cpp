@@ -14,6 +14,7 @@
 // Drawn as it comes. A file of version 5 or later has everything in the order it's needed: the quads in chunks, the pages of their colors, then their
 // harmonics and colors past 0 to 1. Version 6 is for quads whose texels have opacities (opacities.hpp), which come before the harmonics.
 // Version 7 is for quads whose cells keep a size of their own, so that their grids have rows and columns, with or without opacities.
+// Version 8 is for all of those, and has to say whether their edges are centered (falloffOf()).
 // Versions 3 and 4 have one buffer before the pages, with all the quads first, then the rest.
 namespace soupy
 {
@@ -36,7 +37,7 @@ struct Atlas {
     uint32_t cells = 0, tilesPerPage = 1, columns = 1;
     uint64_t tiles = 0;
     size_t first = 0, pages = 0;
-    // Version 7's, of tiles with as many rows (cells), on shelves; and where the next one goes.
+    // For cells of a constant size, of tiles with as many rows (cells), on shelves; and where the next one goes.
     uint32_t width = 0, shelvesPerPage = 1, x = 0, shelf = 0;
     uint64_t shelves = 0;
     size_t page = 0;
@@ -49,7 +50,7 @@ struct Quads {
     const uint8_t *opacity = nullptr, *opacitySides = nullptr;
     std::vector<uint8_t> sideSizes, sideHarmonics;
     std::vector<uint32_t> sideTiles;
-    // Version 7's: rows, and 2 each of the cells' sizes and where the quad's center is among them. Else as many rows as columns.
+    // For cells of a constant size: rows, and 2 each of the cells' sizes and where the quad's center is among them. Else as many rows as columns.
     std::vector<uint8_t> sideRows;
     std::vector<double> sideTexels, sideCenters;
 };
@@ -135,7 +136,7 @@ Reader::Reader(rapidjson::Document document, ByteSource &from, Sink &to) : doc(s
     if (const Json *extensions = member(doc, "extensions")) x = member(*extensions, Extension);
     if (!x) throw error(" has no compressed soup (it was written with no-extension): only its mesh, for other glTF viewers");
     const double v = number(*x, "version");
-    if (v != 3 && v != 4 && v != 5 && v != 6 && v != 7) throw error(" is a compressed soup of version " + shortest(v) + "; this viewer reads versions 3, 4, 5, 6 and 7");
+    if (v != 3 && v != 4 && v != 5 && v != 6 && v != 7 && v != 8) throw error(" is a compressed soup of version " + shortest(v) + "; this viewer reads versions 3, 4, 5, 6, 7 and 8");
     version = uint64_t(v);
     info = &need(*x, "info");
     polygons = size_t(whole(*x, "polygons"));
@@ -148,9 +149,12 @@ Reader::Reader(rapidjson::Document document, ByteSource &from, Sink &to) : doc(s
     border = version == 3 ? 1 : uint32_t(std::min<uint64_t>(whole(*x, "border"), 64));
     texelOpacity = truthy(*info, "texelOpacity");
     lattice = truthy(*info, "latticeTexels");
-    if (lattice != (version == 7)) throw error(" has cells of a constant size or not, but its version says otherwise");
+    if (version >= 8) {
+        const Json *says = member(*info, "centeredEdges");
+        if (!says || !says->IsBool()) throw error(format(" doesn't say whether its edges are centered (centeredEdges in its info), which version %d has to", int(version)));
+    } else if (lattice != (version == 7)) throw error(" has cells of a constant size or not, but its version says otherwise");
 
-    // Atlas pages: one layer each of a texture array as large as the largest. Version 7 has them by rows of cells.
+    // Atlas pages: one layer each of a texture array as large as the largest. Cells of a constant size have them by rows.
     const auto addLayer = [&](const Atlas &atlas, const Json &image, uint32_t page, uint64_t width, uint64_t height) {
         const Json &all = need(doc, "images");
         if (!image.IsUint() || image.GetUint() >= all.GetArray().Size()) throw error("'s atlases aren't laid out as expected");
@@ -220,7 +224,7 @@ Reader::Reader(rapidjson::Document document, ByteSource &from, Sink &to) : doc(s
     if (version >= 5) expect("springls", uint64_t(polygons) * quadBytes);
     else for (const auto &[key, n] : perQuad) expect(key, uint64_t(polygons) * n);
     expect("harmonics", (uint64_t(withHarmonics) * rest * harmonicsBits + 7) / 8);
-    if (!lattice && texelOpacity != (version >= 6)) throw error(" has opacities for its texels or not, but its version says otherwise");
+    if (version < 7 && texelOpacity != (version >= 6)) throw error(" has opacities for its texels or not, but its version says otherwise");
     if (texelOpacity) array("texelOpacities");
 
     // The scene, in the file's units: COLMAP's (world = scene / sceneScale + sceneTranslation) unless saved in scene units.
@@ -242,6 +246,7 @@ Reader::Reader(rapidjson::Document document, ByteSource &from, Sink &to) : doc(s
     s.blend = truthy(*info, "blendCells");
     s.pictureBlur = pictureBlurOf(number(*info, "pictureBlur", 0));
     s.exponent = exponent;
+    s.centered = truthy(*info, "centeredEdges");
     s.j = fogMoments(exponent);
     s.poly.assign(polygons * 24, 0);
     if (lattice) s.lattice.assign(polygons * 8, 0);
@@ -325,7 +330,7 @@ Quads Reader::version3()
     return q;
 }
 
-// Versions 4 to 7's: sorted by place, in arrays whose bytes are in planes. Centers are differences of whole steps from the one before; a
+// Versions 4 to 8's: sorted by place, in arrays whose bytes are in planes. Centers are differences of whole steps from the one before; a
 // rectangle is a rotation and half its two sides' lengths. bytes(key) is an array's.
 Quads Reader::version4(size_t n, const std::function<const uint8_t *(const char *)> &bytes)
 {
@@ -368,7 +373,7 @@ Quads Reader::version4(size_t n, const std::function<const uint8_t *(const char 
     });
     q.opacity = bytes("opacity");
     q.opacitySides = texelOpacity ? bytes("opacitySides") : nullptr;
-    // Tiles count up for each cell size. Version 7's sides have rows too, and the sizes of their cells, in quarters of an octave from texelUnit with 0 for
+    // Tiles count up for each cell size. Those of a constant size have rows too, and the sizes of their cells, in quarters of an octave from texelUnit with 0 for
     // cells that divide the quad evenly, and where its center is among them, in 1024ths of a cell from -1.
     q.sideSizes = planes<uint8_t>(bytes("sideSizes"), n, sides);
     q.sideHarmonics = planes<uint8_t>(bytes("sideHarmonics"), n, sides);
@@ -644,7 +649,7 @@ void Reader::finish()
     rowsNow.emplace_back("Colors past 0–1", grouped(whole(*x, "overflowCells")) + " cells");
     if (texelOpacity) rowsNow.push_back(opacityRow(opacitySides));
     rowsNow.emplace_back("Sigma", precise(sigma, 3));
-    rowsNow.emplace_back("Falloff", falloffOf(exponent));
+    rowsNow.emplace_back("Falloff", falloffOf(exponent, scene->centered));
     rowsNow.emplace_back("Training step", grouped(uint64_t(std::max(0.0, number(*info, "step", 0)))));
     sink.finished(std::move(rowsNow), -1, nowMs() - t0);
 }

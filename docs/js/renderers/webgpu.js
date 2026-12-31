@@ -551,7 +551,7 @@ async function createGpuRenderer(software) {
       f[53] = v.uvCells;
       f[54] = v.opaque ? 1 : 0;
       f[55] = scene && scene.lattice || 0;
-      f.set([...v.background, v.normalize ? 1 : 0, ...v.lineColor], 56);
+      f.set([...v.background, v.normalize ? 1 : 0, ...v.lineColor, v.centered ? 1 : 0], 56);
       device.queue.writeBuffer(viewBuffer, 0, f);
       if (v.cut && scene.version !== v.cut.version) {
         device.queue.writeBuffer(scene.indexBuffer, 0, v.cut.indices, 0, v.cut.corners);

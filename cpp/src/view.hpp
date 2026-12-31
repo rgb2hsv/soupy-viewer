@@ -22,6 +22,7 @@ struct View {
     std::array<double, 3> background{}, lineColor{0.35, 0.85, 1};
     bool environment = false; // a model's map in place of the background
     double sigma = 1, exponent = 2, beyond = 0;
+    bool centered = false; // Scene::centered
     std::array<double, 3> j{1, 1, 1};
     int bases = 1;
     uint32_t shTexels = 0;

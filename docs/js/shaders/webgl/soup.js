@@ -12,6 +12,7 @@ uniform vec4 uLens;        // fx, fy, cx, cy in pixels (pixel centers at +0.5)
 uniform float uNear;       // the overlay's near plane
 uniform vec2 uSize;
 uniform float uSigma, uExponent, uBlur, uOpacity, uBeyond;
+uniform bool uCentered;
 uniform vec3 uJ;           // makeFogConst's j[0..2]
 uniform int uBases;        // 1 for none, 4, 9 or 16
 
@@ -104,7 +105,7 @@ void main() {
   float focalSigma = uSigma * 0.5 * (uLens.x + uLens.y);
   float wide = sqrt(focalSigma * focalSigma / (z * z) + uBlur);
   vec2 k = uExponent == 0.0 ? vec2(0.5 * SmoothReach, 0.15 * SmoothReach * SmoothReach) : uJ.xy;
-  float peak = total / (area + perimeter2 * wide * k.x + 2.0 * Pi * k.y * wide * wide);
+  float peak = total / (uCentered ? centeredMass(area, perimeter2, wide) : area + perimeter2 * wide * k.x + 2.0 * Pi * k.y * wide * wide);
   vShape = vec2(peak * tau0, focalSigma);
 
   vec2 low = vec2(1e30), high = vec2(-1e30);
@@ -145,6 +146,7 @@ uniform int uDataWidth;
 uniform vec4 uLens;
 uniform vec2 uSize, uDepthRange;
 uniform float uExponent, uBlur, uBeyond;
+uniform bool uCentered;
 uniform int uMode;              // 0 color, 1 matcap, 2 normals, 3 depth, 5 to 9 what the quad stores (quadView)
 uniform bool uOverflow, uCells, uOutline;
 uniform bool uPartial;          // some pages aren't in yet
@@ -223,7 +225,8 @@ void main() {
   float l0 = length(vE0), l1 = length(vE1), s0 = dot(o, vE0) / l0, s1 = dot(o, vE1) / l1;
   float toEdge = min(min(s0, l0 - s0), min(s1, l1 - s1)), edgePixel = fwidth(toEdge);
 
-  // polygonSplat, without centered edges: peak inside, peak exp(-(t / w)^n / 2) at distance t outside, or a smoothstep for n = 0.
+  // polygonSplat: peak inside, peak exp(-(t / w)^n / 2) at distance t outside, or a smoothstep for n = 0. With centered edges, a share of the
+  // quad's opacity instead that falls across them, half of it there.
   float best = 1e30, bestT = 0.0;
   int edge = 0;
   bool inside = true;
@@ -236,11 +239,14 @@ void main() {
     if (d2 < best) { best = d2; bestT = t; edge = k; }
     if (e.x * q.y - e.y * q.x < 0.0) inside = false;
   }
-  float tau = vShape.x;
-  if (!inside) {
+  float tau = vShape.x, covered = 1.0;
+  if (uCentered || !inside) {
     float inverse = mix(vCorner[edge].z, vCorner[(edge + 1) % 4].z, bestT);
     float w0 = vShape.y * inverse, u2 = best / (w0 * w0 + uBlur);
-    if (uExponent == 0.0) {
+    if (uCentered) {
+      if (!inside && 0.5 * u2 > Cutoff) discard;
+      covered = normalCdf(inside ? sqrt(u2) : -sqrt(u2));
+    } else if (uExponent == 0.0) {
       float x = sqrt(u2) / SmoothReach;
       if (x >= 1.0) discard;
       tau *= 1.0 - x * x * (3.0 - 2.0 * x);
@@ -251,7 +257,7 @@ void main() {
     }
   }
   // Its view shows the texels that are clear too.
-  float share = texelOpacity(across), alpha = -expm1(-tau) * (uMode == 8 ? 1.0 : share);
+  float share = texelOpacity(across), alpha = -expm1(-tau) * covered * (uMode == 8 ? 1.0 : share);
 
   vec3 color;
   if (uMode == 1) color = matcap(normalize(vNormalCamera));

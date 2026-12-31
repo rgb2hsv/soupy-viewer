@@ -11,7 +11,7 @@ inline void addPictureBlurRow(Rows &rows, double pixels)
 {
     if (pixels > 0) rows.emplace_back("Blur", shortest(std::round(pixels * 100) / 100) + " px, as trained");
 }
-inline std::string falloffOf(double exponent) { return exponent == 0 ? "smoothstep" : "exponent " + shortest(exponent); }
+inline std::string falloffOf(double exponent, bool centered) { return centered ? "centered on the edges" : exponent == 0 ? "smoothstep" : "exponent " + shortest(exponent); }
 
 // The moments of a soup's fog density, by its exponent. 0 is a smoothstep, SmoothReach (2.6) sigmas wide.
 inline std::array<double, 3> fogMoments(double n)

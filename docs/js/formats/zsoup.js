@@ -3,8 +3,8 @@
 
 // Drawn as it comes. A file of version 5 or later has everything in the order it's needed: the springls in chunks, the pages of their colors, then their
 // harmonics and colors past 0 to 1. Version 6 is for quads whose texels have opacities (opacities.js), which come before the harmonics. Version 7 is
-// for quads whose cells keep a size of their own, so that their grids have rows and columns, with or without opacities. Versions 3 and 4 have one buffer before the pages, with all the springls first, then the rest.
-const Extension = "GSOUP_springl_atlas", Versions = [3, 4, 5, 6, 7];
+// for quads whose cells keep a size of their own, so that their grids have rows and columns, with or without opacities. Version 8 is for all of those, and has to say whether their edges are centered (see falloffOf()). Versions 3 and 4 have one buffer before the pages, with all the springls first, then the rest.
+const Extension = "GSOUP_springl_atlas", Versions = [3, 4, 5, 6, 7, 8];
 
 // Reads a soup from a ByteSource, giving its parts to `out` as they're ready:
 //   begin(scene)          the scene with its first springls: scene.count of scene.capacity. What isn't there yet is empty: springls
@@ -37,9 +37,11 @@ function zsoupReader(doc, source, out) {
   const border = x.version === 3 ? 1 : x.border;
 
   const lattice = !!info.latticeTexels;
-  if (lattice !== (x.version === 7)) throw new Error(`${name} has cells of a constant size or not, but its version says otherwise`);
+  if (x.version >= 8) {
+    if (typeof info.centeredEdges !== "boolean") throw new Error(`${name} doesn't say whether its edges are centered (centeredEdges in its info), which version ${x.version} has to`);
+  } else if (lattice !== (x.version === 7)) throw new Error(`${name} has cells of a constant size or not, but its version says otherwise`);
 
-  // Atlas pages: one layer each of a texture array as large as the largest. Version 7 has them by rows of cells.
+  // Atlas pages: one layer each of a texture array as large as the largest. Cells of a constant size have them by rows.
   const layers = [], atlases = new Map();
   for (const a of x.atlases) {
     if (lattice) {
@@ -86,7 +88,7 @@ function zsoupReader(doc, source, out) {
     : springlArrays(info, sides), springlBytes = perSpringl.reduce((sum, [, n]) => sum + n, 0);
   if (x.version >= 5) expect("springls", polygons * springlBytes); else for (const [key, n] of perSpringl) expect(key, polygons * n);
   expect("harmonics", Math.ceil(withHarmonics * rest * x.harmonicsBits / 8));
-  if (!lattice && !info.texelOpacity !== (x.version < 6)) throw new Error(`${name} has opacities for its texels or not, but its version says otherwise`);
+  if (x.version < 7 && !info.texelOpacity !== (x.version < 6)) throw new Error(`${name} has opacities for its texels or not, but its version says otherwise`);
   if (info.texelOpacity && !arrays.texelOpacities) throw new Error("The soup has no texelOpacities");
 
   // The scene, in the file's units: COLMAP's (world = scene / sceneScale + sceneTranslation) unless saved in scene units.
@@ -95,7 +97,7 @@ function zsoupReader(doc, source, out) {
   const dataWidth = 4096, sigma = Math.exp(x.logSigma) * scale, exponent = info.exponent, blur = pictureBlurOf(info.pictureBlur);
   const scene = {
     kind: "soup", name, bytes: source.total, info, polygons, sides, withHarmonics, overflowCells: x.overflowCells,
-    sigma, beyond: info.gridReach * sigma, blend: !!info.blendCells, pictureBlur: blur, exponent, j: fogMoments(exponent),
+    sigma, beyond: info.gridReach * sigma, blend: !!info.blendCells, pictureBlur: blur, exponent, centered: info.centeredEdges === true, j: fogMoments(exponent),
     // 6 texels a springl: center and optical depth, corners 0 and 1 from it and the rows of each side's cells, each side's columns, layer and texel, and each side's row of harmonics,
     // then its grid of opacities: the cells along it, 0 for none, and its first word.
     poly: new Float32Array(polygons * 24),
@@ -322,7 +324,7 @@ function zsoupReader(doc, source, out) {
         rows: [...scene.rows.filter(([k]) => k !== "Size"), ["Harmonics", `degree ${info.shDegree}`],
           ["Colors past 0–1", `${x.overflowCells.toLocaleString()} cells`],
           ...(info.texelOpacity ? [opacityRow(opacitySides)] : []),
-          ["Sigma", sigma.toPrecision(3)], ["Falloff", exponent === 0 ? "smoothstep" : `exponent ${exponent}`], ["Training step", info.step.toLocaleString()]].toSpliced(1, 0, ["Size", mb(source.got)]),
+          ["Sigma", sigma.toPrecision(3)], ["Falloff", falloffOf(exponent, info.centeredEdges === true)], ["Training step", info.step.toLocaleString()]].toSpliced(1, 0, ["Size", mb(source.got)]),
       });
     },
   };

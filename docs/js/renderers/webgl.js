@@ -171,6 +171,7 @@ function createGlRenderer() {
     set("uDepthRange", "uniform2fv", v.depthRange);
     set("uSigma", "uniform1f", v.sigma);
     set("uExponent", "uniform1f", v.exponent);
+    set("uCentered", "uniform1i", v.centered ? 1 : 0);
     set("uBlur", "uniform1f", v.blur);
     set("uPictureBlur", "uniform1f", v.pictureBlur);
     set("uOpacity", "uniform1f", v.opacity);

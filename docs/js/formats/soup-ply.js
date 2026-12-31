@@ -12,6 +12,8 @@ function loadSoupPly(buffer, header, t0) {
   const infoTable = tables.soup_info, info = {};
   if (!infoTable || infoTable.count !== 1) throw new Error(`${name} has no soup_info`);
   for (const p of header.element("soup_info").props) info[p.name] = infoTable.col(p.name)(0);
+  // Versions from 16 on have to say whether their edges are centered (see falloffOf()). Before it, they aren't.
+  if (info.format_version >= 16 && info.centered_edges !== 0 && info.centered_edges !== 1) throw new Error(`${name} doesn't say whether its edges are centered (centered_edges in soup_info), which version ${info.format_version} has to`);
   if (info.texture_size !== undefined) throw new Error(`${name} is a textured soup: this viewer reads soups with grids of colors`);
   const t = tables.polygon, polygons = t.count, sides = info.grid_sides === 2 ? 2 : 1;
   if (polygons === 0) throw new Error(`${name} has no polygons`);
@@ -27,7 +29,7 @@ function loadSoupPly(buffer, header, t0) {
   // that stores nothing shows the other's cells, without harmonics (borrow[k] is the other's k, else -1).
   const allSides = polygons * sides, sideN = new Uint8Array(allSides), harmRow = new Int32Array(allSides).fill(-1);
   const borrow = new Int32Array(allSides).fill(-1);
-  // Version 15's cells keep a size of their own, so that a grid has rows (sideRows) and columns. lattice is as a .zsoup's (zsoup.js).
+  // From version 15 on, cells can keep a size of their own, so that a grid has rows (sideRows) and columns. lattice is as a .zsoup's (zsoup.js).
   const sideRows = new Uint8Array(allSides), own = packed && t.has("texel_u_0"), lattice = own ? new Float32Array(polygons * 8) : null;
   let colorAt, restAt, storedCells = 0;
   if (packed) {
@@ -195,7 +197,7 @@ function loadSoupPly(buffer, header, t0) {
   const exponent = info.exponent, sigma = Math.exp(sigmaSum / polygons), gridReach = info.grid_reach || 0;
   const fileUnits = info.scene_units === 0 ? "COLMAP's" : "the scene's";
   return {
-    kind: "soup", name, bytes: buffer.byteLength, polygons, sides, withHarmonics, overflowCells, sigma, beyond: gridReach * sigma, blend: info.grid_blend === 1, pictureBlur: pictureBlurOf(info.picture_blur), exponent,
+    kind: "soup", name, bytes: buffer.byteLength, polygons, sides, withHarmonics, overflowCells, sigma, beyond: gridReach * sigma, blend: info.grid_blend === 1, pictureBlur: pictureBlurOf(info.picture_blur), exponent, centered: info.centered_edges === 1,
     j: fogMoments(exponent),
     poly, lattice, polyRows, sh, shRows, dataWidth, centers, opacities, atlasHalf, atlasWidth, atlasHeight, over, overStep: 1 / OverSteps,
     layers: Array.from({ length: layers }, (_, page) => ({ cells: 0, page })),
@@ -203,7 +205,7 @@ function loadSoupPly(buffer, header, t0) {
     rows: [["File", name], ["Size", mb(buffer.byteLength)], ["Format", packed ? "soup PLY, packed (not compressed)" : "soup PLY (not compressed)"], ["Quads", polygons.toLocaleString()],
       ["Cells", `${storedCells.toLocaleString()}, up to ${grid} × ${grid} a side${own ? ", of a constant size" : ""}`],
       ["Harmonics", degree > 0 ? `degree ${degree}` : "none"], ["Colors past 0–1", `${overflowCells.toLocaleString()} cells`], ...(opacities ? [opacityRow(opacitySides)] : []),
-      ["Sigma", sigma.toPrecision(3) + (high - low > 1e-4 ? " (mean: they differ)" : "")], ["Falloff", exponent === 0 ? "smoothstep" : `exponent ${exponent}`],
+      ["Sigma", sigma.toPrecision(3) + (high - low > 1e-4 ? " (mean: they differ)" : "")], ["Falloff", falloffOf(exponent, info.centered_edges === 1)],
       ...pictureBlurRow(pictureBlurOf(info.picture_blur)), ["Units", fileUnits], ["Training step", (info.step | 0).toLocaleString()],
       ...(tables.vertex && tables.vertex.count ? [["Points", `${tables.vertex.count.toLocaleString()} (not drawn)`]] : [])],
   };
