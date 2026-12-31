@@ -7,8 +7,9 @@ point clouds (as surfels, if they have normals and radii), `.zply`, meshlet hier
 
 ## Building
 
-It needs CMake 3.22, a C++20 compiler, and a graphics driver with Vulkan 1.3 to run. Everything else is in `external`, including the shaders'
-compiler, so there's no Vulkan SDK to install. On Linux, GLFW needs its usual headers (on Ubuntu: `libwayland-dev libxkbcommon-dev xorg-dev`).
+It needs CMake 3.22, a C++20 compiler, Perl (for libaom's build), and a graphics driver with Vulkan 1.3 to run. Everything else is in `external`, including the shaders'
+compiler, so there's no Vulkan SDK to install. On Linux, GLFW needs its usual headers (on Ubuntu: `libwayland-dev libxkbcommon-dev xorg-dev`). With nasm or yasm, AVIF pictures
+are decoded faster; without, by plain C.
 
 ```bash
 git submodule update --init cpp/external
@@ -150,6 +151,7 @@ copy of its transcoder, version 1.16.4.
 | [cereal](https://github.com/USCiLab/cereal) | only the RapidJSON in it | BSD, MIT |
 | [zlib](https://github.com/madler/zlib) | only decompressing | zlib |
 | [libwebp](https://github.com/webmproject/libwebp) | only decoding | BSD |
+| [libavif](https://github.com/AOMediaCodec/libavif), [libaom](https://aomedia.googlesource.com/aom) | only decoding, for a .zsoup's lossy colors | BSD, BSD with a patent license |
 | [meshoptimizer](https://github.com/zeux/meshoptimizer) | only decoding, for glTF | MIT |
 | [Basis Universal](https://github.com/BinomialLLC/basis_universal), and the [Zstandard](https://github.com/facebook/zstd) in it | only KTX2's textures, for glTF | Apache 2.0, BSD |
 | [tinyvdb](https://github.com/syoyo/tinyvdb), with the LZ4 and miniz in it | reading OpenVDB files, and making them NanoVDB's layout | Apache 2.0, BSD, MIT |

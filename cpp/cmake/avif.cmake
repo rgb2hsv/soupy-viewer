@@ -1,0 +1,55 @@
+# AVIF pictures: soupy_add_avif(<folder with aom and libavif>) makes the target `avif`, libavif over libaom's decoder, linked statically. In a function, so
+# that its settings stay out of the rest of the build.
+function(soupy_add_avif from)
+    set(CMAKE_POLICY_DEFAULT_CMP0077 NEW) # plain variables set their options
+    set(CMAKE_POLICY_DEFAULT_CMP0126 NEW) # and stay as they are where a cached one of the name is made
+    set(BUILD_SHARED_LIBS OFF)
+    find_package(Perl QUIET)
+    if(NOT PERL_FOUND)
+        message(FATAL_ERROR "libaom, which decodes AVIF pictures, needs Perl to build. Install it (on Windows, Strawberry Perl, for example), or set PERL_EXECUTABLE.")
+    endif()
+
+    set(ENABLE_DOCS 0)
+    set(ENABLE_EXAMPLES 0)
+    set(ENABLE_TESTDATA 0)
+    set(ENABLE_TESTS 0)
+    set(ENABLE_TOOLS 0)
+    set(CONFIG_AV1_ENCODER 0)
+    set(CONFIG_LIBYUV 0)
+    set(CONFIG_WEBM_IO 0)
+    # On x86 its fast code needs nasm or yasm. Without them, all of it is C.
+    find_program(SOUPY_NASM NAMES nasm yasm HINTS ENV NASM_PATH ENV YASM_PATH)
+    if(NOT SOUPY_NASM AND CMAKE_SYSTEM_PROCESSOR MATCHES "^([xX]86.*|[aA][mM][dD]64|i[3-6]86)$")
+        message(STATUS "No nasm or yasm: AVIF pictures will be decoded by plain C, which is slower")
+        set(AOM_TARGET_CPU generic)
+    endif()
+    # libaom writes its warnings, language version and defines into the cached flags of every target there is, so those are put back afterward. It builds
+    # with the project's own flags, too.
+    set(CMAKE_C_STANDARD 11)
+    set(CMAKE_CXX_STANDARD 17)
+    set(flags)
+    foreach(language C CXX)
+        foreach(config DEBUG RELEASE RELWITHDEBINFO MINSIZEREL)
+            list(APPEND flags CMAKE_${language}_FLAGS_${config})
+        endforeach()
+    endforeach()
+    foreach(name ${flags})
+        set(old_${name} "$CACHE{${name}}")
+    endforeach()
+    add_subdirectory(${from}/aom EXCLUDE_FROM_ALL)
+    foreach(name ${flags})
+        set(${name} "${old_${name}}" CACHE STRING "Flags used by the compiler" FORCE)
+    endforeach()
+    get_property(built DIRECTORY ${from}/aom PROPERTY BINARY_DIR)
+    target_include_directories(aom SYSTEM INTERFACE $<BUILD_INTERFACE:${from}/aom> $<BUILD_INTERFACE:${built}>)
+
+    set(AVIF_CODEC_AOM SYSTEM) # the target above
+    set(AVIF_CODEC_AOM_DECODE ON)
+    set(AVIF_CODEC_AOM_ENCODE OFF)
+    foreach(part LIBYUV LIBSHARPYUV ZLIBPNG JPEG LIBXML2)
+        set(AVIF_${part} OFF)
+    endforeach()
+    set(AVIF_BUILD_APPS OFF)
+    set(AVIF_BUILD_TESTS OFF)
+    add_subdirectory(${from}/libavif EXCLUDE_FROM_ALL)
+endfunction()

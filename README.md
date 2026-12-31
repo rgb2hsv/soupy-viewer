@@ -20,7 +20,7 @@ node scripts/single-file.mjs soupy.html
 ```
 
 A `.zsoup` is antsy-library's compressed qsoup, `gsoup.CompressSpringlSoup`'s output. Versions 3 to 7 of the format
-open. `node tests/zsoup.mjs` checks them in Chrome, with WebGL2 and WebGPU (Node 22 or later).
+open. Their colors are in lossless WebPs, or in smaller, lossy AVIFs. `node tests/zsoup.mjs` and `node tests/avif.mjs` check them in Chrome, with WebGL2 and WebGPU (Node 22 or later).
 
 A `.zsoup` is drawn as it downloads, under a see-through progress box:
 

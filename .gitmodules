@@ -34,3 +34,11 @@
 [submodule "cpp/external/tinyvdb"]
 	path = cpp/external/tinyvdb
 	url = https://github.com/syoyo/tinyvdb.git
+[submodule "cpp/external/libavif"]
+	path = cpp/external/libavif
+	url = https://github.com/AOMediaCodec/libavif.git
+	shallow = true
+[submodule "cpp/external/aom"]
+	path = cpp/external/aom
+	url = https://aomedia.googlesource.com/aom
+	shallow = true

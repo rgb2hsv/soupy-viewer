@@ -24,7 +24,7 @@ endif()
 
 find_package(Threads REQUIRED)
 set(EXTERNAL_DIR ${CMAKE_CURRENT_SOURCE_DIR}/external)
-set(NEEDED cereal glslang libwebp meshoptimizer stb tinyvdb volk vulkan-headers zlib)
+set(NEEDED aom cereal glslang libavif libwebp meshoptimizer stb tinyvdb volk vulkan-headers zlib)
 if(SOUPY_APP)
     list(APPEND NEEDED argparse glfw imgui)
 endif()
@@ -64,6 +64,9 @@ foreach(part ANIM_UTILS CWEBP DWEBP GIF2WEBP IMG2WEBP VWEBP WEBPINFO WEBPMUX LIB
     set(WEBP_BUILD_${part} OFF CACHE BOOL "" FORCE)
 endforeach()
 add_subdirectory(${EXTERNAL_DIR}/libwebp EXCLUDE_FROM_ALL)
+
+include(cmake/avif.cmake)
+soupy_add_avif(${EXTERNAL_DIR})
 
 # Only its decoders.
 set(MESHOPT_DIR ${EXTERNAL_DIR}/meshoptimizer/src)
@@ -176,7 +179,7 @@ add_library(soupy::render ALIAS soupy_render)
 target_compile_features(soupy_render PUBLIC cxx_std_20)
 target_include_directories(soupy_render PUBLIC include PRIVATE src ${GENERATED})
 target_include_directories(soupy_render SYSTEM PRIVATE ${EXTERNAL_DIR}/stb ${EXTERNAL_DIR}/cereal/include ${EXTERNAL_DIR}/libwebp/src)
-target_link_libraries(soupy_render PRIVATE volk::volk Threads::Threads webpdecoder inflate meshopt basisu tinyvdb)
+target_link_libraries(soupy_render PRIVATE volk::volk Threads::Threads webpdecoder avif inflate meshopt basisu tinyvdb)
 set(OURS soupy_render)
 # With the headers in src.
 add_library(soupy_inside INTERFACE)

@@ -1,6 +1,7 @@
 // What the loaders decode, with one thread and with many; and what they make of damaged files.
 #include "check.hpp"
 #include "collect.hpp"
+#include "image.hpp"
 #include "vdb.hpp"
 #include "volume.hpp"
 #include "json.hpp"
@@ -178,7 +179,7 @@ static void volumes()
 
 int main()
 {
-    const std::vector<std::string> names = {"blended.zsoup", "zsoup/v3.zsoup", "zsoup/v4.zsoup", "zsoup/v4-mesh.zsoup", "zsoup/v5.zsoup", "texel-opacity/quads.zsoup", "texel-opacity/quads.ply", "cells/quads.zsoup", "cells/quads.ply", "cells/opacities.zsoup", "cells/opacities.ply", "spz/splats.ply", "spz/niantic_v2.spz", "spz/niantic_v3.spz",
+    const std::vector<std::string> names = {"blended.zsoup", "zsoup/v3.zsoup", "zsoup/v4.zsoup", "zsoup/v4-mesh.zsoup", "zsoup/v5.zsoup", "avif/avif.zsoup", "avif/webp.zsoup", "texel-opacity/quads.zsoup", "texel-opacity/quads.ply", "cells/quads.zsoup", "cells/quads.ply", "cells/opacities.zsoup", "cells/opacities.ply", "spz/splats.ply", "spz/niantic_v2.spz", "spz/niantic_v3.spz",
         "gltf/still.gltf", "gltf/meshopt.glb", "gltf/moving.glb", "gltf/ktx2.glb", "gltf/environment.glb"};
     std::vector<std::pair<std::string, Bytes>> files;
     for (const std::string &n : names) files.push_back({n, fileBytes(fixture(n))});
@@ -210,8 +211,59 @@ int main()
     for (size_t i = 0; i < poly.size(); i += 24) for (const size_t s : {12, 16}) if (poly[i + s] > 0) for (const size_t k : {2, 3}) atEdge |= poly[i + s + k] == -1, right &= poly[i + s + k] >= -1 && poly[i + s + k] < 21;
     check(atEdge && right, "tiles without borders start a texel before their first");
 
+    // Pages as AVIFs, and as WebPs of the texels those come to: all else is the same, and decoders may round texels apart.
+    const Collect &avif = whole["avif/avif.zsoup"], &webp = whole["avif/webp.zsoup"];
+    int apartMost = 0;
+    size_t pagesSeen = 0;
+    bool restSame = avif.arrays.size() == webp.arrays.size();
+    for (const auto &[key, bytes] : webp.arrays) {
+        const auto other = avif.arrays.find(key);
+        if (other == avif.arrays.end() || other->second.size() != bytes.size()) restSame = false;
+        else if (!key.starts_with("page")) restSame &= other->second == bytes;
+        else {
+            pagesSeen++;
+            for (size_t i = 0; i < bytes.size(); i++) apartMost = std::max(apartMost, std::abs(int(bytes[i]) - int(other->second[i])));
+        }
+    }
+    check(avif.count == 24 && restSame, "a soup with AVIF pages is the same one");
+    check(pagesSeen == 7 && apartMost <= 2, "with the same colors", format("%d of 255 off", apartMost) + " on " + std::to_string(pagesSeen) + " pages");
+    // One AVIF alone, from the zip that it's stored in as it is: whole, and cut short or damaged.
+    const Bytes zipped = fileBytes(fixture("avif/avif.zsoup"));
+    const std::string brand = "ftypavif";
+    const auto found = std::search(zipped.begin(), zipped.end(), brand.begin(), brand.end());
+    if (check(found != zipped.end(), "the pages are AVIFs")) {
+        const Bytes page(found - 4, zipped.end()); // what's after it isn't its own
+        const auto ispe = std::search(page.begin(), page.end(), std::begin("ispe"), std::end("ispe") - 1);
+        const auto number = [&](size_t at) { return uint32_t(ispe[at] << 24 | ispe[at + 1] << 16 | ispe[at + 2] << 8 | ispe[at + 3]); };
+        const uint32_t width = number(8), height = number(12);
+        const Image good = decodeImage(page, width, height);
+        check(good.width == width && good.height == height && good.pixels.size() == size_t(width) * height * 4, "an AVIF decodes", format("%u × %u", width, height));
+        for (const size_t keep : {0, 12, 13, 100, 300}) check(!errorOf([&] { decodeImage(ByteSpan(page).subspan(0, keep), width, height); }).empty(), "an AVIF cut to " + std::to_string(keep) + " bytes is refused");
+        const std::string larger = errorOf([&] { decodeImage(page, width + 1, height); });
+        check(larger.find("texels, not") != std::string::npos, "an AVIF of another size is refused", larger);
+        // One whose first word on its size is less than what's inside.
+        Bytes lying = page;
+        const size_t at = size_t(ispe - page.begin()) + 8;
+        for (const size_t k : {0, 4}) lying[at + k] = lying[at + k + 1] = lying[at + k + 2] = 0, lying[at + k + 3] = 1;
+        check(!errorOf([&] { decodeImage(lying, 1, 1); }).empty(), "and one that's larger than it says");
+        bool whole8 = true;
+        for (size_t i = 0; i < 300; i++) {
+            Bytes damaged = page;
+            damaged[i] ^= 0x55;
+            Image image;
+            if (errorOf([&] { image = decodeImage(damaged, width, height); }).empty()) whole8 &= image.pixels.size() == size_t(width) * height * 4;
+        }
+        check(whole8, "damaged AVIFs are refused, or are of the right size");
+        Bytes bad = zipped;
+        for (size_t k = 0; k < 40; k++) bad[size_t(found - zipped.begin()) + 60 + k] ^= 0xff;
+        Collect c;
+        Pieces source(bad, 1000);
+        const std::string error = errorOf([&] { loadFile(source, c); });
+        check(error.find(".avif") != std::string::npos, "a damaged page's error names it", error);
+    }
+
     // However it's cut up.
-    for (const std::string name : {"zsoup/v3.zsoup", "zsoup/v5.zsoup", "texel-opacity/quads.zsoup", "cells/quads.zsoup", "cells/opacities.zsoup"}) for (const size_t size : {1, 7, 1000}) {
+    for (const std::string name : {"zsoup/v3.zsoup", "zsoup/v5.zsoup", "avif/avif.zsoup", "texel-opacity/quads.zsoup", "cells/quads.zsoup", "cells/opacities.zsoup"}) for (const size_t size : {1, 7, 1000}) {
         Collect c;
         Pieces source(fileBytes(fixture(name)), size);
         const std::string error = errorOf([&] { loadFile(source, c); });

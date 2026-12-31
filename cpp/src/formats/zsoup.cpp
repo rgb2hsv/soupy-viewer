@@ -554,11 +554,10 @@ void Reader::readPage(size_t layer, Bytes bytes)
         const Layer &l = layers[layer];
         Image image;
         try {
-            image = decodeImage(bytes);
+            image = decodeImage(bytes, l.width, l.height);
         } catch (const std::exception &e) {
             throw error("'s " + l.uri + " can't be read as an image (" + e.what() + ")");
         }
-        if (image.width != l.width || image.height != l.height) throw error("'s " + l.uri + format(" is %u × %u texels, not %u × %u", image.width, image.height, l.width, l.height));
         return image;
     });
 }
