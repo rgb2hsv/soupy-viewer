@@ -33,7 +33,8 @@ That's versions 5 to 9, whose parts are in this order. Versions 3 and 4 open the
 before the first page, so they show later. If the download breaks off, the page says so and keeps what came. Opening another file
 stops it. `node tests/stream.mjs` checks all this.
 
-An `.spz` is drawn once it's downloaded, in its Gaussians' base colors, then with their view-dependent color.
+An `.spz` is drawn once it's downloaded, in its Gaussians' base colors, then with their view-dependent color. So is a `.2dgs`, once
+its splats are here and while their view-dependent color still comes.
 
 The camera is framed at the start and stays where you put it after that, so you can look around while a file loads. Orbit
 is off when a scene opens, unless its metadata's settings have `"spin": true`.
@@ -41,6 +42,11 @@ is off when a scene opens, unless its metadata's settings have `"spin": true`.
 Gsplats open from a 3DGS `.ply` or from an `.spz`, [Niantic's compressed splats](https://github.com/nianticlabs/spz), in
 its gzip versions, 1 to 3. antsy-library's `gsoup.CompressSplats` writes them, about a tenth of the PLY's size. Version 4, which is
 zstd, doesn't open. `node tests/spz.mjs` checks this in Chrome, with WebGL2 and WebGPU (Node 22 or later).
+
+[2D Gaussian Splatting](https://github.com/hbb1/2d-gaussian-splatting)'s splats open from its own `.ply`, which has no `scale_2`, or from
+a [`.2dgs`](#2dgs-files), about a sixth of its size. They're flat, and drawn as 2DGS's own renderer draws them: each one's color at a pixel is
+from where the pixel's ray crosses its plane, and none is narrower than about 0.7 pixels. So there's no Blur for them. `node tests/2dgs.mjs`
+compares them with a picture by 2DGS in Chrome, with WebGL2 and WebGPU.
 
 A mesh's `.ply` can have colors on its vertices or faces, or textures: the pictures that its header's `comment TextureFile` lines name
 (PNG, JPEG or WebP), with coordinates in the faces' `texcoord` lists, as MeshLab writes them (and `texnumber`, if there are several), or
@@ -166,6 +172,30 @@ sharper than the rest.
 
 `node tests/fill-gaps.mjs`, `node tests/blend-seams.mjs`, `node tests/blend-texels.mjs`, `node tests/picture-blur.mjs`, `node tests/centered-edges.mjs` and `node tests/blend-normals.mjs` check these in Chrome, with WebGL2 and WebGPU (Node 22 or later).
 
+## .2dgs files
+
+A `.2dgs` holds the flat splats of [2D Gaussian Splatting](https://github.com/hbb1/2d-gaussian-splatting) (2DGS), in the axes and with the
+conventions of its `.ply`. antsy-library's `gsoup.Train2dgs` writes it. It's a zip, of these files in this order:
+
+- **`2dgs.json`**: `format` (`"2dgs"`), `version` (1), `splats` (how many, N), `degree` (their harmonics', 0 to 3), and what turns the whole
+  numbers in the other files into values: `positionStep`, `colors` and `sizes` (each a `low` and a `step`, for low + step · number) and
+  `harmonicSteps` (one for each degree from 1).
+- **`splats.bin`**: 25 · N bytes. Each byte of a splat is a plane: that byte for all the splats, then the next one, which compresses better.
+  Values of several bytes have their low byte first.
+
+  | Planes | What |
+  |---|---|
+  | 0 to 11 | x, y, z, 4 planes each: the difference from the splat before (the first one's from 0) in `positionStep`s, d, as 2d if it isn't negative, else -2d - 1 |
+  | 12 | opacity, after the sigmoid, in 1/255 |
+  | 13 to 18 | `f_dc_0`, `f_dc_1`, `f_dc_2`, 2 planes each, by `colors` |
+  | 19, 20 | `scale_0`, `scale_1` (logarithms), by `sizes` |
+  | 21 to 24 | the rotation: which of w, x, y, z is largest (0 to 3) in the top 2 bits, then the other three in order, 10 bits each, v for (v - 511) / 511 · √½. The largest is positive, and makes the length 1 |
+
+- **`harmonics.bin`**, only if `degree` isn't 0: N bytes for each of a basis function's red, green and blue, for each basis function from 1, v
+  for (v - 128) · its degree's step.
+
+Splats that are neighbors in the file should be neighbors in space, as that makes the differences small. Other files in the zip are passed over.
+
 ## Culling
 
 Quads and gsplats that are out of view are neither sorted nor drawn. Once a scene is loaded, they're put in a tree of boxes (a BVH), split
@@ -242,7 +272,7 @@ A `metadata.json` says how to open a scene, as antsy-library's `gsoup.SceneMetad
 
 - `cameras` is a `cameras.json`'s array, with at least one camera. The rest may be left out. So may `cameras`, in a file with only
   `scene` or `encodings`.
-- `scene` is the `.zsoup`, `.ply`, `.zply`, `.spz`, `.mlod`, `.glb` or `.gltf` to open, by its path from the metadata's folder.
+- `scene` is the `.zsoup`, `.ply`, `.zply`, `.spz`, `.2dgs`, `.mlod`, `.glb` or `.gltf` to open, by its path from the metadata's folder.
 - `encodings` names all the files of the same scene, by what each has it as. The names are yours to pick. Without `scene`, the first
   is what opens. The examples' buttons pick from these.
 - `web` names other files for some of the `encodings`, which this page opens in their place: `{"qsoup": "garden-soup-small.zsoup"}` for one

@@ -136,16 +136,17 @@ struct Gaussian {
     Vec3 stretch{1, 1, 1};
     std::array<double, 4> rotation{1, 0, 0, 0};
 };
-inline std::string plyOf(const std::vector<Gaussian> &splats)
+// Flat, as 2D Gaussian Splatting has them: without a third size.
+inline std::string plyOf(const std::vector<Gaussian> &splats, bool flat = false)
 {
     std::ostringstream s;
     s << "ply\nformat ascii 1.0\nelement vertex " << splats.size() << "\n";
-    for (const char *k : {"x", "y", "z", "scale_0", "scale_1", "scale_2", "rot_0", "rot_1", "rot_2", "rot_3", "opacity", "f_dc_0", "f_dc_1", "f_dc_2"}) s << "property float " << k << "\n";
+    for (const char *k : {"x", "y", "z", "scale_0", "scale_1", "scale_2", "rot_0", "rot_1", "rot_2", "rot_3", "opacity", "f_dc_0", "f_dc_1", "f_dc_2"}) if (!flat || std::string(k) != "scale_2") s << "property float " << k << "\n";
     s << "end_header\n";
     s.precision(9);
     for (const Gaussian &g : splats) {
         s << g.center[0] << " " << g.center[1] << " " << g.center[2];
-        for (const double k : g.stretch) s << " " << std::log(g.size * k);
+        for (size_t k = 0; k < (flat ? 2 : 3); k++) s << " " << std::log(g.size * g.stretch[k]);
         for (const double k : g.rotation) s << " " << k;
         s << " " << g.opacity;
         for (const double c : g.color) s << " " << (c - 0.5) / C0;

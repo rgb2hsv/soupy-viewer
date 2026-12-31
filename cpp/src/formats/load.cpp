@@ -18,7 +18,8 @@ std::shared_ptr<Metadata> loadFile(ByteSource &source, Sink &sink, const FindTex
     const auto startOf = [](ByteSpan b, size_t n) { return std::string(b.begin(), b.begin() + std::ptrdiff_t(std::min(n, b.size()))); };
     const bool zip = startOf(source.peek(2), 2) == "PK", zply = zip && isZply(source);
     if (zip && !zply) {
-        loadZsoup(source, sink);
+        if (is2dgs(source)) load2dgs(source, sink);
+        else loadZsoup(source, sink);
         return nullptr;
     }
     FindTexture within;
@@ -66,7 +67,7 @@ std::shared_ptr<Metadata> loadFile(ByteSource &source, Sink &sink, const FindTex
     else if (first != std::string::npos && (text[first] == '[' || text[first] == '{')) return loadCameras(bytes, name);
     else if (text.starts_with("%YAM") || endsWith(lower(name), ".yml") || endsWith(lower(name), ".yaml")) return loadCalibration(bytes, name);
     else if (startOf(bytes, 40).starts_with("version https://git-lfs.github.com/spec/")) throw std::runtime_error(name + " is Git LFS's pointer to the file, not the file: git lfs pull gets it");
-    else throw std::runtime_error(name + " isn't a .zsoup or .zply (a zip), a .ply, an .spz, a .mlod, a .vdb, a .glb or .gltf, a cameras.json or an OpenCV calibration .yml");
+    else throw std::runtime_error(name + " isn't a .zsoup, .2dgs or .zply (a zip), a .ply, an .spz, a .mlod, a .vdb, a .glb or .gltf, a cameras.json or an OpenCV calibration .yml");
     if (zply) for (auto &[key, value] : scene->rows) if (key == "Size") value = megabytes(double(source.got)) + ", " + megabytes(double(size)) + " unzipped";
     sink.check();
     sink.stage("Uploading to the GPU", -1);

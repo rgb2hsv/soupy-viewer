@@ -52,6 +52,7 @@ layout(std140, set = 0, binding = 0) uniform View {
 #define uNormalize (V.background.w > 0.0)
 
 const float Pi = 3.141592653589793, Near = 0.01, Cutoff = 4.5;
+const float FlatNear = 0.2, FlatLeast = 0.70710678; // 2DGS's: how near its splats are drawn, and their least deviation, in pixels
 const float Covered = 0.02; // a pixel springls cover less of than this counts as empty
 const float SmoothReach = 2.6; // an exponent of 0 is a smoothstep instead, down to 0 this many widths out
 

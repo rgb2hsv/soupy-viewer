@@ -35,7 +35,7 @@ function featureSize(s) {
   const n = s.kind === "mesh" ? s.corners / 3 : s.count, every = Math.max(1, Math.floor(n / 20000)), v = [];
   for (let i = 0; i < n; i += every) {
     if (s.kind === "soup") { const o = i * 24; v.push(Math.hypot(s.poly[o + 8] - s.poly[o + 4], s.poly[o + 9] - s.poly[o + 5], s.poly[o + 10] - s.poly[o + 6])); }
-    else if (s.kind === "splats") { const o = i * 16; v.push(Math.sqrt(Math.max(0, s.splat[o + 4] + s.splat[o + 7] + s.splat[o + 9]))); }
+    else if (s.kind === "splats") v.push(Math.sqrt(varianceOf(s, i, 0) + varianceOf(s, i, 1) + varianceOf(s, i, 2)));
     else { const o = i * 9; v.push(Math.hypot(s.position[o + 3] - s.position[o], s.position[o + 4] - s.position[o + 1], s.position[o + 5] - s.position[o + 2])); }
   }
   v.sort((a, b) => a - b);

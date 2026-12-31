@@ -106,10 +106,9 @@ std::shared_ptr<Bvh> buildBvh(const Scene &s, uint32_t count, const std::functio
         for (size_t p = from; p < to; p++) {
             tree->items[p] = uint32_t(p);
             for (size_t k = 0; k < 3; k++) {
-                // Two corners from the center, whose opposites are the other two; or a deviation, the root of the covariance's diagonal.
-                static constexpr size_t Diagonal[] = {4, 7, 9};
+                // Two corners from the center, whose opposites are the other two; or a deviation.
                 const double e = s.kind == Kind::Soup ? std::max(std::abs(s.poly[p * 24 + 4 + k]), std::abs(s.poly[p * 24 + 8 + k]))
-                                                      : std::sqrt(std::max(0.0, double(s.splat[p * 16 + Diagonal[k]]))) * SplatReach;
+                                                      : std::sqrt(varianceOf(s, p, k)) * SplatReach;
                 b.past[p * 3 + k] = float(e);
                 b.size[p] = float(std::max(double(b.size[p]), 2 * e));
             }

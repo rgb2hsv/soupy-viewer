@@ -179,7 +179,7 @@ static void volumes()
 
 int main()
 {
-    const std::vector<std::string> names = {"blended.zsoup", "zsoup/v3.zsoup", "zsoup/v4.zsoup", "zsoup/v4-mesh.zsoup", "zsoup/v5.zsoup", "avif/avif.zsoup", "avif/webp.zsoup", "texel-opacity/quads.zsoup", "texel-opacity/quads.ply", "cells/quads.zsoup", "cells/quads.ply", "cells/opacities.zsoup", "cells/opacities.ply", "spz/splats.ply", "spz/niantic_v2.spz", "spz/niantic_v3.spz",
+    const std::vector<std::string> names = {"blended.zsoup", "zsoup/v3.zsoup", "zsoup/v4.zsoup", "zsoup/v4-mesh.zsoup", "zsoup/v5.zsoup", "avif/avif.zsoup", "avif/webp.zsoup", "texel-opacity/quads.zsoup", "texel-opacity/quads.ply", "cells/quads.zsoup", "cells/quads.ply", "cells/opacities.zsoup", "cells/opacities.ply", "spz/splats.ply", "spz/niantic_v2.spz", "spz/niantic_v3.spz", "2dgs/splats.ply", "2dgs/splats.2dgs",
         "gltf/still.gltf", "gltf/meshopt.glb", "gltf/moving.glb", "gltf/ktx2.glb", "gltf/environment.glb"};
     std::vector<std::pair<std::string, Bytes>> files;
     for (const std::string &n : names) files.push_back({n, fileBytes(fixture(n))});
@@ -263,7 +263,7 @@ int main()
     }
 
     // However it's cut up.
-    for (const std::string name : {"zsoup/v3.zsoup", "zsoup/v5.zsoup", "avif/avif.zsoup", "texel-opacity/quads.zsoup", "cells/quads.zsoup", "cells/opacities.zsoup"}) for (const size_t size : {1, 7, 1000}) {
+    for (const std::string name : {"zsoup/v3.zsoup", "zsoup/v5.zsoup", "avif/avif.zsoup", "texel-opacity/quads.zsoup", "cells/quads.zsoup", "cells/opacities.zsoup", "2dgs/splats.2dgs"}) for (const size_t size : {1, 7, 1000}) {
         Collect c;
         Pieces source(fileBytes(fixture(name)), size);
         const std::string error = errorOf([&] { loadFile(source, c); });
@@ -316,6 +316,67 @@ int main()
         check(apart(g, e, 0, 3, 16) <= 0.5 / 4096 + 1e-5, name + "'s positions");
         check(apart(g, e, 3, 1, 16) <= 0.5 / 255 + 1e-5, name + "'s opacities");
         check(apart(g, e, 12, 3, 16) <= C0 * 0.5 / (255 * 0.15) + 1e-5, name + "'s colors");
+    }
+    // A .2dgs has the PLY's splats, in another order: each one's nearest is no further off than their steps.
+    {
+        const Collect &exactly = whole["2dgs/splats.ply"], &packed = whole["2dgs/splats.2dgs"];
+        const auto a = values<float>(exactly, "splat"), b = values<float>(packed, "splat");
+        check(exactly.count == 69 && packed.count == 69 && exactly.scene->flat && packed.scene->flat && packed.scene->shDegree == 3, "a .2dgs has the PLY's flat splats and degree");
+        double position = 0, opacity = 0, color = 0, axes = 0;
+        for (size_t i = 0; i < std::min<size_t>(69, std::min(a.size(), b.size()) / 16); i++) {
+            size_t to = 0;
+            double nearest = 1e9;
+            for (size_t j = 0; j < 69; j++) {
+                double d = 0;
+                for (size_t k = 0; k < 3; k++) d += std::abs(double(a[i * 16 + k]) - b[j * 16 + k]);
+                if (d < nearest) nearest = d, to = j;
+            }
+            const auto off = [&](size_t from, size_t n) {
+                double most = 0;
+                for (size_t k = from; k < from + n; k++) most = std::max(most, std::abs(double(a[i * 16 + k]) - b[to * 16 + k]));
+                return most;
+            };
+            double largest = 1e-3; // sizes that are next to nothing are rounded up, to e^-6 of a typical one
+            for (size_t k = 4; k < 10; k++) largest = std::max(largest, std::abs(double(a[i * 16 + k])));
+            position = std::max(position, off(0, 3)), opacity = std::max(opacity, off(3, 1)), color = std::max(color, off(12, 3)), axes = std::max(axes, off(4, 6) / largest);
+        }
+        check(position < 1e-3, "its positions", format("%g off", position));
+        check(opacity <= 0.5 / 255 + 1e-6 && color < 1e-3, "its opacities and colors", format("%g and ", opacity) + format("%g off", color));
+        check(axes < 0.05, "its axes", format("%g off", axes));
+    }
+    // One of two splats, by the README's layout, and what's said of those that can't be drawn.
+    {
+        const auto header = [](const std::string &version, const std::string &splats, const std::string &degree) {
+            return "{\"format\":\"2dgs\",\"version\":" + version + ",\"splats\":" + splats + ",\"degree\":" + degree + ",\"positionStep\":0.25,\"colors\":{\"low\":-1,\"step\":0.01},\"sizes\":{\"low\":-3,\"step\":0.5},\"harmonicSteps\":[" + (degree == "1" ? "0.5" : "") + "]}";
+        };
+        const std::vector<int> numbers = {4, 1, 0, 0, 0, 0, 0, 0, 7, 8, 0, 0, 0, 0, 0, 0, 16, 0, 0, 0, 0, 0, 0, 0, 255, 51, 100, 0, 0, 1, 200, 100, 0, 0, 44, 100, 1, 0, 2, 0, 0, 4, 0xff, 0xfe, 0xfd, 0xff, 0xf7, 0xf7, 0x1f, 0x5f};
+        const std::string planes(numbers.begin(), numbers.end());
+        const auto file = [&](const std::string &json, const std::vector<std::pair<std::string, std::string>> &parts) {
+            std::vector<std::pair<std::string, std::string>> all = {{"2dgs.json", json}};
+            all.insert(all.end(), parts.begin(), parts.end());
+            return bytesOf(zipOf(all));
+        };
+        const auto two = values<float>(load(file(header("1", "2", "0"), {{"splats.bin", planes}}), "two.zip"), "splat");
+        const std::vector<double> right = {0.5, -1, 2, 1, std::exp(-2), 0, 0, 0, std::exp(-3), 0, 0, 0, 0.5, 0.5 + C0, 0.5 + 2 * C0, 1, 0.25, 0, 2, 0.2, 0, 0, std::exp(-3), 0, -std::exp(-1), 0, 1, 0, 0.5 + 1.56 * C0, 0.5, 0.5, 0};
+        double off = two.size() == 32 ? 0 : 1e9;
+        for (size_t k = 0; k < std::min<size_t>(32, two.size()); k++) off = std::max(off, std::abs(two[k] - right[k]));
+        check(off < 3e-6, "each value of a .2dgs is where the README says", format("%g off", off));
+        const auto says = [&](Bytes bytes, const char *what) {
+            const std::string error = errorOf([&] { load(std::move(bytes), "bad.2dgs"); });
+            check(has(error, what) && has(error, "bad.2dgs"), std::string("a .2dgs says: ") + what, error);
+        };
+        says(file(header("2", "2", "0"), {}), "version 2");
+        says(file(header("1", "0", "0"), {}), "no splats");
+        says(file(header("1", "2", "4"), {}), "degree 4");
+        says(file(header("1", "2", "0"), {{"splats.bin", planes.substr(1)}}), "49 bytes, not the 50");
+        says(file(header("1", "2", "0"), {}), "no splats.bin");
+        says(file(header("1", "2", "1"), {{"splats.bin", planes}}), "no harmonics.bin");
+        says(file(header("1", "2", "1"), {{"harmonics.bin", std::string(18, 'a')}}), "before its splats.bin");
+        says(bytesOf(zipOf({{"splats.bin", planes}})), "before its 2dgs.json");
+        says(bytesOf(zipOf({{"a.txt", "a"}})), "no 2dgs.json");
+        Bytes cut = fileBytes(fixture("2dgs/splats.2dgs"));
+        cut.resize(cut.size() / 2);
+        says(cut, "cut short");
     }
     const auto fails = [&](Bytes bytes, const std::string &name) { return errorOf([&] { load(std::move(bytes), name); }); };
     check(has(fails(fileBytes(fixture("spz/niantic_v4.spz")), "v4.spz"), "zstd"), "version 4 of .spz says why it doesn't open", fails(fileBytes(fixture("spz/niantic_v4.spz")), "v4.spz"));

@@ -2,13 +2,19 @@
 #extension GL_GOOGLE_include_directive : require
 #extension GL_EXT_samplerless_texture_functions : require
 #include "common.glsl"
-// Gaussians.
-layout(std430, set = 0, binding = 1) readonly buffer Splats { vec4 splats[]; };  // 4 a Gaussian: center and opacity; covariance xx xy xz yy; yz zz and normal x y; base color and normal z
+// Gaussians. With FLAT, 2D Gaussian Splatting's: discs that fade from their centers, each drawn where a pixel's ray crosses its plane.
+layout(std430, set = 0, binding = 1) readonly buffer Splats { vec4 splats[]; };  // 4 a Gaussian: center and opacity; covariance xx xy xz yy; yz zz and normal x y; base color and normal z. A flat one has its two axes' x y z, each as long as its deviation, in place of the covariance
 layout(std430, set = 0, binding = 2) readonly buffer Harmonics { uvec4 sh[]; };  // the rest of the harmonics, 8 half floats each, uShTexels a Gaussian, (b - 1) * 3 + c
 layout(std430, set = 0, binding = 3) readonly buffer Order { uint order[]; };
 
 layout(location = 0) flat out vec2 vMean;       // the center, in pixels numbered from the top left, whole numbers at their centers
+#ifdef FLAT
+layout(location = 1) flat out vec3 vAcross;     // the axes, in the camera's space, over their lengths' squares
+layout(location = 8) flat out vec3 vDown;
+layout(location = 9) flat out vec3 vCenter;     // there too
+#else
 layout(location = 1) flat out vec3 vConic;      // the inverse of the 2D covariance: xx, xy, yy
+#endif
 layout(location = 2) flat out float vOpacity;
 layout(location = 3) flat out float vDepth;
 layout(location = 4) flat out vec3 vColor;
@@ -28,6 +34,25 @@ void main() {
 #endif
   vec4 a0 = fetch(base), a1 = fetch(base + 1), a2 = fetch(base + 2), a3 = fetch(base + 3);
   vec3 t = uR * a0.xyz + uT;
+#ifdef FLAT
+  // 2DGS's own way (its rasterizer's compute_aabb), but around where the center is in the picture, which floats have more digits for: the box
+  // of the disc's outline 3 deviations out, as an ellipse in the picture, whose middle isn't the center's.
+  if (t.z <= FlatNear) { cull(); return; }
+  vec3 across = uR * a1.xyz, down = uR * vec3(a1.w, a2.xy);
+  vec2 center = t.xy / t.z;
+  vec3 X = uLens.x * vec3(across.x - center.x * across.z, down.x - center.x * down.z, 0.0), Y = uLens.y * vec3(across.y - center.y * across.z, down.y - center.y * down.z, 0.0);
+  vec3 Z = vec3(across.z, down.z, t.z), outline = vec3(9.0, 9.0, -1.0);
+  float d = dot(outline, Z * Z);
+  if (d == 0.0) { cull(); return; }
+  outline /= d;
+  vec2 middle = vec2(dot(outline, X * Z), dot(outline, Y * Z));
+  vec2 reach = sqrt(max(vec2(1e-4), middle * middle - vec2(dot(outline, X * X), dot(outline, Y * Y))));
+  float radius = ceil(max(max(reach.x, reach.y), 3.0 * FlatLeast));
+  vMean = center * uLens.xy + uLens.zw - 0.5 + middle;
+  vAcross = across / dot(across, across);
+  vDown = down / dot(down, down);
+  vCenter = t;
+#else
   if (t.z < Near) { cull(); return; }
   // 3DGS's projection: the Jacobian at the center (clamped a little past the view, as 3DGS clamps it), then blur.
   float fx = uLens.x, fy = uLens.y;
@@ -43,6 +68,7 @@ void main() {
   vConic = vec3(c, -b, a) / det;
   float mid = 0.5 * (a + c), radius = ceil(3.0 * sqrt(mid + sqrt(max(0.1, mid * mid - det))));
   vMean = vec2(fx * t.x / t.z + uLens.z - 0.5, fy * t.y / t.z + uLens.w - 0.5);
+#endif
   vec2 low = vMean - radius, high = vMean + radius;
   if (high.x < -0.5 || high.y < -0.5 || low.x > uSize.x || low.y > uSize.y) { cull(); return; }
   vOpacity = a0.w * uOpacity;
@@ -50,7 +76,7 @@ void main() {
   vec3 normal = vec3(a2.z, a2.w, a3.w);
   if (dot(normal, uEye - a0.xyz) < 0.0) normal = -normal;
   vNormal = normal;
-  vNormalCamera = uR * normal;
+  vNormalCamera = uR * normal; // a flat one's plane, too
   vec3 color = a3.rgb;
   if (uBases > 1) {
     float Y[16], h[48];
@@ -70,6 +96,10 @@ void main() {
     }
   }
   vColor = max(color, 0.0);
+#ifdef FLAT
+  low = clamp(low, vec2(-1.0), uSize + 1.0); // one that reaches past the camera can have any size
+  high = clamp(high, vec2(-1.0), uSize + 1.0);
+#endif
   vec2 at = vec2((gl_VertexIndex & 1) != 0 ? high.x : low.x, (gl_VertexIndex & 2) != 0 ? high.y : low.y);
   gl_Position = vec4((at.x + 0.5) / uSize.x * 2.0 - 1.0, 1.0 - (at.y + 0.5) / uSize.y * 2.0, flatDepth(t.z, uNear), 1.0);
 }

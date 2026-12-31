@@ -60,7 +60,8 @@ Image pictureOf(Viewer &v, Gpu &gpu, const Quality &quality)
 void pictures(Gpu &gpu, const Folder &folder)
 {
     const std::string quads = folder.write("many-soup.ply", plyOf(manyQuads(20000))), splats = folder.write("many-splats.ply", plyOf(manyGaussians(20000)));
-    for (const std::string &file : {quads, splats}) {
+    const std::string flat = folder.write("many-flat.ply", plyOf(manyGaussians(20000), true));
+    for (const std::string &file : {quads, splats, flat}) {
         const std::string what = nameOf(file);
         std::vector<Image> before;
         for (const unsigned threads : {1u, 2u, 8u}) {
@@ -1227,6 +1228,47 @@ void surfels(Gpu &gpu, const Folder &folder)
     v.settings.pointSize = -0.6;
     has(look(), {{100, 150, Red}, {300, 150, Green}}, "but surfels can be picked, all as large");
 }
+
+// 2D Gaussian Splatting's splats, against its own renderer's picture: tests/2dgs.mjs has the page's.
+void flatSplats(Gpu &gpu, const Folder &folder)
+{
+    Viewer v(gpu, "");
+    v.setBox(400, 300, 1);
+    const auto look = [&](int mode) {
+        FixedCamera f;
+        f.lens = {500, 500, 200, 150};
+        f.width = 400;
+        f.height = 300;
+        v.camera.fixed = f;
+        v.setMode(mode);
+        return v.snapshot();
+    };
+    const auto most = [](const Image &a, const Image &b) {
+        int worst = 0;
+        for (size_t k = 0; k < std::min(a.pixels.size(), b.pixels.size()); k++) worst = std::max(worst, std::abs(int(a.pixels[k]) - int(b.pixels[k])));
+        return worst;
+    };
+    const Image theirs = decodeImage(fileBytes(fixture("2dgs/expected.png")));
+    for (const auto &[name, limit, mean] : {std::tuple<std::string, int, double>{"splats.ply", 4, 0.2}, {"splats.2dgs", 8, 1}}) {
+        check(opened(v, gpu, fixture("2dgs/" + name)).empty() && v.scene && v.scene->flat && v.scene->count == 69 && v.scene->shDegree == 3, name + " opens as flat splats", v.error);
+        const Image ours = look(0);
+        check(apart(ours, theirs) < mean && most(ours, theirs) <= limit, name + " is drawn as 2DGS draws it", format("%g apart", apart(ours, theirs)) + format(", at most %d", most(ours, theirs)));
+    }
+    // Discs turned 60 degrees around y, one in view: its normal is toward the camera, and it has its own depth all over.
+    const std::array<double, 4> turn{std::cos(Pi / 6), 0, std::sin(Pi / 6), 0};
+    std::vector<Gaussian> discs;
+    for (const Vec3 &center : {Vec3{0, 0, 5}, Vec3{30, 0, 4}, Vec3{-30, 0, 6}}) discs.push_back({center, 0.5, {1, 1, 1}, 12, {1, 1, 1}, turn});
+    check(opened(v, gpu, folder.write("discs.ply", plyOf(discs, true))).empty(), "discs open", v.error);
+    const auto at = [](const Image &i, size_t x, size_t y) { return std::array<int, 3>{i.pixels[(y * i.width + x) * 4], i.pixels[(y * i.width + x) * 4 + 1], i.pixels[(y * i.width + x) * 4 + 2]}; };
+    const auto far = [](const std::array<int, 3> &a, const std::array<int, 3> &b) { return std::max({std::abs(a[0] - b[0]), std::abs(a[1] - b[1]), std::abs(a[2] - b[2])}); };
+    check(far(at(look(2), 200, 150), {17, 126, 63}) <= 3, "a disc's normal is toward the camera", format("%d", at(look(2), 200, 150)[0]));
+    const Image deep = look(3);
+    check(far(at(deep, 190, 150), at(deep, 210, 150)) > 20, "it has its own depth all over");
+    const Image plain = look(0);
+    v.settings.outline = true;
+    const Image ringed = look(0);
+    check(far(at(ringed, 200, 50), at(plain, 200, 50)) > 20 && far(at(ringed, 200, 90), at(plain, 200, 90)) < 3, "its outline is at 2 deviations");
+}
 } // namespace
 
 // Quads fade across their edges where their file says they were trained to, and from there on where it doesn't: tests/centered-edges.mjs has more.
@@ -1347,6 +1389,7 @@ int main()
     volumes(*gpu, folder);
     textures(*gpu, folder);
     surfels(*gpu, folder);
+    flatSplats(*gpu, folder);
     cells(*gpu);
     centeredEdges(*gpu, folder);
     return report("render");

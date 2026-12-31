@@ -1,7 +1,7 @@
 // Opening files: from the menu, a disk or a URL, with how far they are.
 "use strict";
 
-// Everything but a zip (a .zsoup or .zply), by its first bytes, once it's all here: a .ply, an .spz, a .mlod, a glTF or cameras. An .spz calls show(scene, what's
+// Everything but a zip (a .zsoup, .2dgs or .zply), by its first bytes, once it's all here: a .ply, an .spz, a .mlod, a glTF or cameras. An .spz calls show(scene, what's
 // next, fraction) with what it has so far, before it's done. `beside(uri)` gives a file that goes with it, and `find` finds a mesh's textures.
 async function load(buffer, name, show, find, beside) {
   const head = new TextDecoder("latin1").decode(new Uint8Array(buffer, 0, Math.min(5, buffer.byteLength)));
@@ -13,7 +13,7 @@ async function load(buffer, name, show, find, beside) {
   if (gltf) return loadGltf(gltf, name, buffer.byteLength, uri => besideOf(uri, name, beside));
   if (/^\s*[[{]/.test(head.replace("\u00ef\u00bb\u00bf", ""))) return loadCameras(buffer, name); // after a byte order mark, if any
   if (head.replace("\u00ef\u00bb\u00bf", "").startsWith("%YAM") || /\.ya?ml$/i.test(name)) return loadCalibration(buffer, name);
-  throw new Error(`${name} isn't a .zsoup or .zply (a zip), a .ply, an .spz, a .mlod, a .glb or .gltf, a cameras.json or an OpenCV calibration .yml`);
+  throw new Error(`${name} isn't a .zsoup, .2dgs or .zply (a zip), a .ply, an .spz, a .mlod, a .glb or .gltf, a cameras.json or an OpenCV calibration .yml`);
 }
 
 // The bytes that a glTF's URI stands for: those in it, or a file's beside it.
@@ -317,8 +317,8 @@ async function open(from, name, { url = null, example = false, alone = false, me
     own = await metadata;
     current();
     source.progress = () => { current(); showComing(source); };
-    const zip = new TextDecoder("latin1").decode(await source.peek(2)) === "PK", zply = zip && await isZply(source);
-    if (zip && !zply) {
+    const zip = new TextDecoder("latin1").decode(await source.peek(2)) === "PK", zply = zip && await isZply(source), flat = zip && !zply && await is2dgs(source);
+    if (zip && !zply && !flat) {
       const s = await loadZsoup(source, out);
       current();
       s.feature = featureSize(s); // now of all its springls
@@ -328,12 +328,16 @@ async function open(from, name, { url = null, example = false, alone = false, me
       hideProgress();
       return;
     }
-    const { buffer, find: within } = zply ? await unzipPly(source) : { buffer: await source.all() };
-    current();
-    showProgress(name, `Decoding ${mb(buffer.byteLength)}`, null);
-    await painted();
-    const s = await (zply ? loadPly(buffer, name, within) : load(buffer, name, show, find, beside));
-    if (zply) s.rows = s.rows.map(([k, v]) => k === "Size" ? [k, `${mb(source.got)}, ${mb(buffer.byteLength)} unzipped`] : [k, v]);
+    let s;
+    if (flat) s = await load2dgs(source, show);
+    else {
+      const { buffer, find: within } = zply ? await unzipPly(source) : { buffer: await source.all() };
+      current();
+      showProgress(name, `Decoding ${mb(buffer.byteLength)}`, null);
+      await painted();
+      s = await (zply ? loadPly(buffer, name, within) : load(buffer, name, show, find, beside));
+      if (zply) s.rows = s.rows.map(([k, v]) => k === "Size" ? [k, `${mb(source.got)}, ${mb(buffer.byteLength)} unzipped`] : [k, v]);
+    }
     current();
     if (s.kind === "cameras" || s.kind === "metadata") {
       if (encoding && !(s.encodings && Object.hasOwn(s.encodings, encoding))) throw new Error(`${name} has no ${encoding} among its encodings`);

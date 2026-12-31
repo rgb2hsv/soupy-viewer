@@ -36,8 +36,7 @@ double featureSize(const Scene &s)
             const float *p = &s.poly[i * 24];
             v.push_back(std::hypot(double(p[8]) - p[4], double(p[9]) - p[5], double(p[10]) - p[6]));
         } else if (s.kind == Kind::Splats) {
-            const float *p = &s.splat[i * 16];
-            v.push_back(std::sqrt(std::max(0.0, double(p[4]) + p[7] + p[9])));
+            v.push_back(std::sqrt(varianceOf(s, i, 0) + varianceOf(s, i, 1) + varianceOf(s, i, 2)));
         } else {
             const float *p = &s.position[i * 9];
             v.push_back(std::hypot(double(p[3]) - p[0], double(p[4]) - p[1], double(p[5]) - p[2]));

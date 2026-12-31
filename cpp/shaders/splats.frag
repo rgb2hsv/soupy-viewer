@@ -4,7 +4,13 @@
 #include "common.glsl"
 // Gaussians.
 layout(location = 0) flat in vec2 vMean;
+#ifdef FLAT
+layout(location = 1) flat in vec3 vAcross;
+layout(location = 8) flat in vec3 vDown;
+layout(location = 9) flat in vec3 vCenter;
+#else
 layout(location = 1) flat in vec3 vConic;
+#endif
 layout(location = 2) flat in float vOpacity;
 layout(location = 3) flat in float vDepth;
 layout(location = 4) flat in vec3 vColor;
@@ -17,21 +23,31 @@ layout(location = 0) out vec4 outColor;
 
 void main() {
   vec2 p = gl_FragCoord.xy - 0.5, d = vMean - p;
-  float power = -0.5 * (vConic.x * d.x * d.x + vConic.z * d.y * d.y) - vConic.y * d.x * d.y;
+#ifdef FLAT
+  // Where the pixel's ray crosses the disc's plane, in deviations from its center. At least one that's FlatLeast of a pixel wide shows, as 2DGS has it.
+  vec3 ray = vec3((p + 0.5 - uLens.zw) / uLens.xy, 1.0);
+  float depth = dot(vNormalCamera, vCenter) / dot(vNormalCamera, ray);
+  if (!(depth >= FlatNear)) discard;
+  vec3 from = ray * depth - vCenter;
+  float u = dot(from, vAcross), v = dot(from, vDown), away = u * u + v * v, least = dot(d, d) / (FlatLeast * FlatLeast);
+  float power = -0.5 * (away < least ? away : least), most = 0.99;
+#else
+  float power = -0.5 * (vConic.x * d.x * d.x + vConic.z * d.y * d.y) - vConic.y * d.x * d.y, depth = vDepth, most = 0.999;
+#endif
   float sigmas = sqrt(max(-2.0 * power, 0.0)), sigmasSlope = length(vec2(dFdx(sigmas), dFdy(sigmas)));
   if (power > 0.0) discard;
-  float alpha = min(0.999, vOpacity * exp(power));
+  float alpha = min(most, vOpacity * exp(power));
   vec3 color;
   if (uMode == 1) color = matcap(normalize(vNormalCamera));
   else if (uMode == 2) color = 0.5 + 0.5 * normalize(vNormal);
-  else if (uMode == 3) color = turbo(1.0 - (vDepth - uDepthRange.x) / max(uDepthRange.y - uDepthRange.x, 1e-9));
+  else if (uMode == 3) color = turbo(1.0 - (depth - uDepthRange.x) / max(uDepthRange.y - uDepthRange.x, 1e-9));
   else color = vColor;
 #ifdef LAYER
   color = ShadeColor;
 #endif
   if (uOutline) {
     // The 2-sigma ellipse, uLineWidth wide: pixels from it, in world units at the Gaussian's depth.
-    float pixel = vDepth / uLens.x, cover = lineCover(abs(sigmas - 2.0) / max(sigmasSlope, 1e-20) * pixel, pixel, 0.5 * uLineWidth);
+    float pixel = depth / uLens.x, cover = lineCover(abs(sigmas - 2.0) / max(sigmasSlope, 1e-20) * pixel, pixel, 0.5 * uLineWidth);
     color = mix(color, LineColor, cover);
     alpha = mix(alpha, max(alpha, 0.9), cover);
   }

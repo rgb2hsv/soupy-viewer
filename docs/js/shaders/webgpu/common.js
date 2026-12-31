@@ -20,6 +20,8 @@ struct View {
 const Near = 0.01;
 const Pi = 3.141592653589793;
 const Cutoff = 4.5;
+const FlatNear = 0.2; // 2DGS's: how near its splats are drawn, and their least deviation, in pixels
+const FlatLeast = 0.70710678;
 const Covered = 0.02; // a pixel springls cover less of than this counts as empty (gpu-fill has it too)
 const SmoothReach = 2.6; // an exponent of 0 is a smoothstep instead, down to 0 this many widths out (the trainer's fog_math.hpp)
 

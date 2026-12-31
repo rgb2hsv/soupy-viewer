@@ -14,8 +14,8 @@ function buildBvh(s) {
   for (let p = 0; p < n; p++) {
     items[p] = p;
     for (let k = 0; k < 3; k++) {
-      // Two corners from the center, whose opposites are the other two; or a deviation, the root of the covariance's diagonal.
-      const e = soup ? Math.max(Math.abs(s.poly[p * 24 + 4 + k]), Math.abs(s.poly[p * 24 + 8 + k])) : Math.sqrt(Math.max(0, s.splat[p * 16 + [4, 7, 9][k]])) * SplatReach;
+      // Two corners from the center, whose opposites are the other two; or a deviation.
+      const e = soup ? Math.max(Math.abs(s.poly[p * 24 + 4 + k]), Math.abs(s.poly[p * 24 + 8 + k])) : Math.sqrt(varianceOf(s, p, k)) * SplatReach;
       past[p * 3 + k] = e;
       size[p] = Math.max(size[p], 2 * e);
     }

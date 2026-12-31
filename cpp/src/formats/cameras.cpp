@@ -25,7 +25,7 @@ std::shared_ptr<Metadata> loadCameras(ByteSpan bytes, const std::string &name)
         if (file.empty() || file[0] == '/' || file[0] == '\\') return false;
         const size_t scheme = file.find_first_not_of("abcdefghijklmnopqrstuvwxyz0123456789+.-");
         if (file[0] >= 'a' && file[0] <= 'z' && scheme != std::string::npos && file[scheme] == ':') return false;
-        for (const char *end : {".zsoup", ".ply", ".zply", ".spz", ".mlod"}) if (endsWith(file, end)) return true;
+        for (const char *end : {".zsoup", ".ply", ".zply", ".spz", ".2dgs", ".mlod"}) if (endsWith(file, end)) return true;
         return false;
     };
     const Json *cameras = &doc;
@@ -35,7 +35,7 @@ std::shared_ptr<Metadata> loadCameras(ByteSpan bytes, const std::string &name)
         const Json *list = member(doc, "cameras"), *scene = member(doc, "scene"), *encodings = member(doc, "encodings");
         if (!(list && list->IsArray()) && !scene && !encodings) throw error(" isn't an array of cameras, as a cameras.json is");
         if (scene) {
-            if (!isScene(*scene)) throw error(": scene needs a .zsoup, .ply, .zply, .spz or .mlod by its path from the metadata's folder, such as \"garden-soup.zsoup\"");
+            if (!isScene(*scene)) throw error(": scene needs a .zsoup, .ply, .zply, .spz, .2dgs or .mlod by its path from the metadata's folder, such as \"garden-soup.zsoup\"");
             out->scene = scene->GetString();
         }
         if (encodings) {
@@ -44,7 +44,7 @@ std::shared_ptr<Metadata> loadCameras(ByteSpan bytes, const std::string &name)
                 good = good && isScene(file);
                 if (good) out->encodings.emplace_back(key.GetString(), file.GetString());
             }
-            if (!good) throw error(": encodings needs names, each with a .zsoup, .ply, .zply, .spz or .mlod by its path from the metadata's folder, such as {\"gsplats\": \"garden-splats.spz\"}");
+            if (!good) throw error(": encodings needs names, each with a .zsoup, .ply, .zply, .spz, .2dgs or .mlod by its path from the metadata's folder, such as {\"gsplats\": \"garden-splats.spz\"}");
             if (!out->scene) out->scene = out->encodings[0].second;
         }
         const Json *given = member(doc, "settings"), *from = member(doc, "view"), *stand = member(doc, "pose");

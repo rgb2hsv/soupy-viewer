@@ -80,8 +80,10 @@ struct Scene {
     std::vector<int16_t> over;        // the parts past 0 to 1, in steps of overStep
     std::optional<std::pair<uint32_t, std::array<double, 2>>> areas; // areaRange's, for a number of quads
 
-    // Gaussians': 4 texels each, center and opacity; covariance xx xy xz yy; yz zz and normal x y; base color and normal z.
+    // Gaussians': 4 texels each, center and opacity; covariance xx xy xz yy; yz zz and normal x y; base color and normal z. 2D Gaussian Splatting's
+    // are flat: in place of the covariance, they have their two axes, each as long as its deviation.
     std::vector<float> splat;
+    bool flat = false;
     uint32_t shTexels = 1;
     std::vector<uint32_t> shHalf; // 8 half floats a texel
 
@@ -152,6 +154,14 @@ class Sink
     // All of the file is here: what the panel says about it now, and how long it took, or below 0 for one of the times that isn't shown.
     virtual void finished(Rows rows, double decodeMs, double loadMs) = 0;
 };
+
+// A Gaussian's variance along x, y or z.
+inline double varianceOf(const Scene &s, size_t i, size_t axis)
+{
+    static constexpr size_t Diagonal[] = {4, 7, 9};
+    const float *p = &s.splat[i * 16];
+    return s.flat ? double(p[4 + axis]) * p[4 + axis] + double(p[7 + axis]) * p[7 + axis] : std::max(0.0, double(p[Diagonal[axis]]));
+}
 
 Bounds boundsOf(const Scene &s);
 double featureSize(const Scene &s);
