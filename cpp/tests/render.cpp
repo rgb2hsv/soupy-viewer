@@ -1254,6 +1254,15 @@ void flatSplats(Gpu &gpu, const Folder &folder)
         const Image ours = look(0);
         check(apart(ours, theirs) < mean && most(ours, theirs) <= limit, name + " is drawn as 2DGS draws it", format("%g apart", apart(ours, theirs)) + format(", at most %d", most(ours, theirs)));
     }
+    // GStex's, with textures, against its own renderer's.
+    {
+        const Image textured = decodeImage(fileBytes(fixture("gstex/expected.png")));
+        check(opened(v, gpu, fixture("gstex/splats.gstex")).empty() && v.scene && v.scene->flat && v.scene->count == 48 && v.scene->shDegree == 3, "splats.gstex opens as flat splats", v.error);
+        const Image ours = look(0);
+        check(apart(ours, textured) < 0.7 && most(ours, textured) <= 32, "splats.gstex is drawn as GStex draws it", format("%g apart", apart(ours, textured)) + format(", at most %d", most(ours, textured)));
+        check(apart(look(2), ours) > 1, "its normals don't have the textures");
+        check(opened(v, gpu, fixture("2dgs/splats.2dgs")).empty() && apart(look(0), theirs) < 1, "a .2dgs after it has none", v.error);
+    }
     // Discs turned 60 degrees around y, one in view: its normal is toward the camera, and it has its own depth all over.
     const std::array<double, 4> turn{std::cos(Pi / 6), 0, std::sin(Pi / 6), 0};
     std::vector<Gaussian> discs;

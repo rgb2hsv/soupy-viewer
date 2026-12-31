@@ -174,7 +174,13 @@ static std::string firstFile(ByteSource &source)
 
 bool isZply(ByteSource &source) { return endsWith(lower(source.name), ".zply") || endsWith(lower(firstFile(source)), ".ply"); }
 
-bool is2dgs(ByteSource &source) { return endsWith(lower(source.name), ".2dgs") || firstFile(source) == "2dgs.json"; }
+std::string flatFormatOf(ByteSource &source)
+{
+    const std::string first = firstFile(source);
+    for (const std::string f : {"2dgs", "gstex"}) if (endsWith(lower(source.name), "." + f)) return f;
+    for (const std::string f : {"2dgs", "gstex"}) if (first == f + ".json") return f;
+    return "";
+}
 
 Bytes unzipPly(ByteSource &source, FindTexture &find)
 {

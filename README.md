@@ -33,8 +33,8 @@ That's versions 5 to 9, whose parts are in this order. Versions 3 and 4 open the
 before the first page, so they show later. If the download breaks off, the page says so and keeps what came. Opening another file
 stops it. `node tests/stream.mjs` checks all this.
 
-An `.spz` is drawn once it's downloaded, in its Gaussians' base colors, then with their view-dependent color. So is a `.2dgs`, once
-its splats are here and while their view-dependent color still comes.
+An `.spz` is drawn once it's downloaded, in its Gaussians' base colors, then with their view-dependent color. So are a `.2dgs`
+and a `.gstex`, once their splats are here and while the rest still comes.
 
 The camera is framed at the start and stays where you put it after that, so you can look around while a file loads. Orbit
 is off when a scene opens, unless its metadata's settings have `"spin": true`.
@@ -47,6 +47,11 @@ zstd, doesn't open. `node tests/spz.mjs` checks this in Chrome, with WebGL2 and 
 a [`.2dgs`](#2dgs-files), about a sixth of its size. They're flat, and drawn as 2DGS's own renderer draws them: each one's color at a pixel is
 from where the pixel's ray crosses its plane, and none is narrower than about 0.7 pixels. So there's no Blur for them. `node tests/2dgs.mjs`
 compares them with a picture by 2DGS in Chrome, with WebGL2 and WebGPU.
+
+[GStex](https://github.com/victor-rong/GStex)'s splats are 2DGS's with a texture each in place of the base color. They open from a [`.gstex`](#gstex-files), and are
+drawn as GStex's own renderer draws them, which differs a little from 2DGS's: they show from 0.01 in front of the camera on, not 0.2, and as far out as their alpha
+is over 1/255. GStex cuts them off at the edges of 16-pixel tiles, some of them sooner; that isn't copied. `node tests/gstex.mjs` compares them with a picture by GStex in Chrome,
+with WebGL2 and WebGPU.
 
 A mesh's `.ply` can have colors on its vertices or faces, or textures: the pictures that its header's `comment TextureFile` lines name
 (PNG, JPEG or WebP), with coordinates in the faces' `texcoord` lists, as MeshLab writes them (and `texnumber`, if there are several), or
@@ -196,6 +201,29 @@ conventions of its `.ply`. antsy-library's `gsoup.Train2dgs` writes it. It's a z
 
 Splats that are neighbors in the file should be neighbors in space, as that makes the differences small. Other files in the zip are passed over.
 
+## .gstex files
+
+A `.gstex` holds [GStex](https://github.com/victor-rong/GStex)'s splats: a [`.2dgs`](#2dgs-files)'s, each with a texture that takes the place of its base color. antsy-library's
+`gsoup.TrainGStex` writes it. It's a zip, of these files in this order:
+
+- **`gstex.json`**: what a `2dgs.json` has, with `"gstex"` for its `format`, and `texels` (how many all the textures have together, T) and `texelStep`.
+- **`splats.bin`**: as in a `.2dgs`. The base colors are the textures' means, for a first look before the textures are here.
+- **`textures.bin`**: 8 · N + 6 · T bytes, in planes too. The texels are in the order of their splats, and in a texture row by row: a row goes along the splat's second axis (`scale_1`'s),
+  and the rows along its first.
+
+  | Bytes | What |
+  |---|---|
+  | 4 · N | how many rows each texture has, 4 planes |
+  | 4 · N | how many texels a row has, 4 planes |
+  | 2 · T each | red, green and blue, 2 planes each: the difference in `texelStep`s from the texel before in the row; for a row's first from the one above it; for a texture's first from the first one of the splat before (the very first one's from 0). A difference d is 2d if it isn't negative, else -2d - 1 |
+
+- **`harmonics.bin`**: as in a `.2dgs`. There's no color that they start from: the texture has it.
+
+A texel's number of steps times `texelStep` is its color, with 0 for black and 1 for white, and may be past them. The color at a pixel is the texture's where the pixel's ray crosses the splat's plane, plus what
+the harmonics give, and the whole picture is cut off at 0 and 1, not each splat. The texture reaches 3 deviations out from the center along both axes, and its edges' colors go on past that.
+With h rows, a place u deviations along the first axis is at row h · (½ + u/6), and what's between texels is blended from the four around it. So a texel's color is at its first corner, not in
+its middle, as GStex has it.
+
 ## Culling
 
 Quads and gsplats that are out of view are neither sorted nor drawn. Once a scene is loaded, they're put in a tree of boxes (a BVH), split
@@ -272,7 +300,7 @@ A `metadata.json` says how to open a scene, as antsy-library's `gsoup.SceneMetad
 
 - `cameras` is a `cameras.json`'s array, with at least one camera. The rest may be left out. So may `cameras`, in a file with only
   `scene` or `encodings`.
-- `scene` is the `.zsoup`, `.ply`, `.zply`, `.spz`, `.2dgs`, `.mlod`, `.glb` or `.gltf` to open, by its path from the metadata's folder.
+- `scene` is the `.zsoup`, `.ply`, `.zply`, `.spz`, `.2dgs`, `.gstex`, `.mlod`, `.glb` or `.gltf` to open, by its path from the metadata's folder.
 - `encodings` names all the files of the same scene, by what each has it as. The names are yours to pick. Without `scene`, the first
   is what opens. The examples' buttons pick from these.
 - `web` names other files for some of the `encodings`, which this page opens in their place: `{"qsoup": "garden-soup-small.zsoup"}` for one

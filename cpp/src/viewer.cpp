@@ -193,6 +193,13 @@ class Viewer::Feed : public Sink
             this_->dirty = true;
         });
     }
+    void splatTextures(std::vector<uint32_t> texels) override
+    {
+        send([this_ = &v, p = v.gpu.staged(texels), bytes = texels.size() * 4] {
+            this_->renderer.setSplatTextures(*p, bytes);
+            this_->dirty = true;
+        });
+    }
     void tree(std::shared_ptr<Bvh> bvh) override
     {
         const uint32_t n = uint32_t(bvh->items.size());

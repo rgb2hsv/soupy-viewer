@@ -149,6 +149,9 @@ class Sink
     virtual void over(uint32_t layer, std::vector<int16_t> texels) = 0;
     // The Gaussians' harmonics.
     virtual void splatHarmonics(int degree, uint32_t shTexels, std::vector<uint32_t> halves) = 0;
+    // Flat Gaussians' textures, in place of their base colors: two words an entry, which are each one's first texel and how many it has along its first axis, one
+    // Gaussian more, and then the texels, in half floats: red and green, and blue.
+    virtual void splatTextures(std::vector<uint32_t> texels) = 0;
     // The tree that what's in view is found by, once all of the quads or Gaussians are in.
     virtual void tree(std::shared_ptr<Bvh> bvh) = 0;
     // All of the file is here: what the panel says about it now, and how long it took, or below 0 for one of the times that isn't shown.

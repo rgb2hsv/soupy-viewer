@@ -3,6 +3,7 @@
 #extension GL_EXT_samplerless_texture_functions : require
 #include "common.glsl"
 // Gaussians. With FLAT, 2D Gaussian Splatting's: discs that fade from their centers, each drawn where a pixel's ray crosses its plane.
+// With TEXTURED too, GStex's: 2DGS's, with a texture each in place of the base color.
 layout(std430, set = 0, binding = 1) readonly buffer Splats { vec4 splats[]; };  // 4 a Gaussian: center and opacity; covariance xx xy xz yy; yz zz and normal x y; base color and normal z. A flat one has its two axes' x y z, each as long as its deviation, in place of the covariance
 layout(std430, set = 0, binding = 2) readonly buffer Harmonics { uvec4 sh[]; };  // the rest of the harmonics, 8 half floats each, uShTexels a Gaussian, (b - 1) * 3 + c
 layout(std430, set = 0, binding = 3) readonly buffer Order { uint order[]; };
@@ -12,6 +13,10 @@ layout(location = 0) flat out vec2 vMean;       // the center, in pixels numbere
 layout(location = 1) flat out vec3 vAcross;     // the axes, in the camera's space, over their lengths' squares
 layout(location = 8) flat out vec3 vDown;
 layout(location = 9) flat out vec3 vCenter;     // there too
+#ifdef TEXTURED
+layout(std430, set = 0, binding = 6) readonly buffer Texels { uvec2 texels[]; }; // each splat's first texel and how many it has along its first axis, one splat more, then the texels: 3 half floats each
+layout(location = 10) flat out ivec3 vTexture;  // its first texel, and how many there are along its first axis and its second
+#endif
 #else
 layout(location = 1) flat out vec3 vConic;      // the inverse of the 2D covariance: xx, xy, yy
 #endif
@@ -34,7 +39,25 @@ void main() {
 #endif
   vec4 a0 = fetch(base), a1 = fetch(base + 1), a2 = fetch(base + 2), a3 = fetch(base + 3);
   vec3 t = uR * a0.xyz + uT;
-#ifdef FLAT
+#ifdef TEXTURED
+  // GStex's own way (its get_aabb_2d): the box of the texture's corners, where those that are behind the camera are brought right before it. It fills the
+  // 16-pixel tiles that the box touches, so that most splats show as far out as they have an alpha of 1/255, which is how far these go.
+  if (t.z <= Near) { cull(); return; }
+  vec3 across = uR * a1.xyz, down = uR * vec3(a1.w, a2.xy);
+  vMean = t.xy / t.z * uLens.xy + uLens.zw - 0.5;
+  vec2 low = vMean - TexturedReach * FlatLeast, high = vMean + TexturedReach * FlatLeast;
+  for (int k = 0; k < 4; k++) {
+    vec3 corner = t + TexturedReach * ((k & 1) != 0 ? across : -across) + TexturedReach * ((k & 2) != 0 ? down : -down);
+    vec2 place = corner.xy / max(corner.z, Near) * uLens.xy + uLens.zw - 0.5;
+    low = min(low, place);
+    high = max(high, place);
+  }
+  vAcross = across / dot(across, across);
+  vDown = down / dot(down, down);
+  vCenter = t;
+  uvec2 own = texels[id], after = texels[id + 1];
+  vTexture = ivec3(own.x, own.y, (after.x - own.x) / max(own.y, 1u));
+#elif defined(FLAT)
   // 2DGS's own way (its rasterizer's compute_aabb), but around where the center is in the picture, which floats have more digits for: the box
   // of the disc's outline 3 deviations out, as an ellipse in the picture, whose middle isn't the center's.
   if (t.z <= FlatNear) { cull(); return; }
@@ -69,7 +92,9 @@ void main() {
   float mid = 0.5 * (a + c), radius = ceil(3.0 * sqrt(mid + sqrt(max(0.1, mid * mid - det))));
   vMean = vec2(fx * t.x / t.z + uLens.z - 0.5, fy * t.y / t.z + uLens.w - 0.5);
 #endif
+#ifndef TEXTURED
   vec2 low = vMean - radius, high = vMean + radius;
+#endif
   if (high.x < -0.5 || high.y < -0.5 || low.x > uSize.x || low.y > uSize.y) { cull(); return; }
   vOpacity = a0.w * uOpacity;
   vDepth = t.z;
@@ -77,7 +102,11 @@ void main() {
   if (dot(normal, uEye - a0.xyz) < 0.0) normal = -normal;
   vNormal = normal;
   vNormalCamera = uR * normal; // a flat one's plane, too
+#ifdef TEXTURED
+  vec3 color = vec3(0.0); // what the view adds to the texture's
+#else
   vec3 color = a3.rgb;
+#endif
   if (uBases > 1) {
     float Y[16], h[48];
     shBasis(normalize(a0.xyz - uEye), Y);
@@ -95,7 +124,11 @@ void main() {
       color += vec3(h[(b - 1) * 3], h[(b - 1) * 3 + 1], h[(b - 1) * 3 + 2]) * Y[b];
     }
   }
+#ifdef TEXTURED
+  vColor = color;
+#else
   vColor = max(color, 0.0);
+#endif
 #ifdef FLAT
   low = clamp(low, vec2(-1.0), uSize + 1.0); // one that reaches past the camera can have any size
   high = clamp(high, vec2(-1.0), uSize + 1.0);

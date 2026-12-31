@@ -42,6 +42,7 @@ class Collect : public Sink
         scene->shTexels = shTexels;
         put("shHalf", 0, halves);
     }
+    void splatTextures(std::vector<uint32_t> texels) override { put("texels", 0, texels); }
     void tree(std::shared_ptr<Bvh> b) override { bvh = std::move(b); }
     void finished(Rows r, double, double) override
     {

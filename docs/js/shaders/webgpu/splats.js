@@ -1,10 +1,13 @@
-// Gaussians. With FLAT, 2D Gaussian Splatting's, as in WebGL2.
+// Gaussians. With FLAT and DISC, 2D Gaussian Splatting's, and with FLAT and TEXTURED, GStex's, as in WebGL2.
 "use strict";
 Shaders["gpu-splat"] = `
 @group(0) @binding(0) var<uniform> V: View;
 @group(0) @binding(1) var<storage, read> splat: array<vec4f>;  // 4 a Gaussian, as in WebGL2's texture
 @group(0) @binding(2) var<storage, read> shHalf: array<vec4u>; // the rest of the harmonics: 8 half floats each, counts.z a Gaussian
 @group(0) @binding(3) var<storage, read> order: array<u32>;    // far to near
+#ifdef TEXTURED
+@group(0) @binding(4) var<storage, read> texels: array<vec2u>; // each splat's first texel and how many it has along its first axis, one splat more, then the texels: 3 half floats each
+#endif
 
 struct Out {
   @builtin(position) position: vec4f,
@@ -20,6 +23,9 @@ struct Out {
   @location(8) @interpolate(flat) down: vec3f,
   @location(9) @interpolate(flat) center: vec3f,
 #endif
+#ifdef TEXTURED
+  @location(10) @interpolate(flat) picture: vec3i, // the texture's first texel, and how many there are along the first axis and the second
+#endif
 }
 
 @vertex
@@ -34,7 +40,25 @@ fn vertexMain(@builtin(vertex_index) vertex: u32, @builtin(instance_index) insta
   let a2 = splat[base + 2u];
   let a3 = splat[base + 3u];
   let t = toCamera(a0.xyz);
-#ifdef FLAT
+#ifdef TEXTURED
+  // GStex's own way (its get_aabb_2d): the box of the texture's corners, where those that are behind the camera are brought right before it. It fills the
+  // 16-pixel tiles that the box touches, so that most splats show as far out as they have an alpha of 1/255, which is how far these go.
+  if (t.z <= Near) { return o; }
+  let across = turn(a1.xyz);
+  let down = turn(vec3f(a1.w, a2.xy));
+  o.mean = t.xy / t.z * V.lens.xy + V.lens.zw - 0.5;
+  var low = o.mean - TexturedReach * FlatLeast;
+  var high = o.mean + TexturedReach * FlatLeast;
+  for (var k = 0u; k < 4u; k++) {
+    let corner = t + TexturedReach * select(-across, across, (k & 1u) != 0u) + TexturedReach * select(-down, down, (k & 2u) != 0u);
+    let place = corner.xy / max(corner.z, Near) * V.lens.xy + V.lens.zw - 0.5;
+    low = min(low, place);
+    high = max(high, place);
+  }
+  let own = texels[id];
+  o.picture = vec3i(vec3u(own, (texels[id + 1u].x - own.x) / max(own.y, 1u)));
+#endif
+#ifdef DISC
   // 2DGS's own way (its rasterizer's compute_aabb), but around where the center is in the picture, which floats have more digits for: the box
   // of the disc's outline 3 deviations out, as an ellipse in the picture, whose middle isn't the center's.
   if (t.z <= FlatNear) { return o; }
@@ -51,6 +75,10 @@ fn vertexMain(@builtin(vertex_index) vertex: u32, @builtin(instance_index) insta
   let reach = sqrt(max(vec2f(1e-4), middle * middle - vec2f(dot(outline, X * X), dot(outline, Y * Y))));
   let radius = ceil(max(max(reach.x, reach.y), 3.0 * FlatLeast));
   o.mean = center * V.lens.xy + V.lens.zw - 0.5 + middle;
+  var low = o.mean - radius;
+  var high = o.mean + radius;
+#endif
+#ifdef FLAT
   o.across = across / dot(across, across);
   o.down = down / dot(down, down);
   o.center = t;
@@ -78,9 +106,9 @@ fn vertexMain(@builtin(vertex_index) vertex: u32, @builtin(instance_index) insta
   let mid = 0.5 * (a + c);
   let radius = ceil(3.0 * sqrt(mid + sqrt(max(0.1, mid * mid - det))));
   o.mean = vec2f(fx * t.x / t.z + V.lens.z - 0.5, fy * t.y / t.z + V.lens.w - 0.5);
-#endif
   var low = o.mean - radius;
   var high = o.mean + radius;
+#endif
   if (high.x < -0.5 || high.y < -0.5 || low.x > V.size.x || low.y > V.size.y) { return o; }
   o.opacityDepth = vec2f(a0.w * V.shape.y, t.z);
   var normal = vec3f(a2.z, a2.w, a3.w);
@@ -88,6 +116,9 @@ fn vertexMain(@builtin(vertex_index) vertex: u32, @builtin(instance_index) insta
   o.normal = normal;
   o.normalCamera = turn(normal);
   var color = a3.rgb;
+#ifdef TEXTURED
+  color = vec3f(0.0); // what the view adds to the texture's
+#endif
   let bases = u32(V.shape.w);
   if (bases > 1u) {
     let texels = V.counts.z;
@@ -104,6 +135,9 @@ fn vertexMain(@builtin(vertex_index) vertex: u32, @builtin(instance_index) insta
     for (var b = 1u; b < bases; b++) { color += vec3f(h[(b - 1u) * 3u], h[(b - 1u) * 3u + 1u], h[(b - 1u) * 3u + 2u]) * Y[b]; }
   }
   o.color = max(color, vec3f(0.0));
+#ifdef TEXTURED
+  o.color = color;
+#endif
 #ifdef FLAT
   low = clamp(low, vec2f(-1.0), V.size.xy + 1.0); // one that reaches past the camera can have any size
   high = clamp(high, vec2f(-1.0), V.size.xy + 1.0);
@@ -111,6 +145,23 @@ fn vertexMain(@builtin(vertex_index) vertex: u32, @builtin(instance_index) insta
   o.position = clipAt(vec2f(select(low.x, high.x, (vertex & 1u) != 0u), select(low.y, high.y, (vertex & 2u) != 0u)), t.z);
   return o;
 }
+
+#ifdef TEXTURED
+fn texel(picture: vec3i, along: i32, across: i32) -> vec3f {
+  let q = texels[picture.x + along * picture.z + across];
+  return vec3f(unpack2x16float(q.x), unpack2x16float(q.y).x);
+}
+// The texture's color at a place in the splat, in deviations from its center, as in WebGL2.
+fn textureAt(picture: vec3i, place: vec2f) -> vec3f {
+  let most = picture.yz - 1;
+  let at = clamp(0.5 + place / 6.0, vec2f(0.0), vec2f(1.0)) * vec2f(picture.yz);
+  let whole = vec2i(at);
+  let part = at - vec2f(whole);
+  let a = min(whole, most);
+  let b = min(whole + 1, most);
+  return mix(mix(texel(picture, a.x, a.y), texel(picture, a.x, b.y), part.y), mix(texel(picture, b.x, a.y), texel(picture, b.x, b.y), part.y), part.x);
+}
+#endif
 
 @fragment
 fn fragmentMain(i: Out) -> @location(0) vec4f {
@@ -126,7 +177,12 @@ fn fragmentMain(i: Out) -> @location(0) vec4f {
   let least = dot(d, d) / (FlatLeast * FlatLeast);
   let power = -0.5 * select(least, away, away < least);
   let most = 0.99;
+#endif
+#ifdef DISC
   if (!(depth >= FlatNear)) { discard; }
+#endif
+#ifdef TEXTURED
+  if (!(depth >= Near)) { discard; }
 #endif
 #ifndef FLAT
   let power = -0.5 * (i.conic.x * d.x * d.x + i.conic.z * d.y * d.y) - i.conic.y * d.x * d.y;
@@ -139,6 +195,9 @@ fn fragmentMain(i: Out) -> @location(0) vec4f {
   var alpha = min(most, i.opacityDepth.x * exp(power));
   let mode = u32(V.j.w);
   var color = i.color;
+#ifdef TEXTURED
+  if (mode == 0u) { color += textureAt(i.picture, vec2f(u, v)); }
+#endif
   if (mode == 1u) { color = matcap(normalize(i.normalCamera)); }
   else if (mode == 2u) { color = 0.5 + 0.5 * normalize(i.normal); }
   else if (mode == 3u) { color = depthColor(depth); }

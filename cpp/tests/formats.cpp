@@ -6,6 +6,7 @@
 #include "volume.hpp"
 #include "json.hpp"
 #include "pool.hpp"
+#include "formats/half.hpp"
 #include "zip.hpp"
 
 #include <cereal/external/rapidjson/stringbuffer.h>
@@ -179,7 +180,7 @@ static void volumes()
 
 int main()
 {
-    const std::vector<std::string> names = {"blended.zsoup", "zsoup/v3.zsoup", "zsoup/v4.zsoup", "zsoup/v4-mesh.zsoup", "zsoup/v5.zsoup", "avif/avif.zsoup", "avif/webp.zsoup", "texel-opacity/quads.zsoup", "texel-opacity/quads.ply", "cells/quads.zsoup", "cells/quads.ply", "cells/opacities.zsoup", "cells/opacities.ply", "spz/splats.ply", "spz/niantic_v2.spz", "spz/niantic_v3.spz", "2dgs/splats.ply", "2dgs/splats.2dgs",
+    const std::vector<std::string> names = {"blended.zsoup", "zsoup/v3.zsoup", "zsoup/v4.zsoup", "zsoup/v4-mesh.zsoup", "zsoup/v5.zsoup", "avif/avif.zsoup", "avif/webp.zsoup", "texel-opacity/quads.zsoup", "texel-opacity/quads.ply", "cells/quads.zsoup", "cells/quads.ply", "cells/opacities.zsoup", "cells/opacities.ply", "spz/splats.ply", "spz/niantic_v2.spz", "spz/niantic_v3.spz", "2dgs/splats.ply", "2dgs/splats.2dgs", "gstex/splats.gstex",
         "gltf/still.gltf", "gltf/meshopt.glb", "gltf/moving.glb", "gltf/ktx2.glb", "gltf/environment.glb"};
     std::vector<std::pair<std::string, Bytes>> files;
     for (const std::string &n : names) files.push_back({n, fileBytes(fixture(n))});
@@ -263,7 +264,7 @@ int main()
     }
 
     // However it's cut up.
-    for (const std::string name : {"zsoup/v3.zsoup", "zsoup/v5.zsoup", "avif/avif.zsoup", "texel-opacity/quads.zsoup", "cells/quads.zsoup", "cells/opacities.zsoup", "2dgs/splats.2dgs"}) for (const size_t size : {1, 7, 1000}) {
+    for (const std::string name : {"zsoup/v3.zsoup", "zsoup/v5.zsoup", "avif/avif.zsoup", "texel-opacity/quads.zsoup", "cells/quads.zsoup", "cells/opacities.zsoup", "2dgs/splats.2dgs", "gstex/splats.gstex"}) for (const size_t size : {1, 7, 1000}) {
         Collect c;
         Pieces source(fileBytes(fixture(name)), size);
         const std::string error = errorOf([&] { loadFile(source, c); });
@@ -377,6 +378,36 @@ int main()
         Bytes cut = fileBytes(fixture("2dgs/splats.2dgs"));
         cut.resize(cut.size() / 2);
         says(cut, "cut short");
+
+        // The same two with textures, a .gstex, of 1 x 2 and 2 x 1 texels: tests/gstex.mjs has them too, with what each byte says.
+        const std::vector<int> texelNumbers = {1, 2, 0, 0, 0, 0, 0, 0, 2, 1, 0, 0, 0, 0, 0, 0, 2, 2, 1, 8, 0, 0, 0, 0, 4, 3, 3, 10, 0, 0, 0, 0, 6, 13, 5, 88, 0, 0, 0, 2};
+        const std::string textures(texelNumbers.begin(), texelNumbers.end());
+        const auto painted = [&](const std::string &count, const std::vector<std::pair<std::string, std::string>> &parts) {
+            std::string json = header("1", "2", "0");
+            json.replace(json.find("2dgs"), 4, "gstex");
+            json.insert(json.size() - 1, ",\"texels\":" + count + ",\"texelStep\":0.25");
+            std::vector<std::pair<std::string, std::string>> all = {{"gstex.json", json}};
+            all.insert(all.end(), parts.begin(), parts.end());
+            return bytesOf(zipOf(all));
+        };
+        const Collect both = load(painted("4", {{"splats.bin", planes}, {"textures.bin", textures}}), "two.zip");
+        const auto texels = values<uint32_t>(both, "texels");
+        check(both.scene->flat && values<float>(both, "splat") == two, "a .gstex has a .2dgs's splats");
+        std::vector<uint32_t> expected = {3, 1, 5, 2, 7, 0};
+        for (const auto &[r, g, b] : {std::array<double, 3>{0.25, 0.5, 0.75}, {0.5, 0, -1}, {0, 0, 0}, {1, 1.25, 75}}) expected.insert(expected.end(), {uint32_t(toHalf(r)) | uint32_t(toHalf(g)) << 16, toHalf(b)});
+        check(texels == expected, "each texel of a .gstex is where the README says", std::to_string(texels.size()));
+        const auto complains = [&](Bytes bytes, const char *what) {
+            const std::string error = errorOf([&] { load(std::move(bytes), "bad.gstex"); });
+            check(has(error, what) && has(error, "bad.gstex"), std::string("a .gstex says: ") + what, error);
+        };
+        std::string large = textures;
+        large[0] = 9;
+        complains(painted("1", {}), "says it has 1 texels");
+        complains(painted("4", {{"splats.bin", planes}}), "no textures.bin");
+        complains(painted("4", {{"textures.bin", textures}}), "before its splats.bin");
+        complains(painted("4", {{"splats.bin", planes}, {"textures.bin", textures.substr(1)}}), "39 bytes, not the 40");
+        complains(painted("4", {{"splats.bin", planes}, {"textures.bin", large}}), "don't add up");
+        complains(file(header("1", "2", "0"), {{"splats.bin", planes}}), "before its gstex.json");
     }
     const auto fails = [&](Bytes bytes, const std::string &name) { return errorOf([&] { load(std::move(bytes), name); }); };
     check(has(fails(fileBytes(fixture("spz/niantic_v4.spz")), "v4.spz"), "zstd"), "version 4 of .spz says why it doesn't open", fails(fileBytes(fixture("spz/niantic_v4.spz")), "v4.spz"));

@@ -1,4 +1,4 @@
-// The Gaussians of a PLY, of an SPZ, and of a .2dgs.
+// The Gaussians of a PLY, of an SPZ, and of a .2dgs or .gstex.
 #include "splats.hpp"
 #include "../bvh.hpp"
 #include "../json.hpp"
@@ -125,10 +125,55 @@ void loadSpz(Bytes file, const std::string &name, Sink &sink)
     sink.splatHarmonics(degree, shTexelsOf(degree), packHarmonics(n, degree, [&](size_t i, size_t b, size_t c) { return Flip[b] * (bytes[harmonics + (i * per + b - 1) * 3 + c] - 128) / 128; }));
 }
 
-// 2D Gaussian Splatting's flat Gaussians, which antsy-library writes: a zip of 2dgs.json, which says how many there are and what the steps of
-// their values are, splats.bin and then harmonics.bin. The README says what's in them. They're drawn in their base colors as soon as those are in.
-void load2dgs(ByteSource &source, Sink &sink)
+// A .gstex's textures, as the renderer takes them.
+static std::vector<uint32_t> unpackTextures(const std::string &name, const Bytes &bytes, size_t n, size_t count, double step)
 {
+    std::vector<uint32_t> out((n + 1 + count) * 2);
+    std::vector<int32_t> steps(count * 3);
+    const auto wrong = [&] { return std::runtime_error(name + format("'s textures don't add up to its %zu texels", count)); };
+    const auto size = [&](size_t axis, size_t i) {
+        const auto at = [&](size_t plane) { return uint32_t(bytes[(axis * 4 + plane) * n + i]); };
+        return uint64_t(at(0) | at(1) << 8 | at(2) << 16 | at(3) << 24);
+    };
+    size_t first = 0, before = 0;
+    for (size_t i = 0; i < n; i++) {
+        const uint64_t along = size(0, i), across = size(1, i);
+        if (along == 0 || across == 0 || along > count || across > count || along * across > count - first) throw wrong();
+        out[i * 2] = uint32_t(n + 1 + first);
+        out[i * 2 + 1] = uint32_t(along);
+        for (size_t k = 0; k < along * across; k++) {
+            // Each is told from its left neighbor, else the one above it, else the first of the splat before.
+            const size_t t = first + k, from = k % across ? t - 1 : k ? t - across : before;
+            for (size_t c = 0; c < 3; c++) {
+                const size_t at = n * 8 + c * 2 * count + t;
+                const uint32_t zigzag = uint32_t(bytes[at] | bytes[at + count] << 8);
+                steps[t * 3 + c] = int32_t(uint32_t(t ? steps[from * 3 + c] : 0) + ((zigzag >> 1) ^ (0u - (zigzag & 1))));
+            }
+        }
+        before = first;
+        first += along * across;
+    }
+    if (first != count) throw wrong();
+    out[n * 2] = uint32_t(n + 1 + count);
+    parallelFor(count, [&](size_t from, size_t to) {
+        for (size_t t = from; t < to; t++) {
+            const auto half = [&](size_t c) { return uint32_t(toHalf(steps[t * 3 + c] * step)); };
+            out[(n + 1 + t) * 2] = half(0) | half(1) << 16;
+            out[(n + 1 + t) * 2 + 1] = half(2);
+        }
+    });
+    return out;
+}
+
+// Flat Gaussians, which antsy-library writes: 2D Gaussian Splatting's in a .2dgs, and GStex's in a .gstex. Each is a zip of <kind>.json, which says how many
+// there are and what the steps of their values are, splats.bin, a .gstex's textures.bin, and then harmonics.bin. The README says what's in them. They're
+// drawn in their base colors as soon as those are in.
+void loadFlat(ByteSource &source, const std::string &kind, Sink &sink)
+{
+    const bool textured = kind == "gstex";
+    const std::string header = kind + ".json";
+    size_t texels = 0;
+    double texelStep = 0;
     const double t0 = nowMs();
     const std::string &name = source.name;
     ZipReader zip(source);
@@ -138,20 +183,20 @@ void load2dgs(ByteSource &source, Sink &sink)
     const auto part = [&](const std::string &file, size_t bytesEach) {
         Bytes bytes = zip.gather();
         sink.check();
-        if (n == 0) throw std::runtime_error(name + " has " + file + " before its 2dgs.json");
+        if (n == 0) throw std::runtime_error(name + " has " + file + " before its " + header);
         if (bytes.size() != n * bytesEach) throw std::runtime_error(name + "'s " + file + format(" has %zu bytes, not the %zu of its %zu splats", bytes.size(), n * bytesEach, n));
         return bytes;
     };
     Rows rows;
     Task<std::shared_ptr<Bvh>> tree;
-    bool drawn = false, colored = false;
+    bool drawn = false, colored = false, painted = false;
     while (zip.next()) {
         const std::string file = zip.file;
-        if (file == "2dgs.json") {
+        if (file == header) {
             const Bytes bytes = zip.gather();
-            const rapidjson::Document d = parseJson(bytes, name + "'s 2dgs.json");
-            if (text(d, "format") != "2dgs") throw std::runtime_error(name + " isn't a .2dgs");
-            if (const uint64_t version = whole(d, "version"); version != 1) throw std::runtime_error(name + format(" is .2dgs version %llu; this viewer reads version 1", static_cast<unsigned long long>(version)));
+            const rapidjson::Document d = parseJson(bytes, name + "'s " + header);
+            if (text(d, "format") != kind) throw std::runtime_error(name + " isn't a ." + kind);
+            if (const uint64_t version = whole(d, "version"); version != 1) throw std::runtime_error(name + " is ." + kind + format(" version %llu; this viewer reads version 1", static_cast<unsigned long long>(version)));
             const uint64_t count = whole(d, "splats"), given = whole(d, "degree");
             if (count == 0) throw std::runtime_error(name + " has no splats");
             if (count > UINT32_MAX / 256) throw std::runtime_error(name + format(" has %llu splats, more than this viewer can draw", static_cast<unsigned long long>(count)));
@@ -162,6 +207,11 @@ void load2dgs(ByteSource &source, Sink &sink)
             sizeLow = number(sizes, "low"), sizeStep = number(sizes, "step");
             if (!numbers(steps, given)) throw std::runtime_error(name + "'s harmonicSteps needs a number for each degree");
             for (uint32_t k = 0; k < given; k++) harmonicSteps[k] = steps[k].GetDouble();
+            if (textured) {
+                const uint64_t has = whole(d, "texels");
+                if (has < count || has > INT32_MAX / 2) throw std::runtime_error(name + format(" says it has %llu texels", static_cast<unsigned long long>(has)));
+                texels = has, texelStep = number(d, "texelStep");
+            }
             n = count, degree = int(given);
         } else if (file == "splats.bin") {
             const Bytes b = part(file, 25);
@@ -176,6 +226,8 @@ void load2dgs(ByteSource &source, Sink &sink)
                     places[i * 3 + a] = double(sum) * positionStep;
                 }
             }
+            Rows about = {{"Format", textured ? "GStex (.gstex version 1)" : "2D Gaussian Splatting (.2dgs version 1)"}, {"Harmonics", format("degree %d", degree)}};
+            if (textured) about.insert(about.begin() + 1, {"Texels", grouped(texels)});
             auto scene = packGaussians(name, size_t(source.total ? source.total : source.got), n, [&](size_t i) {
                 Gaussian g{};
                 for (size_t c = 0; c < 3; c++) {
@@ -196,13 +248,22 @@ void load2dgs(ByteSource &source, Sink &sink)
                 }
                 g.rot[largest] = std::sqrt(std::max(0.0, 1 - squares));
                 return g;
-            }, {{"Format", "2D Gaussian Splatting (.2dgs version 1)"}, {"Harmonics", format("degree %d", degree)}}, t0, true);
+            }, about, t0, true);
             rows = scene->rows;
             sink.check();
             tree = Task<std::shared_ptr<Bvh>>([scene, &sink] { return buildBvh(*scene, scene->capacity, [&sink] { sink.check(); }); });
             sink.begin(scene);
             drawn = true;
-            if (degree > 0) sink.stage("Adding the colors that change with the view", 0.5);
+            if (textured) sink.stage("Adding the textures", 0.5);
+            else if (degree > 0) sink.stage("Adding the colors that change with the view", 0.5);
+        } else if (file == "textures.bin" && textured) {
+            if (!drawn) throw std::runtime_error(name + " has textures.bin before its splats.bin");
+            const Bytes b = zip.gather();
+            sink.check();
+            const size_t needs = n * 8 + texels * 6;
+            if (b.size() != needs) throw std::runtime_error(name + format("'s textures.bin has %zu bytes, not the %zu of its %zu splats", b.size(), needs, n) + format(" and %zu texels", texels));
+            sink.splatTextures(unpackTextures(name, b, n, texels, texelStep));
+            painted = true;
         } else if (file == "harmonics.bin" && degree > 0) {
             if (!drawn) throw std::runtime_error(name + " has harmonics.bin before its splats.bin");
             const Bytes b = part(file, size_t((degree + 1) * (degree + 1) - 1) * 3);
@@ -212,7 +273,8 @@ void load2dgs(ByteSource &source, Sink &sink)
             colored = true;
         }
     }
-    if (!drawn) throw std::runtime_error(name + (n ? " has no splats.bin" : " has no 2dgs.json"));
+    if (!drawn) throw std::runtime_error(name + " has no " + (n ? "splats.bin" : header));
+    if (textured && !painted) throw std::runtime_error(name + " has no textures.bin");
     if (degree > 0 && !colored) throw std::runtime_error(name + " has no harmonics.bin");
     const double decoded = nowMs() - t0;
     sink.tree(tree.get());

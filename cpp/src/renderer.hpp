@@ -29,6 +29,8 @@ class Renderer
     void addOver(uint32_t layer, uint32_t width, uint32_t height, const GpuBuffer &texels);
     // The Gaussians' harmonics, in place of those they had.
     void setSplatHarmonics(const GpuBuffer &halves, size_t bytes);
+    // Flat Gaussians' textures, as Sink::splatTextures() has them: they're drawn as GStex draws them from then on.
+    void setSplatTextures(const GpuBuffer &texels, size_t bytes);
     // All n of the quads' or Gaussians' centers, by the leaves of the tree that `visible` in what's drawn is about.
     void setLeaves(const GpuBuffer &centers, uint32_t n);
     // Another of an OpenVDB file's grids, in place of the one it draws. Throws if the card can't take it.

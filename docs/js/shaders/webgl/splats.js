@@ -1,4 +1,5 @@
 // Gaussians. With FLAT, 2D Gaussian Splatting's: discs that fade from their centers, each drawn where a pixel's ray crosses its plane.
+// With TEXTURED too, GStex's: 2DGS's, with a texture each in place of the base color.
 "use strict";
 Shaders["gl-splat-vertex"] = `
 uniform sampler2D uSplat;  // 4 texels a Gaussian: center and opacity; covariance xx xy xz yy; yz zz and normal x y; base color and normal z.
@@ -18,6 +19,11 @@ in uint aId;
 flat out vec2 vMean;       // the center, in pixels numbered from the top left, whole numbers at their centers
 #ifdef FLAT
 flat out vec3 vAcross, vDown, vCenter; // the axes over their lengths' squares, and the center, in the camera's space
+#ifdef TEXTURED
+uniform usampler2D uTexels; // each splat's first texel and how many it has along its first axis, one splat more, then the texels: 3 half floats each
+flat out ivec3 vTexture;    // its first texel, and how many there are along its first axis and its second
+uvec2 fetchTexel(int i) { return texelFetch(uTexels, ivec2(i % uDataWidth, i / uDataWidth), 0).xy; }
+#endif
 #else
 flat out vec3 vConic;      // the inverse of the 2D covariance: xx, xy, yy
 #endif
@@ -38,7 +44,25 @@ void main() {
 #endif
   vec4 a0 = fetch(base), a1 = fetch(base + 1), a2 = fetch(base + 2), a3 = fetch(base + 3);
   vec3 t = uR * a0.xyz + uT;
-#ifdef FLAT
+#ifdef TEXTURED
+  // GStex's own way (its get_aabb_2d): the box of the texture's corners, where those that are behind the camera are brought right before it. It fills the
+  // 16-pixel tiles that the box touches, so that most splats show as far out as they have an alpha of 1/255, which is how far these go.
+  if (t.z <= Near) { cull(); return; }
+  vec3 across = uR * a1.xyz, down = uR * vec3(a1.w, a2.xy);
+  vMean = t.xy / t.z * uLens.xy + uLens.zw - 0.5;
+  vec2 low = vMean - TexturedReach * FlatLeast, high = vMean + TexturedReach * FlatLeast;
+  for (int k = 0; k < 4; k++) {
+    vec3 corner = t + TexturedReach * ((k & 1) != 0 ? across : -across) + TexturedReach * ((k & 2) != 0 ? down : -down);
+    vec2 place = corner.xy / max(corner.z, Near) * uLens.xy + uLens.zw - 0.5;
+    low = min(low, place);
+    high = max(high, place);
+  }
+  vAcross = across / dot(across, across);
+  vDown = down / dot(down, down);
+  vCenter = t;
+  uvec2 own = fetchTexel(id), after = fetchTexel(id + 1);
+  vTexture = ivec3(own.x, own.y, (after.x - own.x) / max(own.y, 1u));
+#elif defined(FLAT)
   // 2DGS's own way (its rasterizer's compute_aabb), but around where the center is in the picture, which floats have more digits for: the box
   // of the disc's outline 3 deviations out, as an ellipse in the picture, whose middle isn't the center's.
   if (t.z <= FlatNear) { cull(); return; }
@@ -73,7 +97,9 @@ void main() {
   float mid = 0.5 * (a + c), radius = ceil(3.0 * sqrt(mid + sqrt(max(0.1, mid * mid - det))));
   vMean = vec2(fx * t.x / t.z + uLens.z - 0.5, fy * t.y / t.z + uLens.w - 0.5);
 #endif
+#ifndef TEXTURED
   vec2 low = vMean - radius, high = vMean + radius;
+#endif
   if (high.x < -0.5 || high.y < -0.5 || low.x > uSize.x || low.y > uSize.y) { cull(); return; }
   vOpacity = a0.w * uOpacity;
   vDepth = t.z;
@@ -81,7 +107,11 @@ void main() {
   if (dot(normal, uEye - a0.xyz) < 0.0) normal = -normal;
   vNormal = normal;
   vNormalCamera = uR * normal; // a flat one's plane, too
+#ifdef TEXTURED
+  vec3 color = vec3(0.0); // what the view adds to the texture's
+#else
   vec3 color = a3.rgb;
+#endif
   if (uBases > 1) {
     float Y[16], h[48];
     shBasis(normalize(a0.xyz - uEye), Y);
@@ -99,7 +129,11 @@ void main() {
       color += vec3(h[(b - 1) * 3], h[(b - 1) * 3 + 1], h[(b - 1) * 3 + 2]) * Y[b];
     }
   }
+#ifdef TEXTURED
+  vColor = color;
+#else
   vColor = max(color, 0.0);
+#endif
 #ifdef FLAT
   low = clamp(low, vec2(-1.0), uSize + 1.0); // one that reaches past the camera can have any size
   high = clamp(high, vec2(-1.0), uSize + 1.0);
@@ -117,6 +151,17 @@ uniform float uLineWidth;  // the wireframe's width, in world units
 flat in vec2 vMean;
 #ifdef FLAT
 flat in vec3 vAcross, vDown, vCenter;
+#ifdef TEXTURED
+uniform usampler2D uTexels;
+uniform int uDataWidth;
+flat in ivec3 vTexture;
+uvec2 fetchTexel(int i) { return texelFetch(uTexels, ivec2(i % uDataWidth, i / uDataWidth), 0).xy; }
+#endif
+#ifdef TEXTURED
+const float NearestFlat = Near;
+#else
+const float NearestFlat = FlatNear;
+#endif
 #else
 flat in vec3 vConic;
 #endif
@@ -127,13 +172,30 @@ flat in float vOwn;
 #endif
 out vec4 outColor;
 
+#ifdef TEXTURED
+vec3 texel(int along, int across) {
+  uvec2 q = fetchTexel(vTexture.x + along * vTexture.z + across);
+  return vec3(unpackHalf2x16(q.x), unpackHalf2x16(q.y).x);
+}
+// The texture's color at a place in the splat, in deviations from its center: it goes 3 out, and past that its edge goes on. A texel's color is at
+// its first corner, not in its middle, as GStex has it.
+vec3 textureAt(vec2 place) {
+  ivec2 most = vTexture.yz - 1;
+  vec2 at = clamp(0.5 + place / 6.0, 0.0, 1.0) * vec2(vTexture.yz);
+  ivec2 a = ivec2(at), b = min(a + 1, most);
+  vec2 part = at - vec2(a);
+  a = min(a, most);
+  return mix(mix(texel(a.x, a.y), texel(a.x, b.y), part.y), mix(texel(b.x, a.y), texel(b.x, b.y), part.y), part.x);
+}
+#endif
+
 void main() {
   vec2 p = vec2(gl_FragCoord.x - 0.5, uSize.y - gl_FragCoord.y - 0.5), d = vMean - p;
 #ifdef FLAT
   // Where the pixel's ray crosses the disc's plane, in deviations from its center. At least one that's FlatLeast of a pixel wide shows, as 2DGS has it.
   vec3 ray = vec3((p + 0.5 - uLens.zw) / uLens.xy, 1.0);
   float depth = dot(vNormalCamera, vCenter) / dot(vNormalCamera, ray);
-  if (!(depth >= FlatNear)) discard;
+  if (!(depth >= NearestFlat)) discard;
   vec3 from = ray * depth - vCenter;
   float u = dot(from, vAcross), v = dot(from, vDown), away = u * u + v * v, least = dot(d, d) / (FlatLeast * FlatLeast);
   float power = -0.5 * (away < least ? away : least), most = 0.99;
@@ -147,7 +209,11 @@ void main() {
   if (uMode == 1) color = matcap(normalize(vNormalCamera));
   else if (uMode == 2) color = 0.5 + 0.5 * normalize(vNormal);
   else if (uMode == 3) color = turbo(1.0 - (depth - uDepthRange.x) / max(uDepthRange.y - uDepthRange.x, 1e-9));
+#ifdef TEXTURED
+  else color = vColor + textureAt(vec2(u, v));
+#else
   else color = vColor;
+#endif
 #ifdef LAYER
   color = ShadeColor;
 #endif
