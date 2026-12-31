@@ -82,7 +82,7 @@ function draw(quality = FullQuality, still = true) {
     uvCells: meshlets && s.hasUvs && settings.uvGrid ? settings.uvCells : 0,
     R, T, eye, lens, W, H, background: settings.background, mode, outline: settings.outline && !(meshlets && s.hasUvs && settings.uvGrid),
     partial: soup && s.partial, cells: soup && settings.cells, blend: soup && s.blend && !quality.plain, overflow: settings.overflow && !quality.plain, opacity: settings.opacity, blur: settings.blur,
-    sigma: soup ? s.sigma : 1, exponent: soup ? s.exponent : 2, beyond: soup ? s.beyond : 0, j: soup ? s.j : [1, 1, 1],
+    sigma: soup ? s.sigma : 1, exponent: soup ? s.exponent : 2, centered: soup && s.centered, beyond: soup ? s.beyond : 0, j: soup ? s.j : [1, 1, 1],
     bases: s && settings.harmonics && !quality.opaque && !quality.plain ? (Math.min(settings.degree, s.shDegree) + 1) ** 2 : 1, shTexels: s && s.shTexels || 0,
     depthRange: s && mode === 3 ? depthRange(s, R, T) : soup && mode === QuadViews.area ? areaRange(s) : [0, 1],
     linePixels: 2 * W / (canvas.clientWidth || W), // 2 of the page's pixels

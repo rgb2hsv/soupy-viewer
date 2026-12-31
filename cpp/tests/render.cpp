@@ -1229,6 +1229,52 @@ void surfels(Gpu &gpu, const Folder &folder)
 }
 } // namespace
 
+// Quads fade across their edges where their file says they were trained to, and from there on where it doesn't: tests/centered-edges.mjs has more.
+void centeredEdges(Gpu &gpu, const Folder &folder)
+{
+    Viewer v(gpu, "");
+    v.settings.fill = v.settings.seams = 0;
+    v.settings.normalize = false;
+    constexpr int W = 240, H = 180;
+    constexpr double x0 = -0.703, x1 = 0.6, y0 = -0.5, y1 = 0.4;
+    const auto file = [&](const std::string &name, const std::string &property, const std::string &value) {
+        std::ostringstream s;
+        s << "ply\nformat ascii 1.0\nelement soup_info 1\n";
+        for (const char *k : {"grid", "grid_sides", "sh_degree", "exponent", "grid_reach", "scene_units", "step"}) s << "property float " << k << "\n";
+        s << property << "element polygon 1\n";
+        for (int k = 0; k < 4; k++) for (const char c : {'x', 'y', 'z'}) s << "property float " << c << k << "\n";
+        s << "property float log_sigma\nproperty float opacity\nproperty float f_dc_0\nproperty float f_dc_1\nproperty float f_dc_2\nend_header\n1 1 0 2 0 1 0" << value << "\n";
+        for (const auto &[x, y] : {std::pair{x0, y0}, {x1, y0}, {x1, y1}, {x0, y1}}) s << x << " " << y << " 0 ";
+        s << "-11.5 12";
+        for (int c = 0; c < 3; c++) s << " " << 0.5 / 0.28209479177387814;
+        s << "\n";
+        const std::string error = opened(v, gpu, folder.write(name, s.str()));
+        v.setBox(W, H, 1);
+        v.lookFrom({1, 0, 0, 0, 0, 0, 4, 400, 400, W / 2.0, H / 2.0, double(W), double(H)}); // 100 pixels a unit
+        return check(error.empty(), name + " opens", error);
+    };
+    Image pictures[2];
+    for (const bool centered : {false, true}) {
+        if (!file(centered ? "centered.ply" : "plain.ply", centered ? "property int centered_edges\n" : "", centered ? " 1" : "")) return;
+        const Image i = pictures[centered] = v.snapshot();
+        double worst = 0, sum = 0;
+        for (int y = 0; y < H; y++) for (int x = 0; x < W; x++) {
+            const double across = std::min(x + 0.5 - W / 2.0 - x0 * 100, W / 2.0 + x1 * 100 - x - 0.5), down = std::min(y + 0.5 - H / 2.0 - y0 * 100, H / 2.0 + y1 * 100 - y - 0.5);
+            const bool inside = std::min(across, down) >= 0;
+            const double u = (inside ? std::min(across, down) : -std::hypot(std::min(across, 0.0), std::min(down, 0.0))) / std::sqrt(0.3);
+            const double alpha = !inside && 0.5 * u * u > 4.5 ? 0 : centered ? 0.5 * std::erfc(-u / std::sqrt(2.0)) : inside ? 1 : -std::expm1(-12 * std::exp(-0.5 * u * u));
+            const double shown = i.pixels[size_t(y * W + x) * 4];
+            worst = std::max(worst, std::abs(shown - 255 * alpha)), sum += shown / 255;
+        }
+        const double share = sum / ((x1 - x0) * (y1 - y0) * 1e4);
+        check(worst < 3, centered ? "a quad fades across its edges as in the trainer" : "and from its edges on without it", format("%.2f of 255 off", worst));
+        check(centered ? std::abs(share - 1) < 0.005 : share > 1.03, centered ? "so it covers its own area" : "so it covers more than its own area", format("%.3f of it", share));
+        bool said = false;
+        for (const auto &[key, value] : v.scene ? v.scene->rows : Rows{}) said |= key == "Falloff" && (value == "centered on the edges") == centered;
+        check(said, "the file's rows say which", centered ? "centered" : "not centered");
+    }
+}
+
 // Quads whose cells keep a size of their own, with a color at each cell's center (tests/cells.mjs has the same quads, and looks at all of their pixels).
 void cells(Gpu &gpu)
 {
@@ -1302,5 +1348,6 @@ int main()
     textures(*gpu, folder);
     surfels(*gpu, folder);
     cells(*gpu);
+    centeredEdges(*gpu, folder);
     return report("render");
 }

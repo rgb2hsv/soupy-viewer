@@ -1212,7 +1212,7 @@ void Viewer::draw(const Quality &quality, std::function<void(double)> done, bool
     v.overflow = settings.overflow && !quality.plain;
     v.opacity = settings.opacity;
     v.blur = settings.blur;
-    if (soup) v.sigma = s->sigma, v.exponent = s->exponent, v.beyond = s->beyond, v.j = s->j;
+    if (soup) v.sigma = s->sigma, v.exponent = s->exponent, v.centered = s->centered, v.beyond = s->beyond, v.j = s->j;
     const int degree = s && settings.harmonics && !quality.opaque && !quality.plain ? std::min(settings.degree, s->shDegree) : 0;
     v.bases = (degree + 1) * (degree + 1);
     v.shTexels = s && s->kind == Kind::Splats ? s->shTexels : 0;

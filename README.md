@@ -29,7 +29,7 @@ A `.zsoup` is drawn as it downloads, under a see-through progress box:
   and cover the most.
 - Their view-dependent color and their colors past 0 to 1 come last.
 
-That's versions 5 to 7, whose parts are in this order. Versions 3 and 4 open the same way, but all their quads and harmonics come
+That's versions 5 to 8, whose parts are in this order. Versions 3 and 4 open the same way, but all their quads and harmonics come
 before the first page, so they show later. If the download breaks off, the page says so and keeps what came. Opening another file
 stops it. `node tests/stream.mjs` checks all this.
 
@@ -119,12 +119,12 @@ with the garden, unless the URL has a `file` or `cameras`: its qsoup, a download
 Colors blend between the centers of a quad's cells if its file says it was trained that way (`grid_blend` in a PLY's
 `soup_info`, `blendCells` in a .zsoup). Otherwise each cell is a rectangle of one color.
 
-Cells either divide their quad evenly, as many along both its sides, or keep a size of their own, whatever the quad's (version 7 of the
-.zsoup, version 15 of the PLY). Then a side has rows and columns of them, its edges can be anywhere in the outer ones, and the file says where its center
+Cells either divide their quad evenly, as many along both its sides, or keep a size of their own, whatever the quad's (from version 7 of the
+.zsoup and version 15 of the PLY on). Then a side has rows and columns of them, its edges can be anywhere in the outer ones, and the file says where its center
 is among them (`texel_u_k`, `texel_v_k`, `center_u_k` and `center_v_k` for side k in a PLY). `node tests/cells.mjs` checks these in Chrome, with WebGL2 and WebGPU.
 
 A quad can also have a grid of opacities for its texels, the same for both its sides (`texel_side` and `texel_opacity` in a PLY,
-versions 6 and 7 of the .zsoup). Each is 0, 1/3, 2/3 or 1; they blend between the texels' centers and multiply the quad's own opacity. A quad
+from version 6 of the .zsoup on). Each is 0, 1/3, 2/3 or 1; they blend between the texels' centers and multiply the quad's own opacity. A quad
 without one has its own opacity all over.
 
 Shading lists what the open scene has something to show for, and goes back to Color with each new scene (Matcap for meshes and points
@@ -156,7 +156,12 @@ canvas's pixels as its file says (`picture_blur` in a PLY's `soup_info`, `pictur
 aren't blurred, nor are the other shadings, or quads with their outlines or cells drawn. It needs WebGPU, or WebGL2 with float
 targets.
 
-`node tests/fill-gaps.mjs`, `node tests/blend-seams.mjs`, `node tests/blend-texels.mjs`, `node tests/picture-blur.mjs` and `node tests/blend-normals.mjs` check these in Chrome, with WebGL2 and WebGPU (Node 22 or later).
+Version 16 of the PLY and version 8 of the .zsoup have to say whether the soup was trained with centered edges (`centered_edges` in a PLY's
+`soup_info`, `centeredEdges` in a .zsoup), and don't open if they don't. Earlier ones weren't. With them, quads
+fade half on each side of their edges, so a solid one covers its own area. Without them, they start to fade at their edges, and reach
+about a pixel past them.
+
+`node tests/fill-gaps.mjs`, `node tests/blend-seams.mjs`, `node tests/blend-texels.mjs`, `node tests/picture-blur.mjs`, `node tests/centered-edges.mjs` and `node tests/blend-normals.mjs` check these in Chrome, with WebGL2 and WebGPU (Node 22 or later).
 
 ## Culling
 

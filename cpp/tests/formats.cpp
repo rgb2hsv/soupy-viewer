@@ -344,6 +344,20 @@ int main()
     check(has(fails(bytesOf("ply\nformat ascii 1.0\nelement vertex 0\nproperty float x\nend_header\n"), "none.ply"), "no vertices"), "a PLY of nothing says so");
     check(has(fails(bytesOf(TrianglePly.substr(0, TrianglePly.size() - 8)), "short.ply"), "ends before"), "a short PLY says so");
 
+    // The newest soups have to say whether their edges are centered.
+    const auto soup = [&](const std::string &properties, const std::string &values) {
+        std::string s = "ply\nformat ascii 1.0\nelement soup_info 1\n";
+        for (const char *k : {"grid", "grid_sides", "sh_degree", "exponent", "grid_reach", "scene_units", "step"}) s += std::string("property float ") + k + "\n";
+        s += properties + "element polygon 1\n";
+        for (int k = 0; k < 4; k++) for (const char c : {'x', 'y', 'z'}) s += std::string("property float ") + c + std::to_string(k) + "\n";
+        return bytesOf(s + "property float log_sigma\nproperty float opacity\nproperty float f_dc_0\nproperty float f_dc_1\nproperty float f_dc_2\nend_header\n1 1 0 2 0 1 0" + values + "\n0 0 0 1 0 0 1 1 0 0 1 0 -5 1 1 1 1\n");
+    };
+    const std::string version = "property int format_version\n", edges = "property int centered_edges\n";
+    check(has(fails(soup(version, " 16"), "new.ply"), "centered_edges"), "version 16 of the PLY has to say whether its edges are centered", fails(soup(version, " 16"), "new.ply"));
+    check(has(fails(soup(version + edges, " 16 2"), "new.ply"), "centered_edges"), "with 0 or 1");
+    for (const char *value : {" 16 0", " 16 1"}) check(fails(soup(version + edges, value), "new.ply").empty(), "and then it opens", fails(soup(version + edges, value), "new.ply"));
+    check(fails(soup(version, " 15"), "old.ply").empty(), "version 15 doesn't");
+
     // Cut short, or with a byte changed: an error that says so, or a scene, but nothing worse.
     Random random;
     for (const auto &[name, bytes] : files) {

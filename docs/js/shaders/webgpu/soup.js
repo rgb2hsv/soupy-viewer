@@ -109,7 +109,9 @@ fn vertexMain(@builtin(vertex_index) vertex: u32, @builtin(instance_index) insta
   let focalSigma = sigma * 0.5 * (V.lens.x + V.lens.y);
   let wide = sqrt(focalSigma * focalSigma / (z * z) + V.shape.x);
   let k = select(V.j.xy, vec2f(0.5 * SmoothReach, 0.15 * SmoothReach * SmoothReach), V.size.w == 0.0);
-  let peak = total / (area + perimeter2 * wide * k.x + 2.0 * Pi * k.y * wide * wide);
+  var covers = area + perimeter2 * wide * k.x + 2.0 * Pi * k.y * wide * wide;
+  if (V.wire.w > 0.0) { covers = centeredMass(area, perimeter2, wide); }
+  let peak = total / covers;
   o.shape = vec2f(peak * tau0, focalSigma);
 
   var low = vec2f(1e30);
@@ -260,12 +262,17 @@ fn quadColor(i: Out) -> vec4f {
     if (d2 < best) { best = d2; bestT = t; edge = k; }
     if (e.x * q.y - e.y * q.x < 0.0) { inside = false; }
   }
+  let centered = V.wire.w > 0.0; // a share of the quad's opacity falls across its edges then, half of it there: the trainer's polygonSplat
   var tau = i.shape.x;
-  if (!inside) {
+  var covered = 1.0;
+  if (centered || !inside) {
     let inverse = mix(corners[edge].z, corners[(edge + 1) % 4].z, bestT);
     let w0 = i.shape.y * inverse;
     let u2 = best / (w0 * w0 + V.shape.x);
-    if (V.size.w == 0.0) {
+    if (centered) {
+      if (!inside && 0.5 * u2 > Cutoff) { discard; }
+      covered = normalCdf(select(-sqrt(u2), sqrt(u2), inside));
+    } else if (V.size.w == 0.0) {
       let x = sqrt(u2) / SmoothReach;
       if (x >= 1.0) { discard; }
       tau *= 1.0 - x * x * (3.0 - 2.0 * x);
@@ -278,7 +285,7 @@ fn quadColor(i: Out) -> vec4f {
   }
   let mode = u32(V.j.w);
   let share = texelOpacity(i.opacities.xy, across);
-  var alpha = -expm1(-tau) * select(share, 1.0, mode == 8u); // its view shows the texels that are clear too
+  var alpha = -expm1(-tau) * covered * select(share, 1.0, mode == 8u); // its view shows the texels that are clear too
 
   var color: vec3f;
   var varies = false; // from pixel to pixel

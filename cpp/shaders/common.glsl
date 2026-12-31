@@ -12,7 +12,7 @@ layout(std140, set = 0, binding = 0) uniform View {
   float lineWidth, pointRadius, pointShape, linePixels;
   float meshletWidth, uvCells, dithered, environmentAt; // whether models' see-through parts are dithered, and where a model's environment is in its pose, or for how many quads there's room before their cells' sizes, or 0
   vec4 background;             // and whether to normalize
-  vec4 wire;                   // the lines' color
+  vec4 wire;                   // the lines' color, and whether quads' edges are centered
 } V;
 #define uR transpose(mat3(V.right.xyz, V.down.xyz, V.forward.xyz))
 #define uT V.translation.xyz
@@ -48,6 +48,7 @@ layout(std140, set = 0, binding = 0) uniform View {
 #define uEnvironmentAt int(V.environmentAt)
 #define uLattice int(V.environmentAt)
 #define uWireColor V.wire.rgb
+#define uCentered (V.wire.w > 0.0)
 #define uNormalize (V.background.w > 0.0)
 
 const float Pi = 3.141592653589793, Near = 0.01, Cutoff = 4.5;
@@ -71,6 +72,21 @@ float randomDither(vec2 p, float own) {
   return fract((q.x + q.y) * q.z);
 }
 float expm1(float x) { return abs(x) < 1e-4 ? x + 0.5 * x * x : exp(x) - 1.0; }
+// The normal distribution up to x, and its density: the trainer's splatCdf() and splatPdf(). Off by at most 1e-7 (Abramowitz and Stegun, 7.1.26).
+float normalPdf(float x) { return 0.3989422804 * exp(-0.5 * x * x); }
+float normalCdf(float x) {
+  float t = 1.0 / (1.0 + 0.2316418882 * abs(x));
+  float past = 0.5 * exp(-0.5 * x * x) * t * (0.254829592 + t * (-0.284496736 + t * (1.421413741 + t * (-1.453152027 + t * 1.061405429))));
+  return x > 0.0 ? 1.0 - past : past;
+}
+// How many pixels a quad with centered edges covers, in all, at a peak of 1: the trainer's centeredSplatMass().
+float centeredMass(float area, float perimeter, float w) {
+  float tails = 0.3989422804 * perimeter * w + 0.5 * Pi * w * w;
+  if (!(perimeter > 0.0) || !(area > 0.0)) return tails;
+  float r = 2.0 * area / perimeter, q = r / w, below = normalCdf(-q), density = normalPdf(q);
+  float g0 = r * below + w * (0.3989422804 - density), g1 = 0.5 * r * r * below + 0.5 * w * w * (0.5 - below - q * density);
+  return area - perimeter * g0 + perimeter / r * g1 + tails;
+}
 
 // The basis, signs and order of 3DGS, for a unit direction from the eye.
 void shBasis(vec3 d, out float Y[16]) {

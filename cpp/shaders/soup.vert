@@ -98,7 +98,7 @@ void main() {
   float focalSigma = uSigma * 0.5 * (uLens.x + uLens.y);
   float wide = sqrt(focalSigma * focalSigma / (z * z) + uBlur);
   vec2 k = uExponent == 0.0 ? vec2(0.5 * SmoothReach, 0.15 * SmoothReach * SmoothReach) : uJ.xy;
-  float peak = total / (area + perimeter2 * wide * k.x + 2.0 * Pi * k.y * wide * wide);
+  float peak = total / (uCentered ? centeredMass(area, perimeter2, wide) : area + perimeter2 * wide * k.x + 2.0 * Pi * k.y * wide * wide);
   vShape = vec2(peak * tau0, focalSigma);
 
   vec2 low = vec2(1e30), high = vec2(-1e30);

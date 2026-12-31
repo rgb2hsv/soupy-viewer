@@ -14,7 +14,7 @@ struct View {
   line: vec4f,                               // the wireframe's width in world units, a point's radius, its shape (0 disc, 1 cone, 2 sphere, 3 surfel), the overlay's lines' width in pixels
   meshlet: vec4f,                            // the meshlets' outlines' width, the UV grid's cells a unit (each 0: off), whether a model's see-through parts are dithered, for how many springls there's room before their cells' sizes (0: they have none)
   background: vec4f,                         // and whether springls' colors are divided by how much they cover
-  wire: vec4f,                               // the wireframe's color
+  wire: vec4f,                               // the wireframe's color, and whether quads' edges are centered
 }
 
 const Near = 0.01;
@@ -39,6 +39,25 @@ fn randomDither(p: vec2f, own: f32) -> f32 {
   return fract((q.x + q.y) * q.z);
 }
 fn expm1(x: f32) -> f32 { if (abs(x) < 1e-4) { return x + 0.5 * x * x; } return exp(x) - 1.0; }
+// The normal distribution up to x, and its density: the trainer's splatCdf() and splatPdf(). Off by at most 1e-7 (Abramowitz and Stegun, 7.1.26).
+fn normalPdf(x: f32) -> f32 { return 0.3989422804 * exp(-0.5 * x * x); }
+fn normalCdf(x: f32) -> f32 {
+  let t = 1.0 / (1.0 + 0.2316418882 * abs(x));
+  let past = 0.5 * exp(-0.5 * x * x) * t * (0.254829592 + t * (-0.284496736 + t * (1.421413741 + t * (-1.453152027 + t * 1.061405429))));
+  return select(past, 1.0 - past, x > 0.0);
+}
+// How many pixels a quad with centered edges covers, in all, at a peak of 1: the trainer's centeredSplatMass().
+fn centeredMass(area: f32, perimeter: f32, w: f32) -> f32 {
+  let tails = 0.3989422804 * perimeter * w + 0.5 * Pi * w * w;
+  if (!(perimeter > 0.0) || !(area > 0.0)) { return tails; }
+  let r = 2.0 * area / perimeter;
+  let q = r / w;
+  let below = normalCdf(-q);
+  let density = normalPdf(q);
+  let g0 = r * below + w * (0.3989422804 - density);
+  let g1 = 0.5 * r * r * below + 0.5 * w * w * (0.5 - below - q * density);
+  return area - perimeter * g0 + perimeter / r * g1 + tails;
+}
 
 // The basis, signs and order of src/raster/fog/fog_sh.hpp (and 3DGS's), for a unit direction from the eye.
 fn shBasis(d: vec3f) -> array<f32, 16> {

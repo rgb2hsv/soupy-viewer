@@ -8,11 +8,11 @@ function springls3(x, bytes, count, sides) {
     sideSizes: bytes("sideSizes"), sideRows: bytes("sideSizes"), sideHarmonics: bytes("sideHarmonics"), sideTiles: array("sideTiles", Uint32Array) };
 }
 
-// Bytes a springl of versions 4 to 7 takes in each array, in the order a chunk has them.
+// Bytes a springl of versions 4 to 8 takes in each array, in the order a chunk has them.
 const springlArrays = (info, sides) => [["centers", 12], ["rotations", 8], ["sizes", 4], ["opacity", 1], ["sideSizes", sides], ["sideHarmonics", sides], ...(info.ownGrids ? [["gridSides", 1]] : []), ...(info.texelOpacity ? [["opacitySides", 1]] : []),
   ...(info.latticeTexels ? [["sideRows", sides], ["sideTexels", 2 * sides], ["sideCenters", 4 * sides]] : [])];
 
-// Versions 4 to 7's: sorted by place, in arrays whose bytes are in planes (every row's lowest byte of the first column, then the next bytes,
+// Versions 4 to 8's: sorted by place, in arrays whose bytes are in planes (every row's lowest byte of the first column, then the next bytes,
 // then the next column). Centers are differences of whole steps from the one before; a rectangle is a rotation and half its two sides'
 // lengths. `count` of them, bytes(key) an array's; `before` is what the ones before them came to, and goes on to the next.
 const beforeSpringls = () => ({ steps: new Uint32Array(3), tiles: new Uint32Array(256) });
@@ -47,7 +47,7 @@ function springls4(x, bytes, count, sides, before) {
       offsets[p * 6 + 3 + i] = u * across[i] - v * up[i];
     }
   }
-  // Tiles count up for each cell size. Version 7's sides have rows too, and the sizes of their cells, in quarters of an octave from texelUnit with 0 for
+  // Tiles count up for each cell size. Those of a constant size have rows too, and the sizes of their cells, in quarters of an octave from texelUnit with 0 for
   // cells that divide the springl evenly, and where its center is among them, in 1024ths of a cell from -1.
   const sideSizes = planes("sideSizes", Uint8Array, sides);
   const own = !!x.info.latticeTexels, sideRows = own ? planes("sideRows", Uint8Array, sides) : sideSizes;

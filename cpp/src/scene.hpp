@@ -70,6 +70,7 @@ struct Scene {
     uint32_t withHarmonics = 0;
     bool partial = false, blend = false, hasOpacities = false;
     double sigma = 1, beyond = 0, exponent = 2, pictureBlur = 0, overStep = 1.0 / 255;
+    bool centered = false; // its quads fade half on each side of their edges, not from there on
     std::array<double, 3> j{1, 1, 1};
     std::vector<Layer> layers;
     uint32_t atlasWidth = 1, atlasHeight = 1;

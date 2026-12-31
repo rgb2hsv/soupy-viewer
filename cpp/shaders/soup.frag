@@ -97,7 +97,8 @@ void main() {
   float l0 = length(vE0), l1 = length(vE1), s0 = dot(o, vE0) / l0, s1 = dot(o, vE1) / l1;
   float toEdge = min(min(s0, l0 - s0), min(s1, l1 - s1)), edgePixel = fwidth(toEdge);
 
-  // polygonSplat, without centered edges: peak inside, peak exp(-(t / w)^n / 2) at distance t outside, or a smoothstep for n = 0.
+  // polygonSplat: peak inside, peak exp(-(t / w)^n / 2) at distance t outside, or a smoothstep for n = 0. With centered edges, a share of the
+  // quad's opacity instead that falls across them, half of it there.
   vec3 corners[4] = vec3[4](vCorner[0], vCorner[1], vCorner[2], vCorner[3]); // picking among the inputs themselves by a number is slow on some cards
   float best = 1e30, bestT = 0.0;
   int edge = 0;
@@ -111,11 +112,14 @@ void main() {
     if (d2 < best) { best = d2; bestT = t; edge = k; }
     if (e.x * q.y - e.y * q.x < 0.0) inside = false;
   }
-  float tau = vShape.x;
-  if (!inside) {
+  float tau = vShape.x, covered = 1.0;
+  if (uCentered || !inside) {
     float inverse = mix(corners[edge].z, corners[(edge + 1) % 4].z, bestT);
     float w0 = vShape.y * inverse, u2 = best / (w0 * w0 + uBlur);
-    if (uExponent == 0.0) {
+    if (uCentered) {
+      if (!inside && 0.5 * u2 > Cutoff) discard;
+      covered = normalCdf(inside ? sqrt(u2) : -sqrt(u2));
+    } else if (uExponent == 0.0) {
       float x = sqrt(u2) / SmoothReach;
       if (x >= 1.0) discard;
       tau *= 1.0 - x * x * (3.0 - 2.0 * x);
@@ -126,7 +130,7 @@ void main() {
     }
   }
   // Its view shows the texels that are clear too.
-  float share = texelOpacity(across), alpha = -expm1(-tau) * (uMode == 8 ? 1.0 : share);
+  float share = texelOpacity(across), alpha = -expm1(-tau) * covered * (uMode == 8 ? 1.0 : share);
 
   vec3 color;
   bool varies = false; // from pixel to pixel

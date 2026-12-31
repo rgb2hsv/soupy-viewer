@@ -31,6 +31,10 @@ std::shared_ptr<Scene> loadSoupPly(ByteSpan bytes, const PlyHeader &header, doub
         const PlyColumn c = infoTable->col(n);
         return c ? c(0) : other;
     };
+    // Versions from 16 on have to say whether their edges are centered (see falloffOf()). Before it, they aren't.
+    const double formatVersion = info("format_version", 0), centeredEdges = info("centered_edges", -1);
+    if (formatVersion >= 16 && centeredEdges != 0 && centeredEdges != 1)
+        throw error(" doesn't say whether its edges are centered (centered_edges in soup_info), which version " + shortest(formatVersion) + " has to");
     if (infoTable->has("texture_size")) throw error(" is a textured soup: this viewer reads soups with grids of colors");
     const PlyTable &t = *tableOf("polygon");
     const size_t polygons = t.count, sides = info("grid_sides", 1) == 2 ? 2 : 1;
@@ -55,7 +59,7 @@ std::shared_ptr<Scene> loadSoupPly(ByteSpan bytes, const PlyHeader &header, doub
     // that stores nothing shows the other's cells, without harmonics (borrow[k] is the other's k, else -1).
     const size_t allSides = polygons * sides;
     std::vector<uint8_t> sideN(allSides);
-    // Version 15's cells keep a size of their own, so that a grid has rows (sideRows) and columns.
+    // From version 15 on, cells can keep a size of their own, so that a grid has rows (sideRows) and columns.
     std::vector<uint8_t> sideRows(allSides);
     const bool own = packed && t.has("texel_u_0");
     std::vector<float> lattice(own ? polygons * 8 : 0);
@@ -270,6 +274,7 @@ std::shared_ptr<Scene> loadSoupPly(ByteSpan bytes, const PlyHeader &header, doub
     s.blend = info("grid_blend", 0) == 1;
     s.pictureBlur = pictureBlurOf(info("picture_blur", 0));
     s.exponent = info("exponent", 2);
+    s.centered = centeredEdges == 1;
     s.j = fogMoments(s.exponent);
     s.overStep = 1 / OverSteps;
     s.shDegree = degree;
@@ -278,7 +283,7 @@ std::shared_ptr<Scene> loadSoupPly(ByteSpan bytes, const PlyHeader &header, doub
         {"Colors past 0–1", grouped(overflowCells) + " cells"}};
     if (!opacitySides.empty()) s.rows.push_back(opacityRow(opacitySides));
     s.rows.emplace_back("Sigma", precise(sigma, 3) + (high - low > 1e-4 ? " (mean: they differ)" : ""));
-    s.rows.emplace_back("Falloff", falloffOf(s.exponent));
+    s.rows.emplace_back("Falloff", falloffOf(s.exponent, s.centered));
     addPictureBlurRow(s.rows, s.pictureBlur);
     s.rows.emplace_back("Units", info("scene_units", -1) == 0 ? "COLMAP's" : "the scene's");
     s.rows.emplace_back("Training step", grouped(uint64_t(std::max(0.0, step))));
