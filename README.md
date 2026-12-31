@@ -29,7 +29,7 @@ A `.zsoup` is drawn as it downloads, under a see-through progress box:
   and cover the most.
 - Their view-dependent color and their colors past 0 to 1 come last.
 
-That's versions 5 to 8, whose parts are in this order. Versions 3 and 4 open the same way, but all their quads and harmonics come
+That's versions 5 to 9, whose parts are in this order. Versions 3 and 4 open the same way, but all their quads and harmonics come
 before the first page, so they show later. If the download breaks off, the page says so and keeps what came. Opening another file
 stops it. `node tests/stream.mjs` checks all this.
 
@@ -156,10 +156,13 @@ canvas's pixels as its file says (`picture_blur` in a PLY's `soup_info`, `pictur
 aren't blurred, nor are the other shadings, or quads with their outlines or cells drawn. It needs WebGPU, or WebGL2 with float
 targets.
 
-Version 16 of the PLY and version 8 of the .zsoup have to say whether the soup was trained with centered edges (`centered_edges` in a PLY's
+From version 16 of the PLY and version 8 of the .zsoup on, files have to say whether the soup was trained with centered edges (`centered_edges` in a PLY's
 `soup_info`, `centeredEdges` in a .zsoup), and don't open if they don't. Earlier ones weren't. With them, quads
 fade half on each side of their edges, so a solid one covers its own area. Without them, they start to fade at their edges, and reach
 about a pixel past them.
+
+How far they fade can be each quad's own (`log_sigma` in a PLY, a byte a quad from version 9 of the .zsoup on), so that thin quads can be
+sharper than the rest.
 
 `node tests/fill-gaps.mjs`, `node tests/blend-seams.mjs`, `node tests/blend-texels.mjs`, `node tests/picture-blur.mjs`, `node tests/centered-edges.mjs` and `node tests/blend-normals.mjs` check these in Chrome, with WebGL2 and WebGPU (Node 22 or later).
 

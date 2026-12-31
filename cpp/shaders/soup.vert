@@ -3,13 +3,13 @@
 #extension GL_EXT_samplerless_texture_functions : require
 #include "common.glsl"
 // Quads.
-layout(std430, set = 0, binding = 1) readonly buffer Poly { vec4 poly[]; };   // 6 a quad: center and tau0; offsets 0 and 1, and the rows of the front's and back's cells; front and back tiles; harmonic rows, and the grid of opacities' side and first word.
+layout(std430, set = 0, binding = 1) readonly buffer Poly { vec4 poly[]; };   // 6 a quad: center and tau0; offsets 0 and 1, and the rows of the front's and back's cells (the front's with its fade past the point); front and back tiles; harmonic rows, and the grid of opacities' side and first word.
 // Then, after uLattice quads, 2 each if cells have sizes of their own: the front's and back's cells' width and height (0: they divide the quad evenly), and where its center is among them
 layout(std430, set = 0, binding = 2) readonly buffer Harmonics { vec4 sh[]; }; // 15 a side with harmonics: the rest of each basis (RGB)
 layout(std430, set = 0, binding = 3) readonly buffer Order { uint order[]; };
 
 layout(location = 0) flat out vec3 vCorner[4];  // pixel x, y and 1 / depth, turning with a positive area
-layout(location = 4) flat out vec2 vShape;      // peak, width (the falloff's width in pixels, times the depth)
+layout(location = 4) flat out vec3 vShape;      // peak, width (the falloff's width in pixels, times the depth), and how far the grid goes past the edges
 layout(location = 5) flat out vec4 vTile;       // columns of cells, layer, texel x and y of the tile's corner
 layout(location = 6) flat out vec3 vSh;         // the harmonics' part of the color
 layout(location = 7) flat out ivec3 vOpacity;   // the cells along the grid of opacities, 0 for none, and its first word; and the rows of cells of colors
@@ -47,13 +47,16 @@ void main() {
   vec4 rows = fetch(base + 5);
   float row = back ? rows.y : rows.x;
   vTile = tile;
-  vOpacity = ivec3(rows.zw, fetch(base + (back ? 2 : 1)).w);
+  float down = floor(fetch(base + (back ? 2 : 1)).w);
+  vOpacity = ivec3(rows.zw, down);
+  // How far this one fades: what's past the front's whole rows says how many halvings from the most any does, 16 to 1.
+  float fades = exp2(-16.0 * fract(fetch(base + 1).w)), sigma = uSigma * fades, beyond = uBeyond * fades;
   // Cells that divide the widened rectangle evenly, or have a size of their own, with the quad's center at a place among them.
-  vGrid = vec4(max(tile.x, 1.0), max(fetch(base + (back ? 2 : 1)).w, 1.0), 0.0, 0.0);
+  vGrid = vec4(max(tile.x, 1.0), max(down, 1.0), 0.0, 0.0);
   if (uLattice > 0) {
     vec4 own = fetch(uLattice * 6 + int(order[gl_InstanceIndex]) * 2 + (back ? 1 : 0));
     if (own.x > 0.0) {
-      vec2 cells = (vec2(length(w[1] - w[0]), length(w[3] - w[0])) + 2.0 * uBeyond) / own.xy;
+      vec2 cells = (vec2(length(w[1] - w[0]), length(w[3] - w[0])) + 2.0 * beyond) / own.xy;
       vGrid = vec4(cells, own.zw - 0.5 * cells);
     }
   }
@@ -93,13 +96,13 @@ void main() {
   bool flip = area < 0.0;
   area = abs(area);
   float pixelScale = uLens.x * uLens.y * distance;
-  float edges = uSigma * (Pi * uJ.y * perimeter3 + 4.0 * Pi * uJ.z * uSigma) / (z * z * z);
+  float edges = sigma * (Pi * uJ.y * perimeter3 + 4.0 * Pi * uJ.z * sigma) / (z * z * z);
   float total = pixelScale * (face + edges / (2.0 * uJ.x));
-  float focalSigma = uSigma * 0.5 * (uLens.x + uLens.y);
+  float focalSigma = sigma * 0.5 * (uLens.x + uLens.y);
   float wide = sqrt(focalSigma * focalSigma / (z * z) + uBlur);
   vec2 k = uExponent == 0.0 ? vec2(0.5 * SmoothReach, 0.15 * SmoothReach * SmoothReach) : uJ.xy;
   float peak = total / (uCentered ? centeredMass(area, perimeter2, wide) : area + perimeter2 * wide * k.x + 2.0 * Pi * k.y * wide * wide);
-  vShape = vec2(peak * tau0, focalSigma);
+  vShape = vec3(peak * tau0, focalSigma, beyond);
 
   vec2 low = vec2(1e30), high = vec2(-1e30);
   float most = 0.0;

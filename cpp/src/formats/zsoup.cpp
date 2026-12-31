@@ -14,7 +14,8 @@
 // Drawn as it comes. A file of version 5 or later has everything in the order it's needed: the quads in chunks, the pages of their colors, then their
 // harmonics and colors past 0 to 1. Version 6 is for quads whose texels have opacities (opacities.hpp), which come before the harmonics.
 // Version 7 is for quads whose cells keep a size of their own, so that their grids have rows and columns, with or without opacities.
-// Version 8 is for all of those, and has to say whether their edges are centered (falloffOf()).
+// Version 8 is for all of those, and has to say whether their edges are centered (falloffOf()). In version 9 each quad has a number for how far its edges
+// fade; before, one is for all.
 // Versions 3 and 4 have one buffer before the pages, with all the quads first, then the rest.
 namespace soupy
 {
@@ -47,7 +48,7 @@ struct Atlas {
 struct Quads {
     size_t count = 0;
     std::vector<double> centers, offsets;
-    const uint8_t *opacity = nullptr, *opacitySides = nullptr;
+    const uint8_t *opacity = nullptr, *opacitySides = nullptr, *fades = nullptr;
     std::vector<uint8_t> sideSizes, sideHarmonics;
     std::vector<uint32_t> sideTiles;
     // For cells of a constant size: rows, and 2 each of the cells' sizes and where the quad's center is among them. Else as many rows as columns.
@@ -121,6 +122,7 @@ class Reader
     std::vector<uint8_t> sideSizes, sideRows, opacitySides;
     std::vector<std::array<int32_t, 3>> places; // of the sides' tiles, as place() has them
     size_t rows = 0, words = 0, opacityTexels = 0, harmonicsRow = 0;
+    uint8_t narrowest = 0; // of the fades
     bool hasOpacities = false;
     // What the quads before a chunk came to.
     std::array<uint32_t, 3> lastSteps{};
@@ -136,7 +138,7 @@ Reader::Reader(rapidjson::Document document, ByteSource &from, Sink &to) : doc(s
     if (const Json *extensions = member(doc, "extensions")) x = member(*extensions, Extension);
     if (!x) throw error(" has no compressed soup (it was written with no-extension): only its mesh, for other glTF viewers");
     const double v = number(*x, "version");
-    if (v != 3 && v != 4 && v != 5 && v != 6 && v != 7 && v != 8) throw error(" is a compressed soup of version " + shortest(v) + "; this viewer reads versions 3, 4, 5, 6, 7 and 8");
+    if (v != 3 && v != 4 && v != 5 && v != 6 && v != 7 && v != 8 && v != 9) throw error(" is a compressed soup of version " + shortest(v) + "; this viewer reads versions 3, 4, 5, 6, 7, 8 and 9");
     version = uint64_t(v);
     info = &need(*x, "info");
     polygons = size_t(whole(*x, "polygons"));
@@ -219,6 +221,7 @@ Reader::Reader(rapidjson::Document document, ByteSource &from, Sink &to) : doc(s
         if (truthy(*info, "ownGrids")) perQuad.emplace_back("gridSides", 1);
         if (texelOpacity) perQuad.emplace_back("opacitySides", 1);
         if (lattice) perQuad.insert(perQuad.end(), {{"sideRows", sides}, {"sideTexels", 2 * sides}, {"sideCenters", 4 * sides}});
+        if (version >= 9) perQuad.emplace_back("fades", 1);
     }
     for (const auto &[key, n] : perQuad) quadBytes += n;
     if (version >= 5) expect("springls", uint64_t(polygons) * quadBytes);
@@ -234,7 +237,7 @@ Reader::Reader(rapidjson::Document document, ByteSource &from, Sink &to) : doc(s
         if (!numbers(t, 3)) throw error("'s sceneTranslation isn't 3 numbers");
         shift = vec3(t);
     }
-    sigma = std::exp(number(*x, "logSigma")) * scale;
+    sigma = std::exp(number(*x, version >= 9 ? "fadeTop" : "logSigma")) * scale;
     exponent = number(*info, "exponent");
     scene = std::make_shared<Scene>();
     Scene &s = *scene;
@@ -330,7 +333,7 @@ Quads Reader::version3()
     return q;
 }
 
-// Versions 4 to 8's: sorted by place, in arrays whose bytes are in planes. Centers are differences of whole steps from the one before; a
+// Versions 4 to 9's: sorted by place, in arrays whose bytes are in planes. Centers are differences of whole steps from the one before; a
 // rectangle is a rotation and half its two sides' lengths. bytes(key) is an array's.
 Quads Reader::version4(size_t n, const std::function<const uint8_t *(const char *)> &bytes)
 {
@@ -373,6 +376,7 @@ Quads Reader::version4(size_t n, const std::function<const uint8_t *(const char 
     });
     q.opacity = bytes("opacity");
     q.opacitySides = texelOpacity ? bytes("opacitySides") : nullptr;
+    q.fades = version >= 9 ? bytes("fades") : nullptr;
     // Tiles count up for each cell size. Those of a constant size have rows too, and the sizes of their cells, in quarters of an octave from texelUnit with 0 for
     // cells that divide the quad evenly, and where its center is among them, in 1024ths of a cell from -1.
     q.sideSizes = planes<uint8_t>(bytes("sideSizes"), n, sides);
@@ -431,6 +435,8 @@ void Reader::addQuads(const Quads &q)
             }
             out[20 + s] = float(own[std::min(s, sides - 1)]);
         }
+        // From version 9 on, each has its own, in 16ths of a halving from the widest.
+        if (q.fades) out[7] += fadePart(q.fades[i] / 16.0), narrowest = std::max(narrowest, q.fades[i]);
     }
     count = from + q.count;
     if (texelOpacity && count == polygons && (opacityTexels + 3) / 4 != array("texelOpacities").bytes.size()) throw std::runtime_error("The soup's texelOpacities don't match its quads");
@@ -648,7 +654,7 @@ void Reader::finish()
     rowsNow.emplace_back("Harmonics", format("degree %d", scene->shDegree));
     rowsNow.emplace_back("Colors past 0–1", grouped(whole(*x, "overflowCells")) + " cells");
     if (texelOpacity) rowsNow.push_back(opacityRow(opacitySides));
-    rowsNow.emplace_back("Sigma", precise(sigma, 3));
+    rowsNow.emplace_back("Sigma", sigmaText(sigma * std::exp2(-narrowest / 16.0), sigma));
     rowsNow.emplace_back("Falloff", falloffOf(exponent, scene->centered));
     rowsNow.emplace_back("Training step", grouped(uint64_t(std::max(0.0, number(*info, "step", 0)))));
     sink.finished(std::move(rowsNow), -1, nowMs() - t0);

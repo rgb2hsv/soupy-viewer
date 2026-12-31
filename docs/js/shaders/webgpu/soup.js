@@ -15,7 +15,7 @@ struct Out {
   @location(1) @interpolate(flat) c1: vec3f,
   @location(2) @interpolate(flat) c2: vec3f,
   @location(3) @interpolate(flat) c3: vec3f,
-  @location(4) @interpolate(flat) shape: vec2f,
+  @location(4) @interpolate(flat) shape: vec3f, // peak, the falloff's width in pixels times the depth, and how far the grid goes past the edges
   @location(5) @interpolate(flat) tile: vec4f,
   @location(6) @interpolate(flat) harmonic: vec3f,
   @location(7) @interpolate(flat) p0: vec3f,
@@ -52,7 +52,10 @@ fn vertexMain(@builtin(vertex_index) vertex: u32, @builtin(instance_index) insta
   o.tile = select(poly[base + 3u], poly[base + 4u], back);
   let rows = poly[base + 5u];
   let row = select(rows.x, rows.y, back);
-  let down = select(poly[base + 1u].w, poly[base + 2u].w, back);
+  let down = floor(select(poly[base + 1u].w, poly[base + 2u].w, back));
+  // How far this one fades: what's past the front's whole rows says how many halvings from the most any does, 16 to 1.
+  let fades = exp2(-16.0 * fract(poly[base + 1u].w));
+  let beyond = V.shape.z * fades;
   o.opacities = vec3u(vec2u(rows.zw), u32(down));
   // Cells that divide the widened rectangle evenly, or have a size of their own, with the quad's center at a place among them.
   o.grid = vec4f(max(o.tile.x, 1.0), max(down, 1.0), 0.0, 0.0);
@@ -60,7 +63,7 @@ fn vertexMain(@builtin(vertex_index) vertex: u32, @builtin(instance_index) insta
   if (lattice > 0u) {
     let own = poly[lattice * 6u + order[instance] * 2u + select(0u, 1u, back)];
     if (own.x > 0.0) {
-      let cells = (vec2f(length(w[1] - w[0]), length(w[3] - w[0])) + 2.0 * V.shape.z) / own.xy;
+      let cells = (vec2f(length(w[1] - w[0]), length(w[3] - w[0])) + 2.0 * beyond) / own.xy;
       o.grid = vec4f(cells, own.zw - 0.5 * cells);
     }
   }
@@ -102,7 +105,7 @@ fn vertexMain(@builtin(vertex_index) vertex: u32, @builtin(instance_index) insta
   }
   let flip = area < 0.0;
   area = abs(area);
-  let sigma = V.size.z;
+  let sigma = V.size.z * fades;
   let pixelScale = V.lens.x * V.lens.y * distance;
   let edges = sigma * (Pi * V.j.y * perimeter3 + 4.0 * Pi * V.j.z * sigma) / (z * z * z);
   let total = pixelScale * (face + edges / (2.0 * V.j.x));
@@ -112,7 +115,7 @@ fn vertexMain(@builtin(vertex_index) vertex: u32, @builtin(instance_index) insta
   var covers = area + perimeter2 * wide * k.x + 2.0 * Pi * k.y * wide * wide;
   if (V.wire.w > 0.0) { covers = centeredMass(area, perimeter2, wide); }
   let peak = total / covers;
-  o.shape = vec2f(peak * tau0, focalSigma);
+  o.shape = vec3f(peak * tau0, focalSigma, beyond);
 
   var low = vec2f(1e30);
   var high = vec2f(-1e30);
@@ -232,7 +235,7 @@ fn quadColor(i: Out) -> vec4f {
   let p = i.position.xy - 0.5; // from the top left, whole numbers at pixel centers, as the trainer numbers them
   let n = max(vec2i(i32(i.tile.x), i32(i.opacities.z)), vec2i(1)); // columns and rows
   let hit = planeHit(i, toward(p));
-  let across = gridUV(i, hit, V.shape.z);
+  let across = gridUV(i, hit, i.shape.z);
   let uv = across * i.grid.xy + i.grid.zw;
   let uvWidth = fwidth(uv);
   // The hit's world distance to the rectangle's edges, in its plane (before any discard, for the derivative).
@@ -345,8 +348,8 @@ fn quadColor(i: Out) -> vec4f {
   own.down = own.right;
   own.base = vec4f((color - harmonics) * alpha, alpha);
   if (varies) {
-    own.right = vec4f((gridColor(i, gridUV(i, planeHit(i, toward(p + vec2f(1.0, 0.0))), V.shape.z) * i.grid.xy + i.grid.zw, n) - color) * alpha, alpha);
-    own.down = vec4f((gridColor(i, gridUV(i, planeHit(i, toward(p + vec2f(0.0, 1.0))), V.shape.z) * i.grid.xy + i.grid.zw, n) - color) * alpha, alpha);
+    own.right = vec4f((gridColor(i, gridUV(i, planeHit(i, toward(p + vec2f(1.0, 0.0))), i.shape.z) * i.grid.xy + i.grid.zw, n) - color) * alpha, alpha);
+    own.down = vec4f((gridColor(i, gridUV(i, planeHit(i, toward(p + vec2f(0.0, 1.0))), i.shape.z) * i.grid.xy + i.grid.zw, n) - color) * alpha, alpha);
   }
 #endif
 #ifndef LAYER

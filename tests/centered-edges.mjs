@@ -4,7 +4,7 @@ import { runChecks } from "./chrome.mjs";
 import { zsoupWith } from "./zsoup-info.mjs";
 
 // Runs in the page. Upright white quads 5 away, 100 pixels a unit, in a 400 x 300 view over black: a solid one, a faint one and a narrow one.
-async function checks(webgl, { zsoups, newest, refused }) {
+async function checks(webgl, { zsoups, newest, refused, faded }) {
   const failures = [], done = [];
   const check = (name, ok, detail = "") => { done.push(name); if (!ok) failures.push(`${name} ${detail}`); };
   const wait = ms => new Promise(r => setTimeout(r, ms));
@@ -22,10 +22,10 @@ async function checks(webgl, { zsoups, newest, refused }) {
     const c = soupy.capture();
     return c.getContext("2d").getImageData(0, 0, c.width, c.height).data;
   };
-  const plyOf = more => {
+  const plyOf = (more, drawn = quads) => {
     const infos = { grid: 1, grid_sides: 1, sh_degree: 0, exponent: 2, grid_reach: 0, scene_units: 1, step: 0, ...more };
-    const rows = quads.map(({ x: [x0, x1], y: [y0, y1], logit }) => [x0, y0, 5, x1, y0, 5, x1, y1, 5, x0, y1, 5, Math.log(1e-5), logit, ...Array(3).fill(0.5 / C0)].join(" "));
-    const ply = ["ply", "format ascii 1.0", "element soup_info 1", ...Object.keys(infos).map(n => `property float ${n}`), `element polygon ${quads.length}`,
+    const rows = drawn.map(({ x: [x0, x1], y: [y0, y1], logit, sigma = 1e-5 }) => [x0, y0, 5, x1, y0, 5, x1, y1, 5, x0, y1, 5, Math.log(sigma), logit, ...Array(3).fill(0.5 / C0)].join(" "));
+    const ply = ["ply", "format ascii 1.0", "element soup_info 1", ...Object.keys(infos).map(n => `property float ${n}`), `element polygon ${drawn.length}`,
       ...names.map(n => `property float ${n}`), "end_header", Object.values(infos).join(" "), ...rows].join("\n") + "\n";
     return new TextEncoder().encode(ply).buffer;
   };
@@ -95,6 +95,20 @@ async function checks(webgl, { zsoups, newest, refused }) {
   for (const data of newest) newer.push(await show(Uint8Array.from(atob(data), c => c.charCodeAt(0)).buffer, "newest.zsoup", [-1.4, -0.08, 5]));
   check("version 8 of the .zsoup without them looks as version 5", newer[0].some((v, i) => i % 4 < 3 && v > 0) && most(newer[0], newer[1]) === 0);
   check("and fades across its edges with them", most(newer[0], newer[2]) > 20, most(newer[0], newer[2]));
+  // Each quad fades as far as its own sigma says, next to others as by itself.
+  const own = quads.map((q, i) => ({ ...q, sigma: [0.01, 0.04, 0.003][i] })), says = { format_version: 16, centered_edges: 1, grid_reach: 1.6 };
+  const together = await show(plyOf(says, own), "own.ply"), part = (a, [from, to]) => a.filter((v, i) => (i >> 2) % W >= from && (i >> 2) % W < to);
+  const parts = [[0, 225], [225, 305], [305, 340]];
+  for (const [q, name] of ["solid", "faint", "narrow"].entries()) {
+    const alone = part(await show(plyOf(says, [own[q]]), "alone.ply"), parts[q]), off = most(part(together, parts[q]), alone);
+    check(`a ${name} quad has its own fade`, off <= 1 && most(alone, part(on, parts[q])) > 10, `${off} of 255 off, and ${most(alone, part(on, parts[q]))} from a sharp one`);
+  }
+  // So do a .zsoup's: the same drawn as without them if they come to the same, all or each.
+  const fadings = [];
+  for (const data of faded) fadings.push(await show(Uint8Array.from(atob(data), c => c.charCodeAt(0)).buffer, "faded.zsoup", [-1.4, -0.08, 5]));
+  check("version 9 of the .zsoup with one fade looks as version 8", most(newer[2], fadings[0]) === 0, most(newer[2], fadings[0]));
+  check("and with fades a halving below a wider one", most(newer[2], fadings[1]) <= 1, most(newer[2], fadings[1]));
+  check("and wider and narrower ones show", most(newer[2], fadings[2]) > 5 && most(newer[2], fadings[3]) > 5 && most(fadings[2], fadings[3]) > 5, [most(newer[2], fadings[2]), most(newer[2], fadings[3])]);
   // The newest versions have to say which.
   const refusal = async (read, says) => { const why = await read.then(() => "opened", e => e.message); return [says.test(why), why]; };
   for (const says of [{ format_version: 16 }, { format_version: 16, centered_edges: 2 }]) {
@@ -112,5 +126,6 @@ const V5 = "zsoup/v5.zsoup"; // laid out as version 8
 await runChecks(checks, {
   zsoups: [zsoupWith({}), zsoupWith({ centeredEdges: false }), zsoupWith({ centeredEdges: true })],
   newest: [zsoupWith({}, V5), ...[false, true].map(centeredEdges => zsoupWith({ centeredEdges }, V5, 8))],
+  faded: [[[0], 0], [[16], 1], [[0], 3], [[0, 48], 3]].map(([fades, top]) => zsoupWith({ centeredEdges: true }, V5, 9, fades, top)),
   refused: [{}, { centeredEdges: 1 }].map(info => zsoupWith(info, V5, 8)),
 });

@@ -7,7 +7,7 @@ layout(set = 0, binding = 4) uniform texture2DArray uAtlas;  // the atlas pages,
 layout(set = 0, binding = 5) uniform itexture2DArray uOver;  // how far each texel's colors are past 0 to 1, in steps of uOverStep
 layout(std430, set = 0, binding = 6) readonly buffer Opacities { uint texelOpacities[]; }; // 16 to a word: how much of the quad's opacity each texel is missing, in thirds (opacities.hpp)
 layout(location = 0) flat in vec3 vCorner[4];
-layout(location = 4) flat in vec2 vShape;
+layout(location = 4) flat in vec3 vShape;
 layout(location = 5) flat in vec4 vTile;
 layout(location = 6) flat in vec3 vSh;
 layout(location = 7) flat in ivec3 vOpacity;
@@ -91,7 +91,7 @@ void main() {
   vec2 p = gl_FragCoord.xy - 0.5;
   ivec2 n = max(ivec2(int(vTile.x), vOpacity.z), 1); // columns and rows
   vec3 hit = planeHit(toward(p));
-  vec2 across = gridUV(hit, uBeyond), uv = across * vGrid.xy + vGrid.zw, uvWidth = fwidth(uv);
+  vec2 across = gridUV(hit, vShape.z), uv = across * vGrid.xy + vGrid.zw, uvWidth = fwidth(uv);
   // The hit's world distance to the rectangle's edges, in its plane (before any discard, for the derivative).
   vec3 o = hit - vP0;
   float l0 = length(vE0), l1 = length(vE1), s0 = dot(o, vE0) / l0, s1 = dot(o, vE1) / l1;
@@ -188,8 +188,8 @@ void main() {
   outRight = outDown = vec4(0.0, 0.0, 0.0, alpha);
   outBase = vec4((color - harmonics) * alpha, alpha);
   if (varies) {
-    outRight.rgb = (gridColor(gridUV(planeHit(toward(p + vec2(1.0, 0.0))), uBeyond) * vGrid.xy + vGrid.zw, n) - color) * alpha;
-    outDown.rgb = (gridColor(gridUV(planeHit(toward(p + vec2(0.0, 1.0))), uBeyond) * vGrid.xy + vGrid.zw, n) - color) * alpha;
+    outRight.rgb = (gridColor(gridUV(planeHit(toward(p + vec2(1.0, 0.0))), vShape.z) * vGrid.xy + vGrid.zw, n) - color) * alpha;
+    outDown.rgb = (gridColor(gridUV(planeHit(toward(p + vec2(0.0, 1.0))), vShape.z) * vGrid.xy + vGrid.zw, n) - color) * alpha;
   }
 #endif
 #endif

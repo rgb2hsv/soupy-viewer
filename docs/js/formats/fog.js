@@ -25,3 +25,8 @@ function fogMoments(n) {
   if (n === 0) return [r * Math.PI / 6, r * r / 6, r * r * r * Math.PI / 40];
   return [1, 2, 3].map(k => Math.pow(2, k / n) * gamma(k / n) / n);
 }
+
+// How far a quad's edges fade next to the most any of the scene's do, for the shader: 1/16 for each halving, below 1, on top of the front's rows of
+// cells in poly.
+const fadePart = halvings => Math.min(Math.max(halvings, 0) / 16, 0.999);
+const sigmaText = (least, most) => most > least * 1.0001 ? `${least.toPrecision(3)} to ${most.toPrecision(3)}, each quad its own` : most.toPrecision(3);

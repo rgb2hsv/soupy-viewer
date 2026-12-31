@@ -3,8 +3,9 @@
 
 // Drawn as it comes. A file of version 5 or later has everything in the order it's needed: the springls in chunks, the pages of their colors, then their
 // harmonics and colors past 0 to 1. Version 6 is for quads whose texels have opacities (opacities.js), which come before the harmonics. Version 7 is
-// for quads whose cells keep a size of their own, so that their grids have rows and columns, with or without opacities. Version 8 is for all of those, and has to say whether their edges are centered (see falloffOf()). Versions 3 and 4 have one buffer before the pages, with all the springls first, then the rest.
-const Extension = "GSOUP_springl_atlas", Versions = [3, 4, 5, 6, 7, 8];
+// for quads whose cells keep a size of their own, so that their grids have rows and columns, with or without opacities. Version 8 is for all of those, and has to say whether their edges are centered (see falloffOf()). In version 9 each
+// quad has a number for how far its edges fade; before, one is for all. Versions 3 and 4 have one buffer before the pages, with all the springls first, then the rest.
+const Extension = "GSOUP_springl_atlas", Versions = [3, 4, 5, 6, 7, 8, 9];
 
 // Reads a soup from a ByteSource, giving its parts to `out` as they're ready:
 //   begin(scene)          the scene with its first springls: scene.count of scene.capacity. What isn't there yet is empty: springls
@@ -85,7 +86,7 @@ function zsoupReader(doc, source, out) {
   const has = key => arrays[key].got === arrays[key].bytes.length;
   const expect = (key, length) => { if (arrays[key].bytes.length !== length) throw new Error(`The soup's ${key} has the wrong size`); };
   const perSpringl = x.version === 3 ? [["centers", 12], ["offsets", x.offsetBits <= 8 ? 6 : 12], ["opacity", 1], ["sideSizes", sides], ["sideHarmonics", sides], ["sideTiles", 4 * sides]]
-    : springlArrays(info, sides), springlBytes = perSpringl.reduce((sum, [, n]) => sum + n, 0);
+    : springlArrays(info, sides, x.version), springlBytes = perSpringl.reduce((sum, [, n]) => sum + n, 0);
   if (x.version >= 5) expect("springls", polygons * springlBytes); else for (const [key, n] of perSpringl) expect(key, polygons * n);
   expect("harmonics", Math.ceil(withHarmonics * rest * x.harmonicsBits / 8));
   if (x.version < 7 && !info.texelOpacity !== (x.version < 6)) throw new Error(`${name} has opacities for its texels or not, but its version says otherwise`);
@@ -94,7 +95,7 @@ function zsoupReader(doc, source, out) {
   // The scene, in the file's units: COLMAP's (world = scene / sceneScale + sceneTranslation) unless saved in scene units.
   const world = info.sceneUnits === 0, scale = world ? 1 / info.sceneScale : 1, shift = world ? info.sceneTranslation : [0, 0, 0];
   const toWorld = v => v.map((c, a) => c * scale + shift[a]);
-  const dataWidth = 4096, sigma = Math.exp(x.logSigma) * scale, exponent = info.exponent, blur = pictureBlurOf(info.pictureBlur);
+  const dataWidth = 4096, sigma = Math.exp(x.version >= 9 ? x.fadeTop : x.logSigma) * scale, exponent = info.exponent, blur = pictureBlurOf(info.pictureBlur);
   const scene = {
     kind: "soup", name, bytes: source.total, info, polygons, sides, withHarmonics, overflowCells: x.overflowCells,
     sigma, beyond: info.gridReach * sigma, blend: !!info.blendCells, pictureBlur: blur, exponent, centered: info.centeredEdges === true, j: fogMoments(exponent),
@@ -120,7 +121,7 @@ function zsoupReader(doc, source, out) {
   // Springls after those there are. Harmonics' rows count up over the sides that have them.
   const sideSizes = new Uint8Array(allSides), sideRows = new Uint8Array(allSides), places = new Int32Array(allSides * 3); // a tile's, as place() has it
   const opacitySides = new Uint8Array(info.texelOpacity ? polygons : 0);
-  let rows = 0, words = 0, opacityTexels = 0;
+  let rows = 0, words = 0, opacityTexels = 0, narrowest = 0;
   const addSpringls = ({ count, centers, offsets, opacity, ...side }) => {
     const { poly, centers: at, count: from } = scene;
     sideSizes.set(side.sideSizes, from * sides);
@@ -160,6 +161,8 @@ function zsoupReader(doc, source, out) {
         }
         poly[o + 20 + s] = row[Math.min(s, sides - 1)];
       }
+      // From version 9 on, each has its own, in 16ths of a halving from the widest.
+      if (side.fades) { poly[o + 7] += fadePart(side.fades[i] / 16); narrowest = Math.max(narrowest, side.fades[i]); }
     }
     scene.count = from + count;
     if (info.texelOpacity && scene.count === polygons && Math.ceil(opacityTexels / 4) !== arrays.texelOpacities.bytes.length) throw new Error("The soup's texelOpacities don't match its quads");
@@ -324,7 +327,7 @@ function zsoupReader(doc, source, out) {
         rows: [...scene.rows.filter(([k]) => k !== "Size"), ["Harmonics", `degree ${info.shDegree}`],
           ["Colors past 0–1", `${x.overflowCells.toLocaleString()} cells`],
           ...(info.texelOpacity ? [opacityRow(opacitySides)] : []),
-          ["Sigma", sigma.toPrecision(3)], ["Falloff", falloffOf(exponent, info.centeredEdges === true)], ["Training step", info.step.toLocaleString()]].toSpliced(1, 0, ["Size", mb(source.got)]),
+          ["Sigma", sigmaText(sigma * 2 ** (-narrowest / 16), sigma)], ["Falloff", falloffOf(exponent, info.centeredEdges === true)], ["Training step", info.step.toLocaleString()]].toSpliced(1, 0, ["Size", mb(source.got)]),
       });
     },
   };

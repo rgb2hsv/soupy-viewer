@@ -121,11 +121,11 @@ function loadSoupPly(buffer, header, t0) {
   // Every side's tile, of its cells with a border of one more, packed into rows of one height on layers of Page x Page. A side
   // that borrows the other's cells borrows its tile.
   const Page = 2048;
-  let low = Infinity, high = -Infinity, sigmaSum = 0;
+  let low = Infinity, high = -Infinity;
   for (let p = 0; p < polygons; p++) {
     if (cornersOf && cornersOf(p) !== 4) throw new Error(`${name}'s polygon ${p} has ${cornersOf(p)} corners: a qsoup's have 4`);
     const l = logSigma(p);
-    low = Math.min(low, l); high = Math.max(high, l); sigmaSum += l;
+    low = Math.min(low, l); high = Math.max(high, l);
   }
   const order = Array.from(sideN.keys()).filter(k => borrow[k] < 0).sort((a, b) => sideRows[a] - sideRows[b] || a - b);
   const place = new Int32Array(allSides * 3);
@@ -170,7 +170,7 @@ function loadSoupPly(buffer, header, t0) {
     poly[o + 3] = v > 30 ? v : Math.log1p(Math.exp(v)); // the peak optical depth: -log(1 - sigmoid(v))
     for (let s = 0; s < 2; s++) {
       const side = Math.min(s, sides - 1), k = p * sides + side, n = sideN[k], m = sideRows[k], [l, tx, ty] = place.subarray(k * 3, k * 3 + 3);
-      poly[o + 7 + s * 4] = m;
+      poly[o + 7 + s * 4] = m + (s ? 0 : fadePart((high - logSigma(p)) / Math.LN2));
       poly.set([n, l, tx, ty], o + 12 + s * 4);
       poly[o + 20 + s] = harmRow[k];
       if (s !== side || borrow[k] >= 0) continue;
@@ -194,7 +194,7 @@ function loadSoupPly(buffer, header, t0) {
       if (harmRow[k] >= 0) for (let b = 0; b < perSide; b++) for (let ch = 0; ch < 3; ch++) sh[(harmRow[k] * 15 + b) * 4 + ch] = restAt(k, b, ch);
     }
   }
-  const exponent = info.exponent, sigma = Math.exp(sigmaSum / polygons), gridReach = info.grid_reach || 0;
+  const exponent = info.exponent, sigma = Math.exp(high), gridReach = info.grid_reach || 0;
   const fileUnits = info.scene_units === 0 ? "COLMAP's" : "the scene's";
   return {
     kind: "soup", name, bytes: buffer.byteLength, polygons, sides, withHarmonics, overflowCells, sigma, beyond: gridReach * sigma, blend: info.grid_blend === 1, pictureBlur: pictureBlurOf(info.picture_blur), exponent, centered: info.centered_edges === 1,
@@ -205,7 +205,7 @@ function loadSoupPly(buffer, header, t0) {
     rows: [["File", name], ["Size", mb(buffer.byteLength)], ["Format", packed ? "soup PLY, packed (not compressed)" : "soup PLY (not compressed)"], ["Quads", polygons.toLocaleString()],
       ["Cells", `${storedCells.toLocaleString()}, up to ${grid} × ${grid} a side${own ? ", of a constant size" : ""}`],
       ["Harmonics", degree > 0 ? `degree ${degree}` : "none"], ["Colors past 0–1", `${overflowCells.toLocaleString()} cells`], ...(opacities ? [opacityRow(opacitySides)] : []),
-      ["Sigma", sigma.toPrecision(3) + (high - low > 1e-4 ? " (mean: they differ)" : "")], ["Falloff", falloffOf(exponent, info.centered_edges === 1)],
+      ["Sigma", sigmaText(Math.exp(low), sigma)], ["Falloff", falloffOf(exponent, info.centered_edges === 1)],
       ...pictureBlurRow(pictureBlurOf(info.picture_blur)), ["Units", fileUnits], ["Training step", (info.step | 0).toLocaleString()],
       ...(tables.vertex && tables.vertex.count ? [["Points", `${tables.vertex.count.toLocaleString()} (not drawn)`]] : [])],
   };

@@ -22,4 +22,8 @@ inline std::array<double, 3> fogMoments(double n)
     for (int k = 1; k <= 3; k++) j[size_t(k - 1)] = std::pow(2, k / n) * std::tgamma(k / n) / n;
     return j;
 }
+// How far a quad's edges fade next to the most any of the scene's do, for the shader: 1/16 for each halving, below 1, on top of the front's rows of
+// cells in poly.
+inline float fadePart(double halvings) { return float(std::clamp(halvings / 16, 0.0, 0.999)); }
+inline std::string sigmaText(double least, double most) { return most > least * 1.0001 ? precise(least, 3) + " to " + precise(most, 3) + ", each quad its own" : precise(most, 3); }
 } // namespace soupy

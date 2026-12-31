@@ -2,8 +2,9 @@
 import { readFileSync } from "node:fs";
 import { crc32, inflateRawSync } from "node:zlib";
 
-// blended.zsoup, of version 4, in base64, with more in its info. Or another one, as a file of another version.
-export function zsoupWith(info, file = "blended.zsoup", version = 0) {
+// blended.zsoup, of version 4, in base64, with more in its info. Or another one, as a file of another version;
+// from version 9 on, with a fade for each quad, in 16ths of a halving from `top` halvings above its own.
+export function zsoupWith(info, file = "blended.zsoup", version = 0, fades = null, top = 0) {
   const zip = readFileSync(new URL(file, import.meta.url)), files = [];
   const end = zip.lastIndexOf(Buffer.from([0x50, 0x4b, 5, 6]));
   for (let at = zip.readUInt32LE(end + 16), n = zip.readUInt16LE(end + 10); n > 0; n--) {
@@ -15,6 +16,21 @@ export function zsoupWith(info, file = "blended.zsoup", version = 0) {
   const gltf = files.find(f => f.name.endsWith(".gltf")), json = JSON.parse(gltf.data);
   Object.assign(json.extensions.GSOUP_springl_atlas.info, info);
   if (version) json.extensions.GSOUP_springl_atlas.version = version;
+  if (fades) {
+    const x = json.extensions.GSOUP_springl_atlas, view = json.bufferViews[x.bufferViews.springls], buffer = json.buffers[view.buffer], bin = files.find(f => f.name === buffer.uri);
+    const start = view.byteOffset || 0, end = start + view.byteLength, own = Buffer.from(Array.from({ length: x.polygons }, (_, i) => fades[i % fades.length]));
+    const each = view.byteLength / x.polygons, chunks = [bin.data.subarray(0, start)]; // last in each chunk
+    for (let p = 0; p < x.polygons; p += x.chunkSpringls) {
+      const to = Math.min(p + x.chunkSpringls, x.polygons);
+      chunks.push(bin.data.subarray(start + p * each, start + to * each), own.subarray(p, to));
+    }
+    bin.data = Buffer.concat([...chunks, bin.data.subarray(end)]);
+    for (const v of json.bufferViews) if (v.buffer === view.buffer && (v.byteOffset || 0) >= end) v.byteOffset += own.length;
+    view.byteLength += own.length;
+    buffer.byteLength += own.length;
+    x.fadeTop = x.logSigma + top * Math.LN2;
+    delete x.logSigma;
+  }
   gltf.data = Buffer.from(JSON.stringify(json));
   const parts = [], central = [];
   let offset = 0;

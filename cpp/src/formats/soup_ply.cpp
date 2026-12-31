@@ -9,6 +9,7 @@
 
 #include <limits>
 #include <mutex>
+#include <numbers>
 #include <numeric>
 
 namespace soupy
@@ -180,13 +181,12 @@ std::shared_ptr<Scene> loadSoupPly(ByteSpan bytes, const PlyHeader &header, doub
     // Every side's tile, of its cells with a border of one more, packed into rows of one height on layers of Page x Page. A side
     // that borrows the other's cells borrows its tile.
     constexpr uint32_t Page = 2048;
-    double low = std::numeric_limits<double>::infinity(), high = -low, sigmaSum = 0;
+    double low = std::numeric_limits<double>::infinity(), high = -low;
     for (size_t p = 0; p < polygons; p++) {
         if (cornersOf && cornersOf(p) != 4) throw error(format("'s polygon %zu has ", p) + shortest(cornersOf(p)) + " corners: a qsoup's have 4");
         const double l = logSigma(p);
         low = std::min(low, l);
         high = std::max(high, l);
-        sigmaSum += l;
     }
     std::vector<uint32_t> order;
     for (size_t k = 0; k < allSides; k++) if (borrow[k] < 0) order.push_back(uint32_t(k));
@@ -239,7 +239,7 @@ std::shared_ptr<Scene> loadSoupPly(ByteSpan bytes, const PlyHeader &header, doub
                 const auto [l, tx, ty] = place[k];
                 const double tile[4] = {double(n), double(l), double(tx), double(ty)};
                 for (size_t i = 0; i < 4; i++) out[12 + shown * 4 + i] = float(tile[i]);
-                out[7 + shown * 4] = float(m);
+                out[7 + shown * 4] = float(m) + (shown ? 0 : fadePart((high - logSigma(p)) / std::numbers::ln2));
                 out[20 + shown] = float(harmRow[k]);
                 if (shown != side || borrow[k] >= 0) continue;
                 for (size_t ry = 0; ry < m + 2; ry++) for (size_t rx = 0; rx < n + 2; rx++) {
@@ -263,7 +263,7 @@ std::shared_ptr<Scene> loadSoupPly(ByteSpan bytes, const PlyHeader &header, doub
         }
         overflowCells += pastCells;
     });
-    const double sigma = std::exp(sigmaSum / double(polygons)), step = info("step", 0);
+    const double sigma = std::exp(high), step = info("step", 0);
     s.name = name;
     s.lattice = std::move(lattice);
     s.count = s.capacity = uint32_t(polygons);
@@ -282,7 +282,7 @@ std::shared_ptr<Scene> loadSoupPly(ByteSpan bytes, const PlyHeader &header, doub
         {"Cells", grouped(storedCells) + format(", up to %zu × %zu a side", grid, grid) + (own ? ", of a constant size" : "")}, {"Harmonics", degree > 0 ? format("degree %d", degree) : "none"},
         {"Colors past 0–1", grouped(overflowCells) + " cells"}};
     if (!opacitySides.empty()) s.rows.push_back(opacityRow(opacitySides));
-    s.rows.emplace_back("Sigma", precise(sigma, 3) + (high - low > 1e-4 ? " (mean: they differ)" : ""));
+    s.rows.emplace_back("Sigma", sigmaText(std::exp(low), sigma));
     s.rows.emplace_back("Falloff", falloffOf(s.exponent, s.centered));
     addPictureBlurRow(s.rows, s.pictureBlur);
     s.rows.emplace_back("Units", info("scene_units", -1) == 0 ? "COLMAP's" : "the scene's");
