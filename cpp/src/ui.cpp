@@ -535,7 +535,7 @@ void Ui::save()
 {
     try {
         std::string name = viewer.scene ? viewer.scene->name : "view";
-        for (const char *end : {".zsoup", ".ply", ".zply", ".spz", ".mlod", ".vdb", ".glb", ".gltf"}) if (endsWith(lower(name), end)) name.resize(name.size() - std::strlen(end));
+        for (const char *end : {".zsoup", ".ply", ".zply", ".spz", ".2dgs", ".mlod", ".vdb", ".glb", ".gltf"}) if (endsWith(lower(name), end)) name.resize(name.size() - std::strlen(end));
         fs::path to = pathOf(saveFolder) / pathOf(name + ".png");
         for (int k = 1; fs::exists(to); k++) to = pathOf(saveFolder) / pathOf(name + " (" + std::to_string(k) + ").png");
         savePng(textOf(to), viewer.snapshot());
@@ -592,7 +592,7 @@ void Ui::canvas(ImVec2 at, ImVec2 size)
 
     if (viewer.progress.shown) progress(at, size);
     else if (!viewer.scene && !viewer.cameras) {
-        const char *hint = "Drop a .zsoup, a .mlod, a soup, gsplat, mesh (with its textures) or point cloud .ply or .zply, a gsplat .spz, a glTF .glb or .gltf, an OpenVDB .vdb, or a cameras.json or OpenCV calibration .yml, anywhere in the window, or open one from the panel";
+        const char *hint = "Drop a .zsoup, a .mlod, a soup, gsplat, mesh (with its textures) or point cloud .ply or .zply, a gsplat .spz or .2dgs, a glTF .glb or .gltf, an OpenVDB .vdb, or a cameras.json or OpenCV calibration .yml, anywhere in the window, or open one from the panel";
         ImGui::PushFont(nullptr, 14);
         const float wrap = std::min(size.x - 48 * u, 720 * u);
         const ImVec2 extent = ImGui::CalcTextSize(hint, nullptr, false, wrap);
@@ -819,7 +819,7 @@ void Ui::fileSection()
     drawIcon(ImGui::GetWindowDrawList(), IconFolder, {x, at.y + 7 * u}, 14 * u, Text);
     ImGui::GetWindowDrawList()->AddText({x + 20 * u, at.y + (28 * u - extent.y) / 2}, Text, text);
     ImGui::PopFont();
-    tip("Open a .zsoup, .ply, .zply, .spz, .mlod, .vdb, .glb or .gltf, or a capture's cameras.json or OpenCV calibration .yml");
+    tip("Open a .zsoup, .ply, .zply, .spz, .2dgs, .mlod, .vdb, .glb or .gltf, or a capture's cameras.json or OpenCV calibration .yml");
     if (!viewer.examples.empty()) {
         ImGui::Dummy({0, 2 * u});
         heading("Or example");
@@ -922,7 +922,7 @@ void Ui::displaySection()
     if (soup) check("Colors past 0 to 1", nullptr, s.overflow, false, plain);
     if (soup || splats) {
         slider("Opacity", nullptr, s.opacity, 0, 2, 0.01, format("%.2f", s.opacity));
-        slider("Blur (px²)", nullptr, s.blur, 0, 2, 0.05, format("%.2f", s.blur));
+        if (none || !scene->flat) slider("Blur (px²)", nullptr, s.blur, 0, 2, 0.05, format("%.2f", s.blur)); // 2DGS's splats have a least size instead
     }
     if (soup) {
         check("Ignore background", "Divide the quads' color by how much of the pixel they cover, so the background shows only where there are none. Off, they show over the background: over black, as they were trained", s.normalize);
@@ -1144,7 +1144,7 @@ void Ui::browse()
 
 void Ui::readFolder(const std::string &path)
 {
-    static const std::vector<std::string> Kinds = {".zsoup", ".ply", ".zply", ".spz", ".mlod", ".vdb", ".glb", ".gltf", ".json", ".yml", ".yaml"};
+    static const std::vector<std::string> Kinds = {".zsoup", ".ply", ".zply", ".spz", ".2dgs", ".mlod", ".vdb", ".glb", ".gltf", ".json", ".yml", ".yaml"};
     try {
         std::vector<Entry> found;
         const fs::path at = fs::canonical(pathOf(path));

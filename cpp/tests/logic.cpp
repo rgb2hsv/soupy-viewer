@@ -33,10 +33,11 @@ static bool seen(const View &v, const Vec3 &p)
 
 static void trees()
 {
-    for (const size_t n : {1, 255, 256, 257, 5000, 60000}) for (const bool soup : {true, false}) {
-        const std::string what = std::to_string(n) + (soup ? " quads" : " Gaussians");
+    for (const size_t n : {1, 255, 256, 257, 5000, 60000}) for (const int kind : {0, 1, 2}) {
+        const bool soup = kind == 0;
+        const std::string what = std::to_string(n) + (soup ? " quads" : kind == 1 ? " Gaussians" : " flat Gaussians");
         Collect c;
-        loadFile(*fromMemory(bytesOf(soup ? plyOf(manyQuads(n)) : plyOf(manyGaussians(n))), "many.ply"), c);
+        loadFile(*fromMemory(bytesOf(soup ? plyOf(manyQuads(n)) : plyOf(manyGaussians(n), kind == 2)), "many.ply"), c);
         Scene &s = *c.scene;
         setThreads(1);
         const auto alone = buildBvh(s, s.count);

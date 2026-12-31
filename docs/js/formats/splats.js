@@ -23,7 +23,7 @@ function loadSplats(buffer, header, t0) {
   const v = plyBody(buffer, header, skipList).vertex, n = v.count;
   const need = n => { const c = v.col(n); if (!c) throw new Error(`${header.name}'s Gaussians have no ${n}`); return c; };
   const [x, y, z, op] = ["x", "y", "z", "opacity"].map(need);
-  const dc = [0, 1, 2].map(k => need(`f_dc_${k}`)), scale = [0, 1, 2].map(k => need(`scale_${k}`)), rot = [0, 1, 2, 3].map(k => need(`rot_${k}`));
+  const dc = [0, 1, 2].map(k => need(`f_dc_${k}`)), scale = (v.has("scale_2") ? [0, 1, 2] : [0, 1]).map(k => need(`scale_${k}`)), rot = [0, 1, 2, 3].map(k => need(`rot_${k}`));
   let restCount = 0;
   while (v.has(`f_rest_${restCount}`)) restCount++;
   // 3DGS stores the rest channel by channel: f_rest[c * per + b - 1].
@@ -34,11 +34,11 @@ function loadSplats(buffer, header, t0) {
   const harmonics = `degree ${degree}${restCount && restCount !== ((degree + 1) ** 2 - 1) * 3 ? ` (of ${restCount} rest values)` : ""}`;
   return packSplats(header.name, buffer.byteLength, n, degree, {
     center: [x, y, z], alpha: i => 1 / (1 + Math.exp(-op(i))), dc, scale, rot, rest: (i, b, c) => rest[c * per + b - 1](i),
-  }, [["Harmonics", harmonics]], t0);
+  }, [...(scale.length === 2 ? [["Format", "2D Gaussian Splatting"]] : []), ["Harmonics", harmonics]], t0);
 }
 
-// n Gaussians as the renderers take them, from functions of a Gaussian's index: center[3], alpha, dc[3], scale[3] (logs),
-// rot[4] (w x y z, of any length) and rest(i, basis from 1, channel).
+// n Gaussians as the renderers take them, from functions of a Gaussian's index: center[3], alpha, dc[3], scale[3] (logs; or 2 for the
+// flat ones of 2D Gaussian Splatting), rot[4] (w x y z, of any length) and rest(i, basis from 1, channel).
 function packSplats(name, size, n, degree, fns, about, t0) {
   const s = packGaussians(name, size, n, fns, about, t0);
   return degree > 0 ? withHarmonics(s, degree, fns.rest, t0) : s;
@@ -54,6 +54,7 @@ function shRoom(n, degree, dataWidth) {
 function packGaussians(name, size, n, { center: [x, y, z], alpha: alphaOf, dc, scale, rot }, about, t0) {
   const dataWidth = 4096, splatRows = Math.max(1, Math.ceil(n * 4 / dataWidth));
   const splat = new Float32Array(dataWidth * splatRows * 4), centers = new Float32Array(n * 3), C0 = 0.28209479177387814;
+  const flat = scale.length === 2;
   let opacitySum = 0;
   for (let i = 0; i < n; i++) {
     const px = x(i), py = y(i), pz = z(i), o = i * 16;
@@ -66,16 +67,25 @@ function packGaussians(name, size, n, { center: [x, y, z], alpha: alphaOf, dc, s
     const R = [1 - 2 * (qy * qy + qz * qz), 2 * (qx * qy - qw * qz), 2 * (qx * qz + qw * qy),
       2 * (qx * qy + qw * qz), 1 - 2 * (qx * qx + qz * qz), 2 * (qy * qz - qw * qx),
       2 * (qx * qz - qw * qy), 2 * (qy * qz + qw * qx), 1 - 2 * (qx * qx + qy * qy)];
+    const base = [0.5 + C0 * dc[0](i), 0.5 + C0 * dc[1](i), 0.5 + C0 * dc[2](i)];
+    if (flat) {
+      // Its two axes, each as long as its deviation: next to nothing at least, whose square is a float yet. Its normal is the third.
+      const [u, w] = scale.map(c => Math.max(Math.exp(c(i)), 1e-12));
+      splat.set([px, py, pz, alpha, R[0] * u, R[3] * u, R[6] * u, R[1] * w, R[4] * w, R[7] * w, R[2], R[5], ...base, R[8]], o);
+      continue;
+    }
     const s = scale.map(c => Math.exp(c(i))), s2 = s.map(e => e * e);
     const cov = (a, b) => R[a * 3] * R[b * 3] * s2[0] + R[a * 3 + 1] * R[b * 3 + 1] * s2[1] + R[a * 3 + 2] * R[b * 3 + 2] * s2[2];
     const thin = s[0] <= s[1] && s[0] <= s[2] ? 0 : s[1] <= s[2] ? 1 : 2; // its normal: the shortest axis
-    splat.set([px, py, pz, alpha, cov(0, 0), cov(0, 1), cov(0, 2), cov(1, 1), cov(1, 2), cov(2, 2), R[thin], R[3 + thin],
-      0.5 + C0 * dc[0](i), 0.5 + C0 * dc[1](i), 0.5 + C0 * dc[2](i), R[6 + thin]], o);
+    splat.set([px, py, pz, alpha, cov(0, 0), cov(0, 1), cov(0, 2), cov(1, 1), cov(1, 2), cov(2, 2), R[thin], R[3 + thin], ...base, R[6 + thin]], o);
   }
   const rows = [["File", name], ["Size", mb(size)], ["Gaussians", n.toLocaleString()], ...about, ["Mean opacity", (opacitySum / n).toFixed(3)]];
-  return { kind: "splats", name, count: n, centers, splat, splatRows, ...shRoom(n, 0, dataWidth), dataWidth, shDegree: 0, rows,
+  return { kind: "splats", flat, name, count: n, centers, splat, splatRows, ...shRoom(n, 0, dataWidth), dataWidth, shDegree: 0, rows,
     decodeMs: performance.now() - t0 };
 }
+
+// A Gaussian's variance along x, y or z.
+const varianceOf = (s, i, axis) => s.flat ? s.splat[i * 16 + 4 + axis] ** 2 + s.splat[i * 16 + 7 + axis] ** 2 : Math.max(0, s.splat[i * 16 + [4, 7, 9][axis]]);
 
 // The same Gaussians with their harmonics to a degree, from rest(i, basis from 1, channel).
 function withHarmonics(s, degree, rest, t0) {

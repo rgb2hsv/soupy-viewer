@@ -26,6 +26,14 @@ async function* zipFiles(source) {
   do source.take(source.held.length); while (await source.more()); // the directory
 }
 
+// The name of a zip's first file, before it's read; "" if there isn't one.
+async function firstFileOf(source) {
+  const start = await source.peek(30);
+  if (start.length < 30) return "";
+  const length = start[26] | start[27] << 8;
+  return new TextDecoder().decode((await source.peek(30 + length)).subarray(30, 30 + length));
+}
+
 async function* exactly(source, length, short) {
   for (let left = length; left > 0;) {
     if (!source.held.length && !await source.more()) throw short();

@@ -147,7 +147,7 @@ function snapshot() {
 const save = () => snapshot().toBlob(blob => {
   const a = document.createElement("a");
   a.href = URL.createObjectURL(blob);
-  a.download = (scene ? scene.name.replace(/\.(zsoup|ply|spz|mlod|glb|gltf)$/, "") : "view") + ".png";
+  a.download = (scene ? scene.name.replace(/\.(zsoup|ply|spz|2dgs|mlod|glb|gltf)$/, "") : "view") + ".png";
   a.click();
   setTimeout(() => URL.revokeObjectURL(a.href), 1000);
 }, "image/png");

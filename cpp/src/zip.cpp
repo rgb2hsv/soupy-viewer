@@ -162,15 +162,19 @@ Bytes gunzip(ByteSpan packed)
     return out;
 }
 
-bool isZply(ByteSource &source)
+// The name of a zip's first file.
+static std::string firstFile(ByteSource &source)
 {
-    if (endsWith(lower(source.name), ".zply")) return true;
     ByteSpan start = source.peek(30);
-    if (start.size() < 30) return false;
+    if (start.size() < 30) return "";
     const size_t length = u16(&start[26]);
     start = source.peek(30 + length);
-    return endsWith(lower(std::string(reinterpret_cast<const char *>(start.data()) + 30, start.size() - 30)), ".ply");
+    return std::string(reinterpret_cast<const char *>(start.data()) + 30, start.size() - 30);
 }
+
+bool isZply(ByteSource &source) { return endsWith(lower(source.name), ".zply") || endsWith(lower(firstFile(source)), ".ply"); }
+
+bool is2dgs(ByteSource &source) { return endsWith(lower(source.name), ".2dgs") || firstFile(source) == "2dgs.json"; }
 
 Bytes unzipPly(ByteSource &source, FindTexture &find)
 {

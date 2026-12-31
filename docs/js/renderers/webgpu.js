@@ -45,8 +45,8 @@ async function createGpuRenderer(software) {
   });
   const soupPipeline = blended(module(Shaders["gpu-soup"])), splatPipeline = blended(module(Shaders["gpu-splat"]));
   // Both again, in any order, dithered, as opaque things are: for while the camera moves.
-  const opaque = code => {
-    const m = module(code, ["OPAQUE"]);
+  const opaque = (code, more = []) => {
+    const m = module(code, [...more, "OPAQUE"]);
     return device.createRenderPipeline({
       layout: "auto",
       vertex: { module: m, entryPoint: "vertexMain" },
@@ -63,8 +63,12 @@ async function createGpuRenderer(software) {
   if (blendsSeams) for (const entryPoint of ["edges", "setup", "weights", "first", "relax", "back", "rest", "product", "across", "firstRest", "nextRest", "firstAlong", "nextAlong", "firstStep", "nextDirection", "apply"])
     seamPipelines[entryPoint] = device.createComputePipeline({ layout: "auto", compute: { module: seamsModule, entryPoint } });
   // The same, for the normals that Matcap and Normals blend, and their shading.
-  const layersOf = code => ["MEAN", "AWAY", "PARTS"].map(d => blended(module(code, ["LAYER", d])));
+  const layersOf = (code, more = []) => ["MEAN", "AWAY", "PARTS"].map(d => blended(module(code, [...more, "LAYER", d])));
   const layerPipelines = { soup: layersOf(Shaders["gpu-soup"]), splats: layersOf(Shaders["gpu-splat"]) };
+  // Gaussians' pipelines; flat ones', 2D Gaussian Splatting's, are made once there are some.
+  const splatPipelines = { blended: splatPipeline, opaque: opaquePipelines.splats, layers: layerPipelines.splats };
+  let flatPipelines = null;
+  const flatPipelinesOf = code => flatPipelines || (flatPipelines = { blended: blended(module(code, ["FLAT"])), opaque: opaque(code, ["FLAT"]), layers: layersOf(code, ["FLAT"]) });
   const shadeModule = module(Shaders["gpu-shade"]);
   const shadePipeline = device.createRenderPipeline({ layout: "auto", vertex: { module: shadeModule, entryPoint: "vertexMain" },
     fragment: { module: shadeModule, entryPoint: "fragmentMain", targets: [{ format: targetFormat, blend }] } });
@@ -342,8 +346,12 @@ async function createGpuRenderer(software) {
   const makeLayers = (t, count) => {
     const textures = Array.from({ length: count }, () => device.createTexture({ size: [t.width, t.height], format: targetFormat, usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING }));
     const views = textures.map(x => x.createView());
-    return { textures, views, means: { soup: group(layerPipelines.soup[1], [views[0]], 1), splats: group(layerPipelines.splats[1], [views[0]], 1) },
+    return { textures, views, means: { soup: group(layerPipelines.soup[1], [views[0]], 1), splats: new Map() }, // splats: by their pipelines
       shade: group(shadePipeline, [viewBuffer, views[0], views[1], views[count - 1]]) };
+  };
+  const meanGroup = (pipelines, { means, views }) => {
+    if (!means.splats.has(pipelines)) means.splats.set(pipelines, group(pipelines.layers[1], [views[0]], 1));
+    return means.splats.get(pipelines);
   };
   let overlay = null;
 
@@ -472,10 +480,10 @@ async function createGpuRenderer(software) {
         } else {
           const splat = storage(s.splat.subarray(0, s.count * 16)), sh = storage(s.sh.subarray(0, s.count * s.shTexels * 4));
           owned.push(splat, sh);
-          const list = [viewBuffer, splat, sh, next.sort.sorted];
-          next.drawGroup = group(splatPipeline, list);
-          next.opaqueGroup = group(opaquePipelines.splats, list);
-          next.layerGroups = layerPipelines.splats.map(p => group(p, list));
+          const list = [viewBuffer, splat, sh, next.sort.sorted], pipelines = next.splatPipelines = s.flat ? flatPipelinesOf(Shaders["gpu-splat"]) : splatPipelines;
+          next.drawGroup = group(pipelines.blended, list);
+          next.opaqueGroup = group(pipelines.opaque, list);
+          next.layerGroups = pipelines.layers.map(p => group(p, list));
         }
       }
       scene = next;
@@ -615,11 +623,11 @@ async function createGpuRenderer(software) {
           pass.draw(4, scene.count);
         } else if (!listed) { // none in view
         } else if (v.opaque) {
-          pass.setPipeline(opaquePipelines[scene.kind]);
+          pass.setPipeline(scene.kind === "soup" ? opaquePipelines.soup : scene.splatPipelines.opaque);
           pass.setBindGroup(0, scene.opaqueGroup);
           pass.draw(4, listed.n);
         } else if (!shaded) {
-          pass.setPipeline(seams ? seamSoupPipeline : scene.kind === "soup" ? soupPipeline : splatPipeline);
+          pass.setPipeline(seams ? seamSoupPipeline : scene.kind === "soup" ? soupPipeline : scene.splatPipelines.blended);
           pass.setBindGroup(0, seams ? scene.seamGroup : scene.drawGroup);
           pass.draw(4, sort.n);
         }
@@ -634,9 +642,9 @@ async function createGpuRenderer(software) {
             colorAttachments: [{ view: layers.views[k], clearValue: { r: 0, g: 0, b: 0, a: 0 }, loadOp: "clear", storeOp: "store" }],
             depthStencilAttachment: { view: target.depthView, depthLoadOp: "load", depthStoreOp: "store" }, // the overlay's
           });
-          p.setPipeline(layerPipelines[scene.kind][k]);
+          p.setPipeline((scene.kind === "soup" ? layerPipelines.soup : scene.splatPipelines.layers)[k]);
           p.setBindGroup(0, scene.layerGroups[k]);
-          if (k === 1) p.setBindGroup(1, layers.means[scene.kind]);
+          if (k === 1) p.setBindGroup(1, scene.kind === "soup" ? layers.means.soup : meanGroup(scene.splatPipelines, layers));
           p.draw(4, sort.n);
           p.end();
         }

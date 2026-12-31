@@ -35,8 +35,8 @@ constexpr VkBufferUsageFlags InStorage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, InV
 } // namespace
 
 struct Renderer::Pipelines {
-    Pipeline soup, splats, soupOpaque, splatsOpaque;
-    std::array<Pipeline, 3> soupLayers, splatLayers; // the normals that Matcap and Normals blend
+    Pipeline soup, splats, flat, soupOpaque, splatsOpaque, flatOpaque; // flat: splats that are, 2D Gaussian Splatting's
+    std::array<Pipeline, 3> soupLayers, splatLayers, flatLayers; // the normals that Matcap and Normals blend
     Pipeline shade, mesh, textured, meshlets, points, sizedPoints, overlay, resolve, filled, around;
     std::map<uint32_t, Pipeline> models; // made as they're needed: one that deforms or not, of triangles, lines or points, solid or see-through
     Pipeline volume, slice;
@@ -85,6 +85,7 @@ struct Renderer::Sort {
 
 struct Renderer::Uploaded {
     Kind kind;
+    bool flat = false; // Gaussians that are
     std::unique_ptr<Sort> sort;
     uint32_t latticeAt = 0;           // how many quads a soup has room for, if after them come the sizes of their cells
     BufferPtr poly, sh, opacity;       // a soup's, or Gaussians' in poly and sh
@@ -146,9 +147,11 @@ Renderer::Renderer(Gpu &g) : gpu(g), pipes(std::make_unique<Pipelines>())
     };
     p.soup = quads(kSoupVert, kSoupFrag, SoupBindings, true);
     p.splats = quads(kSplatsVert, kSplatsFrag, SplatBindings, true);
+    p.flat = quads(kFlatVert, kFlatFrag, SplatBindings, true);
     // Both again, in any order, dithered, as opaque things are: for while the camera moves.
     p.soupOpaque = quads(kSoupVertOpaque, kSoupFragOpaque, SoupBindings, false);
     p.splatsOpaque = quads(kSplatsVertOpaque, kSplatsFragOpaque, SplatBindings, false);
+    p.flatOpaque = quads(kFlatVertOpaque, kFlatFragOpaque, SplatBindings, false);
     // The same, for the normals that Matcap and Normals blend, and their shading.
     p.soupLayers[0] = quads(kSoupVertMean, kSoupFragMean, SoupBindings, true);
     p.soupLayers[1] = quads(kSoupVertAway, kSoupFragAway, withMean(SoupBindings), true);
@@ -156,6 +159,9 @@ Renderer::Renderer(Gpu &g) : gpu(g), pipes(std::make_unique<Pipelines>())
     p.splatLayers[0] = quads(kSplatsVertMean, kSplatsFragMean, SplatBindings, true);
     p.splatLayers[1] = quads(kSplatsVertAway, kSplatsFragAway, withMean(SplatBindings), true);
     p.splatLayers[2] = quads(kSplatsVertParts, kSplatsFragParts, SplatBindings, true);
+    p.flatLayers[0] = quads(kFlatVertMean, kFlatFragMean, SplatBindings, true);
+    p.flatLayers[1] = quads(kFlatVertAway, kFlatFragAway, withMean(SplatBindings), true);
+    p.flatLayers[2] = quads(kFlatVertParts, kFlatFragParts, SplatBindings, true);
     p.shade = gpu.graphics({kScreenVert, kShadeFrag, {Uniform, Sampled, Sampled, Sampled}, TargetFormat, false, true, false, {}, false});
     p.mesh = gpu.graphics({kMeshVert, kMeshFrag, {Uniform}, TargetFormat, false, false, true, {Position, Color, Normal}, false});
     p.textured = gpu.graphics({kTexturedVert, kTexturedFrag, {Uniform, Textured}, TargetFormat, false, false, true, {Position, Color, Normal, Uv}, false});
@@ -279,6 +285,7 @@ void Renderer::upload(Scene *s, const Staged &given)
     };
     auto next = std::make_unique<Uploaded>();
     next->kind = s->kind;
+    next->flat = s->flat;
     next->count = s->count;
     next->corners = uint32_t(s->corners);
     if (s->kind == Kind::Mesh || s->kind == Kind::Meshlets) {
@@ -736,7 +743,7 @@ void Renderer::draw(const View &v, std::function<void(double)> done)
             vkCmdDraw(gpu.cmd(), 3, 1, 0, 0);
             break;
         default:
-            if (listed && !shaded && !blends) quads(v.opaque ? (soup ? pipes->soupOpaque : pipes->splatsOpaque) : (soup ? pipes->soup : pipes->splats));
+            if (listed && !shaded && !blends) quads(v.opaque ? (soup ? pipes->soupOpaque : scene->flat ? pipes->flatOpaque : pipes->splatsOpaque) : (soup ? pipes->soup : scene->flat ? pipes->flat : pipes->splats));
         }
     gpu.endRendering();
     if (blends) { // apart from the overlay, which has no gradients
@@ -755,7 +762,7 @@ void Renderer::draw(const View &v, std::function<void(double)> done)
             gpu.become(*t.layers[k], VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, true);
             gpu.become(*t.depth, VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL); // the overlay's
             gpu.beginRendering({t.layers[k]->view, v.W, v.H, true, t.depth.get(), false, {}});
-            quads((soup ? pipes->soupLayers : pipes->splatLayers)[k], k == 1 ? t.layers[0] : nullptr);
+            quads((soup ? pipes->soupLayers : scene->flat ? pipes->flatLayers : pipes->splatLayers)[k], k == 1 ? t.layers[0] : nullptr);
             gpu.endRendering();
             gpu.become(*t.layers[k], VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
         }

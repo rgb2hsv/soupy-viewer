@@ -1,5 +1,7 @@
-// The Gaussians of a PLY, and of an SPZ.
+// The Gaussians of a PLY, of an SPZ, and of a .2dgs.
 #include "splats.hpp"
+#include "../bvh.hpp"
+#include "../json.hpp"
 #include "../zip.hpp"
 
 #include <cstring>
@@ -18,7 +20,11 @@ std::shared_ptr<Scene> loadSplats(ByteSpan bytes, const PlyHeader &header, doubl
     const auto at = three(v, Axes);
     const PlyColumn opacity = need("opacity");
     PlyColumn dc[3], scale[3], rot[4];
-    for (int k = 0; k < 3; k++) dc[k] = need(format("f_dc_%d", k)), scale[k] = need(format("scale_%d", k));
+    const bool flat = !v.has("scale_2"); // 2D Gaussian Splatting's
+    for (int k = 0; k < 3; k++) {
+        dc[k] = need(format("f_dc_%d", k));
+        if (k < 2 || !flat) scale[k] = need(format("scale_%d", k));
+    }
     for (int k = 0; k < 4; k++) rot[k] = need(format("rot_%d", k));
     int restCount = 0;
     while (v.has(format("f_rest_%d", restCount))) restCount++;
@@ -31,8 +37,8 @@ std::shared_ptr<Scene> loadSplats(ByteSpan bytes, const PlyHeader &header, doubl
     std::string harmonics = format("degree %d", degree);
     if (restCount && restCount != ((degree + 1) * (degree + 1) - 1) * 3) harmonics += format(" (of %d rest values)", restCount);
     auto s = packGaussians(header.name, bytes.size(), v.count, [&](size_t i) {
-        return Gaussian{{at[0](i), at[1](i), at[2](i)}, 1 / (1 + std::exp(-opacity(i))), {dc[0](i), dc[1](i), dc[2](i)}, {scale[0](i), scale[1](i), scale[2](i)}, {rot[0](i), rot[1](i), rot[2](i), rot[3](i)}};
-    }, {{"Harmonics", harmonics}}, t0);
+        return Gaussian{{at[0](i), at[1](i), at[2](i)}, 1 / (1 + std::exp(-opacity(i))), {dc[0](i), dc[1](i), dc[2](i)}, {scale[0](i), scale[1](i), flat ? 0 : scale[2](i)}, {rot[0](i), rot[1](i), rot[2](i), rot[3](i)}};
+    }, flat ? Rows{{"Format", "2D Gaussian Splatting"}, {"Harmonics", harmonics}} : Rows{{"Harmonics", harmonics}}, t0, flat);
     if (degree > 0) {
         s->shHalf = packHarmonics(v.count, degree, [&](size_t i, size_t b, size_t c) { return rest[c * per + b - 1](i); });
         s->shTexels = shTexelsOf(degree);
@@ -117,5 +123,99 @@ void loadSpz(Bytes file, const std::string &name, Sink &sink)
     sink.stage("Adding the colors that change with the view", 0.5);
     static constexpr double Flip[16] = {1, -1, -1, 1, -1, 1, 1, -1, 1, -1, 1, -1, -1, 1, -1, 1};
     sink.splatHarmonics(degree, shTexelsOf(degree), packHarmonics(n, degree, [&](size_t i, size_t b, size_t c) { return Flip[b] * (bytes[harmonics + (i * per + b - 1) * 3 + c] - 128) / 128; }));
+}
+
+// 2D Gaussian Splatting's flat Gaussians, which antsy-library writes: a zip of 2dgs.json, which says how many there are and what the steps of
+// their values are, splats.bin and then harmonics.bin. The README says what's in them. They're drawn in their base colors as soon as those are in.
+void load2dgs(ByteSource &source, Sink &sink)
+{
+    const double t0 = nowMs();
+    const std::string &name = source.name;
+    ZipReader zip(source);
+    size_t n = 0;
+    int degree = 0;
+    double positionStep = 0, colorLow = 0, colorStep = 0, sizeLow = 0, sizeStep = 0, harmonicSteps[3] = {};
+    const auto part = [&](const std::string &file, size_t bytesEach) {
+        Bytes bytes = zip.gather();
+        sink.check();
+        if (n == 0) throw std::runtime_error(name + " has " + file + " before its 2dgs.json");
+        if (bytes.size() != n * bytesEach) throw std::runtime_error(name + "'s " + file + format(" has %zu bytes, not the %zu of its %zu splats", bytes.size(), n * bytesEach, n));
+        return bytes;
+    };
+    Rows rows;
+    Task<std::shared_ptr<Bvh>> tree;
+    bool drawn = false, colored = false;
+    while (zip.next()) {
+        const std::string file = zip.file;
+        if (file == "2dgs.json") {
+            const Bytes bytes = zip.gather();
+            const rapidjson::Document d = parseJson(bytes, name + "'s 2dgs.json");
+            if (text(d, "format") != "2dgs") throw std::runtime_error(name + " isn't a .2dgs");
+            if (const uint64_t version = whole(d, "version"); version != 1) throw std::runtime_error(name + format(" is .2dgs version %llu; this viewer reads version 1", static_cast<unsigned long long>(version)));
+            const uint64_t count = whole(d, "splats"), given = whole(d, "degree");
+            if (count == 0) throw std::runtime_error(name + " has no splats");
+            if (count > UINT32_MAX / 256) throw std::runtime_error(name + format(" has %llu splats, more than this viewer can draw", static_cast<unsigned long long>(count)));
+            if (given > 3) throw std::runtime_error(name + format(" has harmonics of degree %llu; this viewer goes to 3", static_cast<unsigned long long>(given)));
+            const Json &colors = need(d, "colors"), &sizes = need(d, "sizes"), &steps = need(d, "harmonicSteps");
+            positionStep = number(d, "positionStep");
+            colorLow = number(colors, "low"), colorStep = number(colors, "step");
+            sizeLow = number(sizes, "low"), sizeStep = number(sizes, "step");
+            if (!numbers(steps, given)) throw std::runtime_error(name + "'s harmonicSteps needs a number for each degree");
+            for (uint32_t k = 0; k < given; k++) harmonicSteps[k] = steps[k].GetDouble();
+            n = count, degree = int(given);
+        } else if (file == "splats.bin") {
+            const Bytes b = part(file, 25);
+            const auto at = [&](size_t plane, size_t i) { return uint32_t(b[plane * n + i]); };
+            // Each position is a step from the one before it.
+            std::vector<double> places(n * 3);
+            for (size_t a = 0; a < 3; a++) {
+                int64_t sum = 0;
+                for (size_t i = 0; i < n; i++) {
+                    const uint32_t zigzag = at(a * 4, i) | at(a * 4 + 1, i) << 8 | at(a * 4 + 2, i) << 16 | at(a * 4 + 3, i) << 24;
+                    sum += int64_t(zigzag >> 1) ^ -int64_t(zigzag & 1);
+                    places[i * 3 + a] = double(sum) * positionStep;
+                }
+            }
+            auto scene = packGaussians(name, size_t(source.total ? source.total : source.got), n, [&](size_t i) {
+                Gaussian g{};
+                for (size_t c = 0; c < 3; c++) {
+                    g.center[c] = places[i * 3 + c];
+                    g.dc[c] = colorLow + colorStep * (at(13 + c * 2, i) | at(14 + c * 2, i) << 8);
+                }
+                g.alpha = at(12, i) / 255.0;
+                for (size_t k = 0; k < 2; k++) g.scale[k] = sizeLow + sizeStep * at(19 + k, i);
+                // Which of w x y z is largest in the top 2 bits, then the others in order.
+                uint32_t packed = at(21, i) | at(22, i) << 8 | at(23, i) << 16 | at(24, i) << 24;
+                const size_t largest = packed >> 30;
+                double squares = 0;
+                for (size_t k = 4; k-- > 0;) {
+                    if (k == largest) continue;
+                    g.rot[k] = (double(packed & 1023) - 511) / 511 * std::sqrt(0.5);
+                    squares += g.rot[k] * g.rot[k];
+                    packed >>= 10;
+                }
+                g.rot[largest] = std::sqrt(std::max(0.0, 1 - squares));
+                return g;
+            }, {{"Format", "2D Gaussian Splatting (.2dgs version 1)"}, {"Harmonics", format("degree %d", degree)}}, t0, true);
+            rows = scene->rows;
+            sink.check();
+            tree = Task<std::shared_ptr<Bvh>>([scene, &sink] { return buildBvh(*scene, scene->capacity, [&sink] { sink.check(); }); });
+            sink.begin(scene);
+            drawn = true;
+            if (degree > 0) sink.stage("Adding the colors that change with the view", 0.5);
+        } else if (file == "harmonics.bin" && degree > 0) {
+            if (!drawn) throw std::runtime_error(name + " has harmonics.bin before its splats.bin");
+            const Bytes b = part(file, size_t((degree + 1) * (degree + 1) - 1) * 3);
+            sink.splatHarmonics(degree, shTexelsOf(degree), packHarmonics(n, degree, [&](size_t i, size_t basis, size_t c) {
+                return harmonicSteps[basis < 4 ? 0 : basis < 9 ? 1 : 2] * (int(b[((basis - 1) * 3 + c) * n + i]) - 128);
+            }));
+            colored = true;
+        }
+    }
+    if (!drawn) throw std::runtime_error(name + (n ? " has no splats.bin" : " has no 2dgs.json"));
+    if (degree > 0 && !colored) throw std::runtime_error(name + " has no harmonics.bin");
+    const double decoded = nowMs() - t0;
+    sink.tree(tree.get());
+    sink.finished(rows, decoded, -1);
 }
 } // namespace soupy

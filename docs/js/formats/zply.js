@@ -1,13 +1,9 @@
 // A zipped PLY (.zply): a zip that holds a .ply of any kind this viewer draws, and a mesh's textures.
 "use strict";
 
-// Whether a zip is one, by its name or by its first file's. Any other zip is a .zsoup.
+// Whether a zip is one, by its name or by its first file's. Any other zip is a .2dgs or a .zsoup.
 async function isZply(source) {
-  if (/\.zply$/i.test(source.name)) return true;
-  const start = await source.peek(30);
-  if (start.length < 30) return false;
-  const length = start[26] | start[27] << 8;
-  return /\.ply$/i.test(new TextDecoder().decode((await source.peek(30 + length)).subarray(30)));
+  return /\.zply$/i.test(source.name) || /\.ply$/i.test(await firstFileOf(source));
 }
 
 // The .ply's bytes, as an ArrayBuffer: the first's, if there are several. And what finds its textures among the zip's pictures. What else is

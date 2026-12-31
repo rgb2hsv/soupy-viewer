@@ -77,7 +77,7 @@ int main(int argc, char **argv)
 {
     argparse::ArgumentParser args("soupy", "0.1.0");
     args.add_description("Soupy Viewer: qsoups, gsplats, meshes, meshlet hierarchies, point clouds, glTF models and OpenVDB grids.");
-    args.add_argument("files").nargs(argparse::nargs_pattern::any).help("what to open: a .zsoup, .ply, .zply, .spz, .mlod, .vdb, .glb or .gltf, a capture's cameras.json, a scene's metadata.json or an OpenCV calibration .yml, each a path or a URL");
+    args.add_argument("files").nargs(argparse::nargs_pattern::any).help("what to open: a .zsoup, .ply, .zply, .spz, .2dgs, .mlod, .vdb, .glb or .gltf, a capture's cameras.json, a scene's metadata.json or an OpenCV calibration .yml, each a path or a URL");
     args.add_argument("--cameras").help("a capture's cameras for the scene, without opening the scene that they may name").metavar("FILE");
     args.add_argument("--camera").help("view it from a COLMAP camera (world to camera) at its own size: qw,qx,qy,qz,tx,ty,tz,fx,fy,cx,cy,width,height").metavar("NUMBERS");
     args.add_argument("--set").append().help("set one of the panel's settings, once it's open, such as mode=1, outline=true, opacity=0.5 or background=#ffffff").metavar("NAME=VALUE");
