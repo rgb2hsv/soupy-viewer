@@ -177,8 +177,8 @@ bool isZply(ByteSource &source) { return endsWith(lower(source.name), ".zply") |
 std::string flatFormatOf(ByteSource &source)
 {
     const std::string first = firstFile(source);
-    for (const std::string f : {"2dgs", "gstex"}) if (endsWith(lower(source.name), "." + f)) return f;
-    for (const std::string f : {"2dgs", "gstex"}) if (first == f + ".json") return f;
+    for (const std::string f : {"2dgs", "gstex", "texgs"}) if (endsWith(lower(source.name), "." + f)) return f;
+    for (const std::string f : {"2dgs", "gstex", "texgs"}) if (first == f + ".json") return f;
     return "";
 }
 

@@ -15,7 +15,7 @@ std::shared_ptr<Metadata> loadFile(ByteSource &source, Sink &sink, const FindTex
 void loadZsoup(ByteSource &source, Sink &sink);
 std::shared_ptr<Scene> loadPly(ByteSpan bytes, const std::string &name, const FindTexture &find = nullptr);
 void loadSpz(Bytes bytes, const std::string &name, Sink &sink);
-void loadFlat(ByteSource &source, const std::string &format, Sink &sink); // a .2dgs or a .gstex, as flatFormatOf() says
+void loadFlat(ByteSource &source, const std::string &format, Sink &sink); // a .2dgs, .gstex or .texgs, as flatFormatOf() says
 std::shared_ptr<Scene> loadMlod(ByteSpan bytes, const std::string &name);
 // Whether it's glTF, and one, with the files beside it from `source.other`.
 bool isGltf(ByteSpan bytes, const std::string &name);

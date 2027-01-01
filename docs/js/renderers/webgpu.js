@@ -65,10 +65,10 @@ async function createGpuRenderer(software) {
   // The same, for the normals that Matcap and Normals blend, and their shading.
   const layersOf = (code, more = []) => ["MEAN", "AWAY", "PARTS"].map(d => blended(module(code, [...more, "LAYER", d])));
   const layerPipelines = { soup: layersOf(Shaders["gpu-soup"]), splats: layersOf(Shaders["gpu-splat"]) };
-  // Gaussians' pipelines; flat ones', 2D Gaussian Splatting's and GStex's, are made once there are some.
+  // Gaussians' pipelines; flat ones', 2D Gaussian Splatting's and GStex's, and those of Texture-GS's, with a texture around them all, are made once there are some.
   const splatPipelines = { blended: splatPipeline, opaque: opaquePipelines.splats, layers: layerPipelines.splats };
-  const flatPipelines = {};
-  const flatPipelinesOf = (code, own) => flatPipelines[own] || (flatPipelines[own] = { blended: blended(module(code, ["FLAT", own])), opaque: opaque(code, ["FLAT", own]), layers: layersOf(code, ["FLAT", own]) });
+  const otherSplats = {};
+  const pipelinesAs = (code, ...own) => otherSplats[own] || (otherSplats[own] = { blended: blended(module(code, own)), opaque: opaque(code, own), layers: layersOf(code, own) });
   const shadeModule = module(Shaders["gpu-shade"]);
   const shadePipeline = device.createRenderPipeline({ layout: "auto", vertex: { module: shadeModule, entryPoint: "vertexMain" },
     fragment: { module: shadeModule, entryPoint: "fragmentMain", targets: [{ format: targetFormat, blend }] } });
@@ -480,7 +480,7 @@ async function createGpuRenderer(software) {
         } else {
           const splat = storage(s.splat.subarray(0, s.count * 16)), sh = storage(s.sh.subarray(0, s.count * s.shTexels * 4));
           owned.push(splat, sh);
-          const list = [viewBuffer, splat, sh, next.sort.sorted], pipelines = next.splatPipelines = s.flat ? flatPipelinesOf(Shaders["gpu-splat"], s.texels ? "TEXTURED" : "DISC") : splatPipelines;
+          const list = [viewBuffer, splat, sh, next.sort.sorted], pipelines = next.splatPipelines = s.flat ? pipelinesAs(Shaders["gpu-splat"], "FLAT", s.texels ? "TEXTURED" : "DISC") : s.texels ? pipelinesAs(Shaders["gpu-splat"], "WRAPPED") : splatPipelines;
           if (s.texels) {
             if (s.texels.byteLength > device.limits.maxStorageBufferBindingSize) throw new Error(`${s.name} has ${s.texelCount.toLocaleString()} texels, more than WebGPU takes on this graphics card`);
             const texels = storage(s.texels);

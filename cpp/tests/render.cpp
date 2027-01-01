@@ -1263,6 +1263,15 @@ void flatSplats(Gpu &gpu, const Folder &folder)
         check(apart(look(2), ours) > 1, "its normals don't have the textures");
         check(opened(v, gpu, fixture("2dgs/splats.2dgs")).empty() && apart(look(0), theirs) < 1, "a .2dgs after it has none", v.error);
     }
+    // Texture-GS's, with one texture around them all, against its own rasterizer's.
+    {
+        const Image wrapped = decodeImage(fileBytes(fixture("texgs/expected.png")));
+        check(opened(v, gpu, fixture("texgs/splats.texgs")).empty() && v.scene && !v.scene->flat && v.scene->count == 48 && v.scene->shDegree == 3, "splats.texgs opens as splats that aren't flat", v.error);
+        const Image ours = look(0);
+        check(apart(ours, wrapped) < 0.7 && most(ours, wrapped) <= 32, "splats.texgs is drawn as Texture-GS draws it", format("%g apart", apart(ours, wrapped)) + format(", at most %d", most(ours, wrapped)));
+        check(apart(look(2), ours) > 1, "its normals don't have the texture");
+        check(opened(v, gpu, fixture("2dgs/splats.2dgs")).empty() && apart(look(0), theirs) < 1, "a .2dgs after it has none", v.error);
+    }
     // Discs turned 60 degrees around y, one in view: its normal is toward the camera, and it has its own depth all over.
     const std::array<double, 4> turn{std::cos(Pi / 6), 0, std::sin(Pi / 6), 0};
     std::vector<Gaussian> discs;

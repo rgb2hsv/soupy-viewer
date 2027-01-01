@@ -51,7 +51,7 @@ function shRoom(n, degree, dataWidth) {
 }
 
 // The Gaussians without their harmonics (degree 0): each in its own base color from every side.
-function packGaussians(name, size, n, { center: [x, y, z], alpha: alphaOf, dc, scale, rot }, about, t0) {
+function packGaussians(name, size, n, { center: [x, y, z], alpha: alphaOf, dc, scale, rot, normal = null }, about, t0) {
   const dataWidth = 4096, splatRows = Math.max(1, Math.ceil(n * 4 / dataWidth));
   const splat = new Float32Array(dataWidth * splatRows * 4), centers = new Float32Array(n * 3), C0 = 0.28209479177387814;
   const flat = scale.length === 2;
@@ -76,7 +76,7 @@ function packGaussians(name, size, n, { center: [x, y, z], alpha: alphaOf, dc, s
     }
     const s = scale.map(c => Math.exp(c(i))), s2 = s.map(e => e * e);
     const cov = (a, b) => R[a * 3] * R[b * 3] * s2[0] + R[a * 3 + 1] * R[b * 3 + 1] * s2[1] + R[a * 3 + 2] * R[b * 3 + 2] * s2[2];
-    const thin = s[0] <= s[1] && s[0] <= s[2] ? 0 : s[1] <= s[2] ? 1 : 2; // its normal: the shortest axis
+    const thin = normal ?? (s[0] <= s[1] && s[0] <= s[2] ? 0 : s[1] <= s[2] ? 1 : 2); // its normal: the shortest axis, if it isn't given which
     splat.set([px, py, pz, alpha, cov(0, 0), cov(0, 1), cov(0, 2), cov(1, 1), cov(1, 2), cov(2, 2), R[thin], R[3 + thin], ...base, R[6 + thin]], o);
   }
   const rows = [["File", name], ["Size", mb(size)], ["Gaussians", n.toLocaleString()], ...about, ["Mean opacity", (opacitySum / n).toFixed(3)]];

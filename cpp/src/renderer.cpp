@@ -40,7 +40,7 @@ struct Renderer::Pipelines {
         Pipeline blended, opaque;
         std::array<Pipeline, 3> layers;
     };
-    Quads soup, splats, flat, texturedFlat; // flat: splats that are, 2D Gaussian Splatting's; and with textures, GStex's
+    Quads soup, splats, flat, texturedFlat, wrapped; // flat: splats that are, 2D Gaussian Splatting's; and with textures, GStex's; wrapped: Texture-GS's, with one texture around them all
     Pipeline shade, mesh, textured, meshlets, points, sizedPoints, overlay, resolve, filled, around;
     std::map<uint32_t, Pipeline> models; // made as they're needed: one that deforms or not, of triangles, lines or points, solid or see-through
     Pipeline volume, slice;
@@ -156,6 +156,7 @@ Renderer::Renderer(Gpu &g) : gpu(g), pipes(std::make_unique<Pipelines>())
     p.splats = QUADS(kSplats, SplatBindings);
     p.flat = QUADS(kFlat, SplatBindings);
     p.texturedFlat = QUADS(kTexturedFlat, TexturedBindings);
+    p.wrapped = QUADS(kWrapped, TexturedBindings);
 #undef QUADS
     p.shade = gpu.graphics({kScreenVert, kShadeFrag, {Uniform, Sampled, Sampled, Sampled}, TargetFormat, false, true, false, {}, false});
     p.mesh = gpu.graphics({kMeshVert, kMeshFrag, {Uniform}, TargetFormat, false, false, true, {Position, Color, Normal}, false});
@@ -697,7 +698,7 @@ void Renderer::draw(const View &v, std::function<void(double)> done)
 
     const bool shaded = sort && (v.mode == 1 || v.mode == 2); // from the normals, blended by slerp (common.glsl)
     const bool soup = scene && scene->kind == Kind::Soup, blends = v.seams > 0 && soup && sort && v.mode == 0 && !t.levels.empty();
-    const auto own = [&]() -> const Pipelines::Quads & { return soup ? pipes->soup : !scene->flat ? pipes->splats : scene->opacity ? pipes->texturedFlat : pipes->flat; };
+    const auto own = [&]() -> const Pipelines::Quads & { return soup ? pipes->soup : scene->flat ? scene->opacity ? pipes->texturedFlat : pipes->flat : scene->opacity ? pipes->wrapped : pipes->splats; };
     const auto quads = [&](const Pipeline &p, const ImagePtr &mean = nullptr) {
         gpu.bind(p, {viewBuffer, scene->poly, scene->sh, scene->sort->values[0], scene->atlas, scene->over, scene->opacity, mean});
         vkCmdDraw(gpu.cmd(), 4, listed->n, 0, 0);

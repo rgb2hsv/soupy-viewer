@@ -12,21 +12,21 @@ function loadCameras(buffer, name) {
   let data;
   try { data = JSON.parse(new TextDecoder().decode(buffer)); } catch (e) { throw new Error(`${name} isn't valid JSON: ${e.message}`); }
   let scene = null, encodings = null, pose = null, given = null, view = null, attribution = "";
-  const isScene = file => typeof file === "string" && !/^([a-z][a-z\d+.-]*:|[/\\])/i.test(file) && /\.(zsoup|z?ply|spz|2dgs|gstex|mlod)$/i.test(file);
+  const isScene = file => typeof file === "string" && !/^([a-z][a-z\d+.-]*:|[/\\])/i.test(file) && /\.(zsoup|z?ply|spz|2dgs|gstex|texgs|mlod)$/i.test(file);
   if (data && !Array.isArray(data) && (Array.isArray(data.cameras) || data.scene != null || data.encodings != null)) {
     if (data.scene != null) {
-      if (!isScene(data.scene)) throw new Error(`${name}: scene needs a .zsoup, .ply, .zply, .spz, .2dgs, .gstex or .mlod by its path from the metadata's folder, such as "garden-soup.zsoup"`);
+      if (!isScene(data.scene)) throw new Error(`${name}: scene needs a .zsoup, .ply, .zply, .spz, .2dgs, .gstex, .texgs or .mlod by its path from the metadata's folder, such as "garden-soup.zsoup"`);
       scene = data.scene;
     }
     if (data.encodings != null) {
       if (typeof data.encodings !== "object" || Array.isArray(data.encodings) || !Object.keys(data.encodings).length || !Object.values(data.encodings).every(isScene))
-        throw new Error(`${name}: encodings needs names, each with a .zsoup, .ply, .zply, .spz, .2dgs, .gstex or .mlod by its path from the metadata's folder, such as {"gsplats": "garden-splats.spz"}`);
+        throw new Error(`${name}: encodings needs names, each with a .zsoup, .ply, .zply, .spz, .2dgs, .gstex, .texgs or .mlod by its path from the metadata's folder, such as {"gsplats": "garden-splats.spz"}`);
       encodings = data.encodings;
       scene = scene || Object.values(encodings)[0];
     }
     if (data.web != null) {
       if (typeof data.web !== "object" || Array.isArray(data.web) || !Object.entries(data.web).every(([key, file]) => encodings && Object.hasOwn(encodings, key) && isScene(file)))
-        throw new Error(`${name}: web needs names from encodings, each with a .zsoup, .ply, .zply, .spz, .2dgs, .gstex or .mlod by its path from the metadata's folder, such as {"qsoup": "garden-soup-small.zsoup"}`);
+        throw new Error(`${name}: web needs names from encodings, each with a .zsoup, .ply, .zply, .spz, .2dgs, .gstex, .texgs or .mlod by its path from the metadata's folder, such as {"qsoup": "garden-soup-small.zsoup"}`);
       const own = Object.keys(data.web).find(key => encodings[key] === scene);
       if (own) scene = data.web[own];
       encodings = { ...encodings, ...data.web };

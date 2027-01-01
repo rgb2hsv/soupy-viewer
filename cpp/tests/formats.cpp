@@ -180,7 +180,7 @@ static void volumes()
 
 int main()
 {
-    const std::vector<std::string> names = {"blended.zsoup", "zsoup/v3.zsoup", "zsoup/v4.zsoup", "zsoup/v4-mesh.zsoup", "zsoup/v5.zsoup", "avif/avif.zsoup", "avif/webp.zsoup", "texel-opacity/quads.zsoup", "texel-opacity/quads.ply", "cells/quads.zsoup", "cells/quads.ply", "cells/opacities.zsoup", "cells/opacities.ply", "spz/splats.ply", "spz/niantic_v2.spz", "spz/niantic_v3.spz", "2dgs/splats.ply", "2dgs/splats.2dgs", "gstex/splats.gstex",
+    const std::vector<std::string> names = {"blended.zsoup", "zsoup/v3.zsoup", "zsoup/v4.zsoup", "zsoup/v4-mesh.zsoup", "zsoup/v5.zsoup", "avif/avif.zsoup", "avif/webp.zsoup", "texel-opacity/quads.zsoup", "texel-opacity/quads.ply", "cells/quads.zsoup", "cells/quads.ply", "cells/opacities.zsoup", "cells/opacities.ply", "spz/splats.ply", "spz/niantic_v2.spz", "spz/niantic_v3.spz", "2dgs/splats.ply", "2dgs/splats.2dgs", "gstex/splats.gstex", "texgs/splats.texgs",
         "gltf/still.gltf", "gltf/meshopt.glb", "gltf/moving.glb", "gltf/ktx2.glb", "gltf/environment.glb"};
     std::vector<std::pair<std::string, Bytes>> files;
     for (const std::string &n : names) files.push_back({n, fileBytes(fixture(n))});
@@ -264,7 +264,7 @@ int main()
     }
 
     // However it's cut up.
-    for (const std::string name : {"zsoup/v3.zsoup", "zsoup/v5.zsoup", "avif/avif.zsoup", "texel-opacity/quads.zsoup", "cells/quads.zsoup", "cells/opacities.zsoup", "2dgs/splats.2dgs", "gstex/splats.gstex"}) for (const size_t size : {1, 7, 1000}) {
+    for (const std::string name : {"zsoup/v3.zsoup", "zsoup/v5.zsoup", "avif/avif.zsoup", "texel-opacity/quads.zsoup", "cells/quads.zsoup", "cells/opacities.zsoup", "2dgs/splats.2dgs", "gstex/splats.gstex", "texgs/splats.texgs"}) for (const size_t size : {1, 7, 1000}) {
         Collect c;
         Pieces source(fileBytes(fixture(name)), size);
         const std::string error = errorOf([&] { loadFile(source, c); });
@@ -408,6 +408,43 @@ int main()
         complains(painted("4", {{"splats.bin", planes}, {"textures.bin", textures.substr(1)}}), "39 bytes, not the 40");
         complains(painted("4", {{"splats.bin", planes}, {"textures.bin", large}}), "don't add up");
         complains(file(header("1", "2", "0"), {{"splats.bin", planes}}), "before its gstex.json");
+
+        // And with one texture around them, a .texgs, of 2 x 2 texels a side: tests/texgs.mjs has it too.
+        const std::vector<int> mappingNumbers = {0xff, 0, 0xff, 0, 0, 0, 0, 0x80, 0, 0, 0x3c, 0, 0, 0, 0, 0, 0, 0, 0, 0xbc, 0, 0, 0, 0, 0, 0, 0x40, 0, 0, 0, 0, 0};
+        const std::string mapping(mappingNumbers.begin(), mappingNumbers.end()), thick = planes + std::string("\0\2", 2);
+        std::string cube(24 * 6, '\0');
+        cube[0] = 2, cube[1] = 4, cube[2] = 1, cube[4] = 8, cube[24 * 3] = 2;
+        const auto wrapped = [&](const std::string &side, const std::vector<std::pair<std::string, std::string>> &parts) {
+            std::string json = header("1", "2", "0");
+            json.replace(json.find("2dgs"), 4, "texgs");
+            json.insert(json.size() - 1, ",\"textureSize\":" + side + ",\"texelStep\":0.25,\"thickness\":{\"low\":-5,\"step\":1}");
+            std::vector<std::pair<std::string, std::string>> all = {{"texgs.json", json}};
+            all.insert(all.end(), parts.begin(), parts.end());
+            return bytesOf(zipOf(all));
+        };
+        const Collect around = load(wrapped("2", {{"splats.bin", thick}, {"mapping.bin", mapping}, {"texture.bin", cube}}), "two.zip");
+        const auto words = values<uint32_t>(around, "texels");
+        const auto floats = values<float>(around, "texels"), shapes = values<float>(around, "splat");
+        check(!around.scene->flat && words.size() == (15 + 24) * 2 && words[0] == 15 && words[1] == 2, "a .texgs says where its texels are");
+        const std::vector<double> places = {0, 0, -1, std::exp(2), 0, 0, 0, 2 * std::exp(3), 0, 0, 0, 0, 3 * std::exp(-2), 0, -1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, -std::exp(3), 3 * std::exp(-1), 0};
+        bool same = true;
+        for (size_t k = 0; k < places.size(); k++) same = same && std::abs(floats[2 + k] - places[k]) < 1e-4 * std::max(1.0, std::abs(places[k]));
+        check(same, "where the splats of a .texgs are on the sphere");
+        same = true;
+        const std::vector<double> red = {0.25, 0.75, 0, 0, 1};
+        for (size_t t = 0; t < 24; t++) same = same && words[(15 + t) * 2] == (uint32_t(toHalf(red[std::min<size_t>(t, 4)])) | uint32_t(toHalf(64)) << 16) && words[(15 + t) * 2 + 1] == 0;
+        check(same, "the texels of a .texgs");
+        check(std::abs(shapes[26] - 1) < 1e-6 && std::abs(shapes[20] - std::exp(-6)) < 1e-6 && std::abs(shapes[4] - std::exp(-4)) < 1e-6, "a .texgs's splats have their thickness, and the third axis for a normal");
+        const auto objects = [&](Bytes bytes, const char *what) {
+            const std::string error = errorOf([&] { load(std::move(bytes), "bad.texgs"); });
+            check(has(error, what) && has(error, "bad.texgs"), std::string("a .texgs says: ") + what, error);
+        };
+        objects(wrapped("0", {}), "0 texels wide");
+        objects(wrapped("2", {{"splats.bin", thick}}), "no mapping.bin");
+        objects(wrapped("2", {{"splats.bin", thick}, {"mapping.bin", mapping}}), "no texture.bin");
+        objects(wrapped("2", {{"mapping.bin", mapping}}), "before its splats.bin");
+        objects(wrapped("2", {{"splats.bin", thick}, {"texture.bin", cube}}), "before its mapping.bin");
+        objects(wrapped("2", {{"splats.bin", thick}, {"mapping.bin", mapping}, {"texture.bin", cube.substr(1)}}), "143 bytes, not the 144");
     }
     const auto fails = [&](Bytes bytes, const std::string &name) { return errorOf([&] { load(std::move(bytes), name); }); };
     check(has(fails(fileBytes(fixture("spz/niantic_v4.spz")), "v4.spz"), "zstd"), "version 4 of .spz says why it doesn't open", fails(fileBytes(fixture("spz/niantic_v4.spz")), "v4.spz"));

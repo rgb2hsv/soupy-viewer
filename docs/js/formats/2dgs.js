@@ -1,7 +1,8 @@
-// Flat Gaussians, which antsy-library writes: .2dgs, 2D Gaussian Splatting's, and .gstex, GStex's, each of which has a texture.
+// Gaussians that antsy-library writes: .2dgs, 2D Gaussian Splatting's flat ones, .gstex, GStex's, each of which has a texture, and .texgs, Texture-GS's, which have one for
+// all of them, and aren't quite flat.
 "use strict";
 
-const FlatFormats = { "2dgs": "2D Gaussian Splatting", gstex: "GStex" };
+const FlatFormats = { "2dgs": "2D Gaussian Splatting", gstex: "GStex", texgs: "Texture-GS" };
 
 // Which of them a zip is, by its name or by its first file's, or null.
 async function flatFormatOf(source) {
@@ -9,10 +10,11 @@ async function flatFormatOf(source) {
   return Object.keys(FlatFormats).find(f => source.name.toLowerCase().endsWith("." + f)) || Object.keys(FlatFormats).find(f => first === f + ".json") || null;
 }
 
-// A zip of <format>.json, which says how many there are and what the steps of their values are, splats.bin, a .gstex's textures.bin and then
+// A zip of <format>.json, which says how many there are and what the steps of their values are, splats.bin, a .gstex's textures.bin or a .texgs's mapping.bin and texture.bin, and then
 // harmonics.bin (the README has the layout). show(scene, what's next, fraction) draws them in their base colors while the rest is still coming.
 async function loadFlat(source, format, show) {
-  const t0 = performance.now(), name = source.name, header = format + ".json", textured = format === "gstex";
+  const t0 = performance.now(), name = source.name, header = format + ".json", wrapped = format === "texgs", textured = format === "gstex" || wrapped;
+  let axes = null, sizes = null, onSphere = null; // a .texgs's, until its mapping.bin
   let info = null, n = 0, degree = 0, flat = null, whole = null;
   const part = async (file, chunks, each) => {
     const bytes = await gather(chunks);
@@ -26,7 +28,7 @@ async function loadFlat(source, format, show) {
       n = info.splats;
       degree = info.degree;
     } else if (file === "splats.bin") {
-      const b = await part(file, chunks, 25), at = (plane, i) => b[plane * n + i];
+      const b = await part(file, chunks, wrapped ? 26 : 25), at = (plane, i) => b[plane * n + i];
       // Each position is a step from the one before it.
       const places = [0, 1, 2].map(a => {
         const out = new Float64Array(n);
@@ -51,17 +53,38 @@ async function loadFlat(source, format, show) {
         }
         q[i * 4 + largest] = Math.sqrt(Math.max(0, 1 - squares));
       }
+      const size = [i => info.sizes.low + info.sizes.step * at(19, i), i => info.sizes.low + info.sizes.step * at(20, i)];
+      if (wrapped) {
+        size.push(i => info.thickness.low + info.thickness.step * at(25, i));
+        axes = new Float64Array(n * 6);
+        sizes = new Float64Array(n * 3);
+        for (let i = 0; i < n; i++) {
+          const [w, x, y, z] = q.subarray(i * 4, i * 4 + 4);
+          axes.set([1 - 2 * (y * y + z * z), 2 * (x * y + w * z), 2 * (x * z - w * y), 2 * (x * y - w * z), 1 - 2 * (x * x + z * z), 2 * (y * z + w * x)], i * 6);
+          for (let k = 0; k < 3; k++) sizes[i * 3 + k] = Math.exp(size[k](i));
+        }
+      }
       flat = whole = packGaussians(name, source.total || source.got, n, {
         center: places.map(p => i => p[i]), alpha: i => at(12, i) / 255,
         dc: [0, 1, 2].map(c => i => info.colors.low + info.colors.step * (at(13 + c * 2, i) | at(14 + c * 2, i) << 8)),
-        scale: [0, 1].map(k => i => info.sizes.low + info.sizes.step * at(19 + k, i)), rot: [0, 1, 2, 3].map(k => i => q[i * 4 + k]),
-      }, [["Format", `${FlatFormats[format]} (.${format} version 1)`], ...(textured ? [["Texels", info.texels.toLocaleString()]] : []), ["Harmonics", `degree ${degree}`]], t0);
+        scale: size, normal: wrapped ? 2 : null, rot: [0, 1, 2, 3].map(k => i => q[i * 4 + k]),
+      }, [["Format", `${FlatFormats[format]} (.${format} version 1)`], ...(textured ? [["Texels", wrapped ? `6 × ${info.textureSize} × ${info.textureSize}` : info.texels.toLocaleString()]] : []), ["Harmonics", `degree ${degree}`]], t0);
       if ((degree > 0 || textured) && show) await show(flat, textured ? "Adding the textures" : "Adding the colors that change with the view", 0.5);
-    } else if (file === "textures.bin" && textured) {
+    } else if (file === "textures.bin" && format === "gstex") {
       if (!flat) throw new Error(`${name} has textures.bin before its splats.bin`);
       const bytes = await gather(chunks);
       if (bytes.length !== n * 8 + info.texels * 6) throw new Error(`${name}'s textures.bin has ${bytes.length} bytes, not the ${n * 8 + info.texels * 6} of its ${n} splats and ${info.texels} texels`);
       whole = flat = { ...flat, ...unpackTextures(name, info, bytes, flat.dataWidth) };
+    } else if (file === "mapping.bin" && wrapped) {
+      if (!flat) throw new Error(`${name} has mapping.bin before its splats.bin`);
+      onSphere = startWrapped(name, info, await part(file, chunks, 16), axes, sizes, flat.dataWidth);
+      axes = sizes = null;
+    } else if (file === "texture.bin" && wrapped) {
+      if (!onSphere) throw new Error(`${name} has texture.bin before its mapping.bin`);
+      const bytes = await gather(chunks);
+      if (bytes.length !== onSphere.texelCount * 6) throw new Error(`${name}'s texture.bin has ${bytes.length} bytes, not the ${onSphere.texelCount * 6} of its 6 x ${info.textureSize} x ${info.textureSize} texels`);
+      fillWrapped(onSphere, info, bytes);
+      whole = flat = { ...flat, ...onSphere };
     } else if (file === "harmonics.bin" && degree > 0) {
       if (!flat) throw new Error(`${name} has harmonics.bin before its splats.bin`);
       const b = await part(file, chunks, ((degree + 1) ** 2 - 1) * 3);
@@ -69,7 +92,7 @@ async function loadFlat(source, format, show) {
     } else for await (const chunk of chunks) void chunk;
   }
   if (!flat) throw new Error(`${name} has no ${info ? "splats.bin" : header}`);
-  if (textured && !flat.texels) throw new Error(`${name} has no textures.bin`);
+  if (textured && !flat.texels) throw new Error(`${name} has no ${!wrapped ? "textures.bin" : onSphere ? "texture.bin" : "mapping.bin"}`);
   if (whole.shDegree !== degree) throw new Error(`${name} has no harmonics.bin`);
   return whole;
 }
@@ -79,12 +102,7 @@ async function loadFlat(source, format, show) {
 function unpackTextures(name, { splats: n, texels: count, texelStep }, bytes, dataWidth) {
   const texels = new Uint32Array(dataWidth * Math.ceil((n + 1 + count) / dataWidth) * 2);
   const size = (axis, i) => (bytes[axis * 4 * n + i] | bytes[(axis * 4 + 1) * n + i] << 8 | bytes[(axis * 4 + 2) * n + i] << 16 | bytes[(axis * 4 + 3) * n + i] << 24) >>> 0;
-  // Colors are whole numbers of steps, few enough that each one's half float is made once.
-  const Most = 1 << 16, halves = new Int32Array(Most * 2).fill(-1), steps = new Int32Array(count * 3);
-  const half = v => {
-    const at = Math.min(Math.max(v + Most, 0), 2 * Most - 1);
-    return halves[at] < 0 ? halves[at] = toHalf((at - Most) * texelStep) : halves[at];
-  };
+  const half = halvesOf(texelStep), steps = new Int32Array(count * 3);
   let first = 0, before = -1;
   for (let i = 0; i < n; i++) {
     const along = size(0, i), across = size(1, i);
@@ -107,7 +125,16 @@ function unpackTextures(name, { splats: n, texels: count, texelStep }, bytes, da
   }
   if (first !== count) throw new Error(`${name}'s textures don't add up to its ${count} texels`);
   texels[n * 2] = n + 1 + count;
-  return { texels, texelCount: count };
+  return { texels, texelsFrom: n + 1, texelCount: count };
+}
+
+// What gives the half float of a color, in whole numbers of steps: few enough that each one's is made once.
+function halvesOf(step) {
+  const Most = 1 << 16, halves = new Int32Array(Most * 2).fill(-1);
+  return v => {
+    const at = Math.min(Math.max(v + Most, 0), 2 * Most - 1);
+    return halves[at] < 0 ? halves[at] = toHalf((at - Most) * step) : halves[at];
+  };
 }
 
 // What the header says, if this viewer can draw it.
@@ -120,7 +147,8 @@ function headerOfFlat(name, format, text) {
   if (!Number.isSafeInteger(info.splats) || info.splats < 0) throw new Error(`${name}'s ${format}.json doesn't say how many splats it has`);
   if (![0, 1, 2, 3].includes(info.degree)) throw new Error(`${name} has harmonics of degree ${info.degree}; this viewer goes to 3`);
   if (format === "gstex" && !(Number.isSafeInteger(info.texels) && info.texels >= info.splats && Number.isFinite(info.texelStep))) throw new Error(`${name}'s ${format}.json doesn't say how many texels it has and their step`);
-  const steps = [info.positionStep, info.colors?.low, info.colors?.step, info.sizes?.low, info.sizes?.step];
+  if (format === "texgs" && !(Number.isSafeInteger(info.textureSize) && info.textureSize > 0 && info.textureSize <= 8192 && Number.isFinite(info.texelStep))) throw new Error(`${name}'s texgs.json doesn't say how many texels its texture has and their step`);
+  const steps = [...(format === "texgs" ? [info.thickness?.low, info.thickness?.step] : []), info.positionStep, info.colors?.low, info.colors?.step, info.sizes?.low, info.sizes?.step];
   if (!steps.every(Number.isFinite)) throw new Error(`${name}'s ${format}.json lacks the steps of its values`);
   if (!Array.isArray(info.harmonicSteps) || info.harmonicSteps.length !== info.degree || !info.harmonicSteps.every(Number.isFinite)) throw new Error(`${name}'s harmonicSteps needs a number for each degree`);
   return info;

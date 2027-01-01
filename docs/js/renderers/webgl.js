@@ -39,11 +39,11 @@ function createGlRenderer() {
   const opaquePrograms = { soup: link("gl-soup-vertex", "gl-soup-fragment", ["aId"], ["OPAQUE"]), splats: link("gl-splat-vertex", "gl-splat-fragment", ["aId"], ["OPAQUE"]) };
   // The same, for the normals that Matcap and Normals blend.
   const layerPrograms = { soup: link("gl-soup-vertex", "gl-soup-fragment", ["aId"], ["LAYER"]), splats: link("gl-splat-vertex", "gl-splat-fragment", ["aId"], ["LAYER"]) };
-  // Flat Gaussians, 2D Gaussian Splatting's, and those with textures, GStex's, the same three ways, compiled once there are some.
-  const drawnAs = s => s.texels ? "texturedFlat" : s.flat ? "flat" : s.kind; // whose programs
-  const compileFlat = as => {
+  // Flat Gaussians, 2D Gaussian Splatting's, and those with textures, GStex's, and Texture-GS's with one around them all, the same three ways, compiled once there are some.
+  const drawnAs = s => s.texels ? s.flat ? "texturedFlat" : "wrapped" : s.flat ? "flat" : s.kind; // whose programs
+  const compileSplats = as => {
     if (programs[as]) return;
-    const own = as === "flat" ? ["FLAT"] : ["FLAT", "TEXTURED"];
+    const own = { flat: ["FLAT"], texturedFlat: ["FLAT", "TEXTURED"], wrapped: ["WRAPPED"] }[as];
     [[programs, []], [opaquePrograms, ["OPAQUE"]], [layerPrograms, ["LAYER"]]].forEach(([into, defines]) => { into[as] = link("gl-splat-vertex", "gl-splat-fragment", ["aId"], [...own, ...defines]); });
   };
   // Models, compiled once there is one: most files aren't.
@@ -466,7 +466,7 @@ function createGlRenderer() {
           owned.textures.push(poly, sh, atlas, over, opacity);
           next.units = [[gl.TEXTURE_2D, "uPoly", poly], [gl.TEXTURE_2D, "uSh", sh], [gl.TEXTURE_2D_ARRAY, "uAtlas", atlas], [gl.TEXTURE_2D_ARRAY, "uOver", over], [gl.TEXTURE_2D, "uTexelOpacity", opacity]];
         } else {
-          if (s.flat) compileFlat(drawnAs(s));
+          compileSplats(drawnAs(s));
           next.flat = s.flat;
           next.texels = !!s.texels;
           const splat = texture(s.splat, s.dataWidth, s.splatRows, gl.RGBA32F, gl.RGBA, gl.FLOAT);
@@ -475,7 +475,7 @@ function createGlRenderer() {
           next.units = [[gl.TEXTURE_2D, "uSplat", splat], [gl.TEXTURE_2D, "uShHalf", sh]];
           if (s.texels) {
             const rows = s.texels.length / 2 / s.dataWidth, most = gl.getParameter(gl.MAX_TEXTURE_SIZE);
-            if (rows > most) throw new Error(`${s.name} has ${s.texelCount.toLocaleString()} texels, more than WebGL2 takes on this graphics card (${((most * s.dataWidth) - s.count - 1).toLocaleString()})`);
+            if (rows > most) throw new Error(`${s.name} has ${s.texelCount.toLocaleString()} texels, more than WebGL2 takes on this graphics card (${(most * s.dataWidth - s.texelsFrom).toLocaleString()})`);
             const texels = texture(s.texels, s.dataWidth, rows, gl.RG32UI, gl.RG_INTEGER, gl.UNSIGNED_INT);
             owned.textures.push(texels);
             next.units.push([gl.TEXTURE_2D, "uTexels", texels]);

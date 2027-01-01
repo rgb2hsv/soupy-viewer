@@ -1,4 +1,4 @@
-// The Gaussians of a PLY, of an SPZ, and of a .2dgs or .gstex.
+// The Gaussians of a PLY, of an SPZ, and of a .2dgs, .gstex or .texgs.
 #include "splats.hpp"
 #include "../bvh.hpp"
 #include "../json.hpp"
@@ -165,15 +165,74 @@ static std::vector<uint32_t> unpackTextures(const std::string &name, const Bytes
     return out;
 }
 
-// Flat Gaussians, which antsy-library writes: 2D Gaussian Splatting's in a .2dgs, and GStex's in a .gstex. Each is a zip of <kind>.json, which says how many
-// there are and what the steps of their values are, splats.bin, a .gstex's textures.bin, and then harmonics.bin. The README says what's in them. They're
-// drawn in their base colors as soon as those are in.
+// A .texgs's splats on its texture, as the renderer takes them (Sink::splatTextures()), with room for the texels after them.
+static std::vector<uint32_t> startWrapped(const Bytes &bytes, const std::vector<Gaussian> &splats, size_t side)
+{
+    const size_t n = splats.size(), from = 1 + n * 7;
+    std::vector<uint32_t> out((from + 6 * side * side) * 2);
+    out[0] = uint32_t(from);
+    out[1] = uint32_t(side);
+    parallelFor(n, [&](size_t begin, size_t end) {
+        for (size_t i = begin; i < end; i++) {
+            const auto two = [&](size_t k) { return uint16_t(bytes[k * 2 * n + i] | bytes[(k * 2 + 1) * n + i] << 8); };
+            float *o = reinterpret_cast<float *>(&out[2 + i * 14]);
+            // A direction as an octahedron's surface, unfolded to a square.
+            double x = two(0) / 65535.0 * 2 - 1, y = two(1) / 65535.0 * 2 - 1;
+            const double z = 1 - std::abs(x) - std::abs(y);
+            if (z < 0) {
+                const double was = x;
+                x = (1 - std::abs(y)) * (x < 0 ? -1 : 1);
+                y = (1 - std::abs(was)) * (y < 0 ? -1 : 1);
+            }
+            const double l = std::sqrt(x * x + y * y + z * z);
+            o[0] = float(x / l), o[1] = float(y / l), o[2] = float(z / l);
+            // The file has the change for a deviation along each of the first two axes.
+            const auto [qw, qx, qy, qz] = splats[i].rot;
+            const Vec3 axes[2] = {{1 - 2 * (qy * qy + qz * qz), 2 * (qx * qy + qw * qz), 2 * (qx * qz - qw * qy)}, {2 * (qx * qy - qw * qz), 1 - 2 * (qx * qx + qz * qz), 2 * (qy * qz + qw * qx)}};
+            for (size_t row = 0; row < 3; row++)
+                for (size_t c = 0; c < 3; c++) {
+                    double sum = 0;
+                    for (size_t k = 0; k < 2; k++) sum += double(fromHalf(two(2 + k * 3 + row))) / std::exp(splats[i].scale[k]) * axes[k][c];
+                    o[3 + row * 3 + c] = float(sum);
+                }
+            o[12] = float(3 * std::exp(std::max({splats[i].scale[0], splats[i].scale[1], splats[i].scale[2]})));
+        }
+    });
+    return out;
+}
+// And the texels: each is told from its left neighbor, and a row's first from the first of the row before, through all six faces.
+static void fillWrapped(std::vector<uint32_t> &out, const Bytes &bytes, size_t side, double step)
+{
+    const size_t count = 6 * side * side, from = out[0];
+    parallelFor(3, [&](size_t begin, size_t end) {
+        for (size_t c = begin; c < end; c++) {
+            int32_t first = 0, at = 0;
+            // Red and green are halves of one word.
+            uint16_t *halves = reinterpret_cast<uint16_t *>(&out[from * 2]) + c;
+            for (size_t t = 0; t < count; t++) {
+                const uint32_t zigzag = uint32_t(bytes[c * 2 * count + t] | bytes[(c * 2 + 1) * count + t] << 8);
+                const int32_t move = int32_t(zigzag >> 1) ^ -int32_t(zigzag & 1);
+                at = t % side ? at + move : first = first + move;
+                halves[t * 4] = toHalf(at * step);
+            }
+        }
+    }, 1);
+}
+
+// Gaussians that antsy-library writes: 2D Gaussian Splatting's flat ones in a .2dgs, GStex's in a .gstex, and Texture-GS's, which aren't quite flat, in a .texgs. Each is a zip
+// of <kind>.json, which says how many there are and what the steps of their values are, splats.bin, a .gstex's textures.bin or a .texgs's mapping.bin and texture.bin, and then
+// harmonics.bin. The README says what's in them. They're drawn in their base colors as soon as those are in.
 void loadFlat(ByteSource &source, const std::string &kind, Sink &sink)
 {
-    const bool textured = kind == "gstex";
+    const bool wrapped = kind == "texgs", textured = kind == "gstex" || wrapped;
     const std::string header = kind + ".json";
     size_t texels = 0;
     double texelStep = 0;
+    // A .texgs's: how many texels the cube's sides have, its thickness's steps, and its splats until its mapping.bin.
+    size_t side = 0;
+    double thinLow = 0, thinStep = 0;
+    std::vector<Gaussian> own;
+    std::vector<uint32_t> onSphere;
     const double t0 = nowMs();
     const std::string &name = source.name;
     ZipReader zip(source);
@@ -207,14 +266,20 @@ void loadFlat(ByteSource &source, const std::string &kind, Sink &sink)
             sizeLow = number(sizes, "low"), sizeStep = number(sizes, "step");
             if (!numbers(steps, given)) throw std::runtime_error(name + "'s harmonicSteps needs a number for each degree");
             for (uint32_t k = 0; k < given; k++) harmonicSteps[k] = steps[k].GetDouble();
-            if (textured) {
+            if (wrapped) {
+                const uint64_t has = whole(d, "textureSize");
+                if (has == 0 || has > 8192) throw std::runtime_error(name + format(" says its texture is %llu texels wide", static_cast<unsigned long long>(has)));
+                side = has, texels = 6 * side * side, texelStep = number(d, "texelStep");
+                const Json &thickness = need(d, "thickness");
+                thinLow = number(thickness, "low"), thinStep = number(thickness, "step");
+            } else if (textured) {
                 const uint64_t has = whole(d, "texels");
                 if (has < count || has > INT32_MAX / 2) throw std::runtime_error(name + format(" says it has %llu texels", static_cast<unsigned long long>(has)));
                 texels = has, texelStep = number(d, "texelStep");
             }
             n = count, degree = int(given);
         } else if (file == "splats.bin") {
-            const Bytes b = part(file, 25);
+            const Bytes b = part(file, wrapped ? 26 : 25);
             const auto at = [&](size_t plane, size_t i) { return uint32_t(b[plane * n + i]); };
             // Each position is a step from the one before it.
             std::vector<double> places(n * 3);
@@ -226,8 +291,9 @@ void loadFlat(ByteSource &source, const std::string &kind, Sink &sink)
                     places[i * 3 + a] = double(sum) * positionStep;
                 }
             }
-            Rows about = {{"Format", textured ? "GStex (.gstex version 1)" : "2D Gaussian Splatting (.2dgs version 1)"}, {"Harmonics", format("degree %d", degree)}};
-            if (textured) about.insert(about.begin() + 1, {"Texels", grouped(texels)});
+            Rows about = {{"Format", wrapped ? "Texture-GS (.texgs version 1)" : textured ? "GStex (.gstex version 1)" : "2D Gaussian Splatting (.2dgs version 1)"}, {"Harmonics", format("degree %d", degree)}};
+            if (textured) about.insert(about.begin() + 1, {"Texels", wrapped ? format("6 × %zu × %zu", side, side) : grouped(texels)});
+            own.resize(wrapped ? n : 0);
             auto scene = packGaussians(name, size_t(source.total ? source.total : source.got), n, [&](size_t i) {
                 Gaussian g{};
                 for (size_t c = 0; c < 3; c++) {
@@ -236,6 +302,7 @@ void loadFlat(ByteSource &source, const std::string &kind, Sink &sink)
                 }
                 g.alpha = at(12, i) / 255.0;
                 for (size_t k = 0; k < 2; k++) g.scale[k] = sizeLow + sizeStep * at(19 + k, i);
+                if (wrapped) g.scale[2] = thinLow + thinStep * at(25, i);
                 // Which of w x y z is largest in the top 2 bits, then the others in order.
                 uint32_t packed = at(21, i) | at(22, i) << 8 | at(23, i) << 16 | at(24, i) << 24;
                 const size_t largest = packed >> 30;
@@ -247,8 +314,9 @@ void loadFlat(ByteSource &source, const std::string &kind, Sink &sink)
                     packed >>= 10;
                 }
                 g.rot[largest] = std::sqrt(std::max(0.0, 1 - squares));
+                if (wrapped) own[i] = g;
                 return g;
-            }, about, t0, true);
+            }, about, t0, !wrapped, true);
             rows = scene->rows;
             sink.check();
             tree = Task<std::shared_ptr<Bvh>>([scene, &sink] { return buildBvh(*scene, scene->capacity, [&sink] { sink.check(); }); });
@@ -256,13 +324,25 @@ void loadFlat(ByteSource &source, const std::string &kind, Sink &sink)
             drawn = true;
             if (textured) sink.stage("Adding the textures", 0.5);
             else if (degree > 0) sink.stage("Adding the colors that change with the view", 0.5);
-        } else if (file == "textures.bin" && textured) {
+        } else if (file == "textures.bin" && kind == "gstex") {
             if (!drawn) throw std::runtime_error(name + " has textures.bin before its splats.bin");
             const Bytes b = zip.gather();
             sink.check();
             const size_t needs = n * 8 + texels * 6;
             if (b.size() != needs) throw std::runtime_error(name + format("'s textures.bin has %zu bytes, not the %zu of its %zu splats", b.size(), needs, n) + format(" and %zu texels", texels));
             sink.splatTextures(unpackTextures(name, b, n, texels, texelStep));
+            painted = true;
+        } else if (file == "mapping.bin" && wrapped) {
+            if (!drawn) throw std::runtime_error(name + " has mapping.bin before its splats.bin");
+            onSphere = startWrapped(part(file, 16), own, side);
+            own = {};
+        } else if (file == "texture.bin" && wrapped) {
+            if (onSphere.empty()) throw std::runtime_error(name + " has texture.bin before its mapping.bin");
+            const Bytes b = zip.gather();
+            sink.check();
+            if (b.size() != texels * 6) throw std::runtime_error(name + format("'s texture.bin has %zu bytes, not the %zu of its 6 x %zu x %zu texels", b.size(), texels * 6, side, side));
+            fillWrapped(onSphere, b, side, texelStep);
+            sink.splatTextures(std::move(onSphere));
             painted = true;
         } else if (file == "harmonics.bin" && degree > 0) {
             if (!drawn) throw std::runtime_error(name + " has harmonics.bin before its splats.bin");
@@ -274,7 +354,7 @@ void loadFlat(ByteSource &source, const std::string &kind, Sink &sink)
         }
     }
     if (!drawn) throw std::runtime_error(name + " has no " + (n ? "splats.bin" : header));
-    if (textured && !painted) throw std::runtime_error(name + " has no textures.bin");
+    if (textured && !painted) throw std::runtime_error(name + " has no " + (!wrapped ? "textures.bin" : own.empty() ? "texture.bin" : "mapping.bin"));
     if (degree > 0 && !colored) throw std::runtime_error(name + " has no harmonics.bin");
     const double decoded = nowMs() - t0;
     sink.tree(tree.get());

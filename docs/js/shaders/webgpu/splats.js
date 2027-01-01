@@ -1,4 +1,4 @@
-// Gaussians. With FLAT and DISC, 2D Gaussian Splatting's, and with FLAT and TEXTURED, GStex's, as in WebGL2.
+// Gaussians. With FLAT and DISC, 2D Gaussian Splatting's, with FLAT and TEXTURED, GStex's, and with WRAPPED, Texture-GS's, as in WebGL2.
 "use strict";
 Shaders["gpu-splat"] = `
 @group(0) @binding(0) var<uniform> V: View;
@@ -7,6 +7,15 @@ Shaders["gpu-splat"] = `
 @group(0) @binding(3) var<storage, read> order: array<u32>;    // far to near
 #ifdef TEXTURED
 @group(0) @binding(4) var<storage, read> texels: array<vec2u>; // each splat's first texel and how many it has along its first axis, one splat more, then the texels: 3 half floats each
+#endif
+#ifdef WRAPPED
+@group(0) @binding(4) var<storage, read> texels: array<vec2u>; // where the texels begin and how many the cube's sides have, then each splat's place on it, then the texels: 3 half floats each
+const SplatReach = TexturedReach; // it fills 16-pixel tiles as GStex does, which goes past 3 deviations
+const SplatMost = 0.99;
+#endif
+#ifndef WRAPPED
+const SplatReach = 3.0;
+const SplatMost = 0.999;
 #endif
 
 struct Out {
@@ -25,6 +34,14 @@ struct Out {
 #endif
 #ifdef TEXTURED
   @location(10) @interpolate(flat) picture: vec3i, // the texture's first texel, and how many there are along the first axis and the second
+#endif
+#ifdef WRAPPED
+  @location(7) @interpolate(flat) center: vec3f, // in the camera's space
+  @location(8) @interpolate(flat) start: vec4f,  // where the center is on the sphere that the texture is around, and how far from the center that's followed
+  @location(9) @interpolate(flat) slopeX: vec3f, // how it changes with the place in the camera's space
+  @location(10) @interpolate(flat) slopeY: vec3f,
+  @location(11) @interpolate(flat) slopeZ: vec3f,
+  @location(12) @interpolate(flat) picture: vec2i, // the first texel, and how many the cube's sides have
 #endif
 }
 
@@ -83,6 +100,23 @@ fn vertexMain(@builtin(vertex_index) vertex: u32, @builtin(instance_index) insta
   o.down = down / dot(down, down);
   o.center = t;
 #endif
+#ifdef WRAPPED
+  if (t.z <= FlatNear) { return o; }
+  // Where the texture is, for the plane through the center: startWrapped (formats/texgs.js) has the layout.
+  let own = 1u + id * 7u;
+  let w1 = bitcast<vec2f>(texels[own + 1u]);
+  let w2 = bitcast<vec2f>(texels[own + 2u]);
+  let w3 = bitcast<vec2f>(texels[own + 3u]);
+  let w4 = bitcast<vec2f>(texels[own + 4u]);
+  let w5 = bitcast<vec2f>(texels[own + 5u]);
+  let slope = transpose(mat3x3f(vec3f(w1.y, w2), vec3f(w3, w4.x), vec3f(w4.y, w5)));
+  o.start = vec4f(bitcast<vec2f>(texels[own]), w1.x, bitcast<f32>(texels[own + 6u].x));
+  o.slopeX = slope * V.r0.xyz;
+  o.slopeY = slope * V.r1.xyz;
+  o.slopeZ = slope * V.r2.xyz;
+  o.center = t;
+  o.picture = vec2i(texels[0]);
+#endif
 #ifndef FLAT
   if (t.z < Near) { return o; }
   // 3DGS's projection: the Jacobian at the center (clamped a little past the view, as 3DGS clamps it), then blur.
@@ -104,7 +138,7 @@ fn vertexMain(@builtin(vertex_index) vertex: u32, @builtin(instance_index) insta
   if (!(det > 0.0)) { return o; }
   o.conic = vec3f(c, -b, a) / det;
   let mid = 0.5 * (a + c);
-  let radius = ceil(3.0 * sqrt(mid + sqrt(max(0.1, mid * mid - det))));
+  let radius = ceil(SplatReach * sqrt(mid + sqrt(max(0.1, mid * mid - det))));
   o.mean = vec2f(fx * t.x / t.z + V.lens.z - 0.5, fy * t.y / t.z + V.lens.w - 0.5);
   var low = o.mean - radius;
   var high = o.mean + radius;
@@ -118,6 +152,9 @@ fn vertexMain(@builtin(vertex_index) vertex: u32, @builtin(instance_index) insta
   var color = a3.rgb;
 #ifdef TEXTURED
   color = vec3f(0.0); // what the view adds to the texture's
+#endif
+#ifdef WRAPPED
+  color = vec3f(0.0);
 #endif
   let bases = u32(V.shape.w);
   if (bases > 1u) {
@@ -136,6 +173,9 @@ fn vertexMain(@builtin(vertex_index) vertex: u32, @builtin(instance_index) insta
   }
   o.color = max(color, vec3f(0.0));
 #ifdef TEXTURED
+  o.color = color;
+#endif
+#ifdef WRAPPED
   o.color = color;
 #endif
 #ifdef FLAT
@@ -163,6 +203,53 @@ fn textureAt(picture: vec3i, place: vec2f) -> vec3f {
 }
 #endif
 
+#ifdef WRAPPED
+struct Face { axis: vec3f, along: vec3f, down: vec3f, number: i32 }
+// The cube's face that a direction goes through, as in WebGL2.
+fn faceOf(way: vec3f) -> Face {
+  let far = abs(way);
+  if (far.z > max(far.x, far.y)) {
+    let side = select(1.0, -1.0, way.z < 0.0);
+    return Face(vec3f(0.0, 0.0, side), vec3f(side, 0.0, 0.0), vec3f(0.0, -1.0, 0.0), select(4, 5, way.z < 0.0));
+  }
+  if (far.y > far.x) {
+    let side = select(1.0, -1.0, way.y < 0.0);
+    return Face(vec3f(0.0, side, 0.0), vec3f(1.0, 0.0, 0.0), vec3f(0.0, 0.0, side), select(2, 3, way.y < 0.0));
+  }
+  let side = select(1.0, -1.0, way.x < 0.0);
+  return Face(vec3f(side, 0.0, 0.0), vec3f(0.0, 0.0, -side), vec3f(0.0, -1.0, 0.0), select(0, 1, way.x < 0.0));
+}
+fn texelAt(picture: vec2i, place: vec3f) -> vec3f {
+  let w = picture.y;
+  let face = faceOf(place);
+  let at = (vec2i(round(vec2f(dot(place, face.along), dot(place, face.down)))) + w - 1) / 2;
+  let q = texels[picture.x + (face.number * w + at.y) * w + at.x];
+  return vec3f(unpack2x16float(q.x), unpack2x16float(q.y).x);
+}
+fn textureAround(picture: vec2i, way: vec3f) -> vec3f {
+  let face = faceOf(way);
+  let w = f32(picture.y);
+  let at = (vec2f(dot(way, face.along), dot(way, face.down)) / dot(way, face.axis) * 0.5 + 0.5) * w - 0.5;
+  let first = floor(at);
+  let part = at - first;
+  var colors: array<vec3f, 4>;
+  var sum = vec3f(0.0);
+  var missing = 4;
+  for (var k = 0; k < 4; k++) {
+    let to = 2.0 * (first + vec2f(f32(k & 1), f32(k >> 1u))) + 1.0 - w;
+    let off = abs(to) > vec2f(w);
+    if (off.x && off.y) { missing = k; continue; }
+    var place = face.axis * w + face.along * to.x + face.down * to.y;
+    if (off.x) { place = face.axis * (w - 1.0) + face.along * sign(to.x) * w + face.down * to.y; }
+    if (off.y) { place = face.axis * (w - 1.0) + face.along * to.x + face.down * sign(to.y) * w; }
+    colors[k] = texelAt(picture, place);
+    sum += colors[k];
+  }
+  if (missing < 4) { colors[missing] = sum / 3.0; }
+  return mix(mix(colors[0], colors[1], part.x), mix(colors[2], colors[3], part.x), part.y);
+}
+#endif
+
 @fragment
 fn fragmentMain(i: Out) -> @location(0) vec4f {
   let d = i.mean - (i.position.xy - 0.5);
@@ -187,7 +274,7 @@ fn fragmentMain(i: Out) -> @location(0) vec4f {
 #ifndef FLAT
   let power = -0.5 * (i.conic.x * d.x * d.x + i.conic.z * d.y * d.y) - i.conic.y * d.x * d.y;
   let depth = i.opacityDepth.y;
-  let most = 0.999;
+  let most = SplatMost;
 #endif
   let sigmas = sqrt(max(-2.0 * power, 0.0));
   let sigmasSlope = length(vec2f(dpdx(sigmas), dpdy(sigmas)));
@@ -197,6 +284,18 @@ fn fragmentMain(i: Out) -> @location(0) vec4f {
   var color = i.color;
 #ifdef TEXTURED
   if (mode == 0u) { color += textureAt(i.picture, vec2f(u, v)); }
+#endif
+#ifdef WRAPPED
+  if (mode == 0u) {
+    // Where the pixel's ray crosses the plane through the center, no farther from it than Texture-GS goes, and what the texture has there.
+    let ray = vec3f((i.position.xy - V.lens.zw) / V.lens.xy, 1.0);
+    let facing = dot(i.normalCamera, ray);
+    var offset = vec3f(0.0);
+    if (abs(facing) > 1e-6) { offset = ray * (dot(i.normalCamera, i.center) / facing) - i.center; }
+    let away = length(offset);
+    if (away > i.start.w) { offset *= i.start.w / away; }
+    color = max(color + textureAround(i.picture, i.start.xyz + i.slopeX * offset.x + i.slopeY * offset.y + i.slopeZ * offset.z), vec3f(0.0));
+  }
 #endif
   if (mode == 1u) { color = matcap(normalize(i.normalCamera)); }
   else if (mode == 2u) { color = 0.5 + 0.5 * normalize(i.normal); }

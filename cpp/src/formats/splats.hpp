@@ -20,7 +20,7 @@ inline uint32_t shTexelsOf(int degree) { return uint32_t(std::max(1, (((degree +
 
 // n Gaussians without their harmonics (degree 0): each in its own base color from every side. of(i) gives one.
 template <class Of>
-std::shared_ptr<Scene> packGaussians(const std::string &name, size_t size, size_t n, Of &&of, const Rows &about, double t0, bool flat = false)
+std::shared_ptr<Scene> packGaussians(const std::string &name, size_t size, size_t n, Of &&of, const Rows &about, double t0, bool flat = false, bool thirdIsNormal = false)
 {
     auto scene = std::make_shared<Scene>();
     scene->kind = Kind::Splats;
@@ -44,7 +44,7 @@ std::shared_ptr<Scene> packGaussians(const std::string &name, size_t size, size_
             const auto cov = [&](size_t a, size_t b) {
                 return R[a * 3] * R[b * 3] * s[0] * s[0] + R[a * 3 + 1] * R[b * 3 + 1] * s[1] * s[1] + R[a * 3 + 2] * R[b * 3 + 2] * s[2] * s[2];
             };
-            const size_t thin = flat ? 2 : s[0] <= s[1] && s[0] <= s[2] ? 0 : s[1] <= s[2] ? 1 : 2; // its normal: the shortest axis
+            const size_t thin = flat || thirdIsNormal ? 2 : s[0] <= s[1] && s[0] <= s[2] ? 0 : s[1] <= s[2] ? 1 : 2; // its normal: the shortest axis, if it isn't known which
             constexpr double C0 = 0.28209479177387814;
             const std::array<double, 6> shape = flat ? std::array<double, 6>{R[0] * s[0], R[3] * s[0], R[6] * s[0], R[1] * s[1], R[4] * s[1], R[7] * s[1]}
                                                      : std::array<double, 6>{cov(0, 0), cov(0, 1), cov(0, 2), cov(1, 1), cov(1, 2), cov(2, 2)};

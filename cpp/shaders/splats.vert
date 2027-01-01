@@ -3,7 +3,7 @@
 #extension GL_EXT_samplerless_texture_functions : require
 #include "common.glsl"
 // Gaussians. With FLAT, 2D Gaussian Splatting's: discs that fade from their centers, each drawn where a pixel's ray crosses its plane.
-// With TEXTURED too, GStex's: 2DGS's, with a texture each in place of the base color.
+// With TEXTURED too, GStex's: 2DGS's, with a texture each in place of the base color. With WRAPPED, Texture-GS's: 3D ones, with one texture, a cube map, around them all.
 layout(std430, set = 0, binding = 1) readonly buffer Splats { vec4 splats[]; };  // 4 a Gaussian: center and opacity; covariance xx xy xz yy; yz zz and normal x y; base color and normal z. A flat one has its two axes' x y z, each as long as its deviation, in place of the covariance
 layout(std430, set = 0, binding = 2) readonly buffer Harmonics { uvec4 sh[]; };  // the rest of the harmonics, 8 half floats each, uShTexels a Gaussian, (b - 1) * 3 + c
 layout(std430, set = 0, binding = 3) readonly buffer Order { uint order[]; };
@@ -19,6 +19,18 @@ layout(location = 10) flat out ivec3 vTexture;  // its first texel, and how many
 #endif
 #else
 layout(location = 1) flat out vec3 vConic;      // the inverse of the 2D covariance: xx, xy, yy
+#ifdef WRAPPED
+layout(std430, set = 0, binding = 6) readonly buffer Texels { uvec2 texels[]; }; // where the texels begin and how many the cube's sides have, then each splat's place on it, then the texels: 3 half floats each
+layout(location = 8) flat out vec3 vCenter;     // in the camera's space
+layout(location = 9) flat out vec4 vStart;      // where the center is on the sphere that the texture is around, and how far from the center that's followed
+layout(location = 10) flat out mat3 vSlope;     // how it changes with the place in the camera's space
+layout(location = 13) flat out ivec2 vPicture;  // the first texel, and how many the cube's sides have
+#endif
+#ifdef WRAPPED
+const float SplatReach = TexturedReach; // it fills 16-pixel tiles as GStex does, which goes past 3 deviations
+#else
+const float SplatReach = 3.0;
+#endif
 #endif
 layout(location = 2) flat out float vOpacity;
 layout(location = 3) flat out float vDepth;
@@ -76,6 +88,17 @@ void main() {
   vDown = down / dot(down, down);
   vCenter = t;
 #else
+#ifdef WRAPPED
+  if (t.z <= FlatNear) { cull(); return; }
+  // Where the texture is, for the plane through the center: Sink::splatTextures() has the layout.
+  int own = 1 + id * 7;
+  uvec2 w0 = texels[own], w1 = texels[own + 1], w2 = texels[own + 2], w3 = texels[own + 3], w4 = texels[own + 4], w5 = texels[own + 5], w6 = texels[own + 6];
+  mat3 byRows = mat3(uintBitsToFloat(uvec3(w1.y, w2)), uintBitsToFloat(uvec3(w3, w4.x)), uintBitsToFloat(uvec3(w4.y, w5)));
+  vStart = uintBitsToFloat(uvec4(w0, w1.x, w6.x));
+  vSlope = transpose(byRows) * transpose(uR); // from the camera's space
+  vCenter = t;
+  vPicture = ivec2(texels[0]);
+#endif
   if (t.z < Near) { cull(); return; }
   // 3DGS's projection: the Jacobian at the center (clamped a little past the view, as 3DGS clamps it), then blur.
   float fx = uLens.x, fy = uLens.y;
@@ -89,7 +112,7 @@ void main() {
   float a = dot(m0, s0) + uBlur, b = dot(m0, s1), c = dot(m1, s1) + uBlur, det = a * c - b * b;
   if (!(det > 0.0)) { cull(); return; }
   vConic = vec3(c, -b, a) / det;
-  float mid = 0.5 * (a + c), radius = ceil(3.0 * sqrt(mid + sqrt(max(0.1, mid * mid - det))));
+  float mid = 0.5 * (a + c), radius = ceil(SplatReach * sqrt(mid + sqrt(max(0.1, mid * mid - det))));
   vMean = vec2(fx * t.x / t.z + uLens.z - 0.5, fy * t.y / t.z + uLens.w - 0.5);
 #endif
 #ifndef TEXTURED
@@ -102,7 +125,7 @@ void main() {
   if (dot(normal, uEye - a0.xyz) < 0.0) normal = -normal;
   vNormal = normal;
   vNormalCamera = uR * normal; // a flat one's plane, too
-#ifdef TEXTURED
+#if defined(TEXTURED) || defined(WRAPPED)
   vec3 color = vec3(0.0); // what the view adds to the texture's
 #else
   vec3 color = a3.rgb;
@@ -124,7 +147,7 @@ void main() {
       color += vec3(h[(b - 1) * 3], h[(b - 1) * 3 + 1], h[(b - 1) * 3 + 2]) * Y[b];
     }
   }
-#ifdef TEXTURED
+#if defined(TEXTURED) || defined(WRAPPED)
   vColor = color;
 #else
   vColor = max(color, 0.0);

@@ -19,6 +19,18 @@ const float NearestFlat = FlatNear;
 #endif
 #else
 layout(location = 1) flat in vec3 vConic;
+#ifdef WRAPPED
+layout(std430, set = 0, binding = 6) readonly buffer Texels { uvec2 texels[]; };
+layout(location = 8) flat in vec3 vCenter;
+layout(location = 9) flat in vec4 vStart;
+layout(location = 10) flat in mat3 vSlope;
+layout(location = 13) flat in ivec2 vPicture;
+#endif
+#ifdef WRAPPED
+const float SplatMost = 0.99;
+#else
+const float SplatMost = 0.999;
+#endif
 #endif
 layout(location = 2) flat in float vOpacity;
 layout(location = 3) flat in float vDepth;
@@ -47,6 +59,55 @@ vec3 textureAt(vec2 place) {
 }
 #endif
 
+#ifdef WRAPPED
+// The cube's face that a direction goes through: its axis, and those along its rows and down them, as OpenGL has them. Returns its number: +x -x +y -y +z -z.
+int faceOf(vec3 way, out vec3 axis, out vec3 along, out vec3 down) {
+  vec3 far = abs(way);
+  if (far.z > max(far.x, far.y)) {
+    float side = way.z < 0.0 ? -1.0 : 1.0;
+    axis = vec3(0.0, 0.0, side); along = vec3(side, 0.0, 0.0); down = vec3(0.0, -1.0, 0.0);
+    return way.z < 0.0 ? 5 : 4;
+  }
+  if (far.y > far.x) {
+    float side = way.y < 0.0 ? -1.0 : 1.0;
+    axis = vec3(0.0, side, 0.0); along = vec3(1.0, 0.0, 0.0); down = vec3(0.0, 0.0, side);
+    return way.y < 0.0 ? 3 : 2;
+  }
+  float side = way.x < 0.0 ? -1.0 : 1.0;
+  axis = vec3(side, 0.0, 0.0); along = vec3(0.0, 0.0, -side); down = vec3(0.0, -1.0, 0.0);
+  return way.x < 0.0 ? 1 : 0;
+}
+// The texel in whose middle a place on the cube is. The cube goes from -w to w, so these are whole numbers, 2 from a texel to the next.
+vec3 texelAt(vec3 place) {
+  vec3 axis, along, down;
+  int w = vPicture.y, face = faceOf(place, axis, along, down);
+  ivec2 at = (ivec2(round(vec2(dot(place, along), dot(place, down)))) + w - 1) / 2;
+  uvec2 q = texels[vPicture.x + (face * w + at.y) * w + at.x];
+  return vec3(unpackHalf2x16(q.x), unpackHalf2x16(q.y).x);
+}
+// The texture's color in a direction, blended from the four texels around it, some of which can be on the next face. At the cube's corners there are only three: the fourth is their mean.
+vec3 textureAround(vec3 way) {
+  vec3 axis, along, down, sum = vec3(0.0);
+  faceOf(way, axis, along, down);
+  float w = float(vPicture.y);
+  vec2 at = (vec2(dot(way, along), dot(way, down)) / dot(way, axis) * 0.5 + 0.5) * w - 0.5, first = floor(at), part = at - first;
+  vec3 colors[4];
+  int missing = -1;
+  for (int k = 0; k < 4; k++) {
+    vec2 to = 2.0 * (first + vec2(k & 1, k >> 1)) + 1.0 - w;
+    bool offX = abs(to.x) > w, offY = abs(to.y) > w;
+    colors[k] = vec3(0.0);
+    if (offX && offY) missing = k;
+    else if (offX) colors[k] = texelAt(axis * (w - 1.0) + along * sign(to.x) * w + down * to.y);
+    else if (offY) colors[k] = texelAt(axis * (w - 1.0) + along * to.x + down * sign(to.y) * w);
+    else colors[k] = texelAt(axis * w + along * to.x + down * to.y);
+    sum += colors[k];
+  }
+  for (int k = 0; k < 4; k++) if (k == missing) colors[k] = sum / 3.0;
+  return mix(mix(colors[0], colors[1], part.x), mix(colors[2], colors[3], part.x), part.y);
+}
+#endif
+
 void main() {
   vec2 p = gl_FragCoord.xy - 0.5, d = vMean - p;
 #ifdef FLAT
@@ -58,7 +119,7 @@ void main() {
   float u = dot(from, vAcross), v = dot(from, vDown), away = u * u + v * v, least = dot(d, d) / (FlatLeast * FlatLeast);
   float power = -0.5 * (away < least ? away : least), most = 0.99;
 #else
-  float power = -0.5 * (vConic.x * d.x * d.x + vConic.z * d.y * d.y) - vConic.y * d.x * d.y, depth = vDepth, most = 0.999;
+  float power = -0.5 * (vConic.x * d.x * d.x + vConic.z * d.y * d.y) - vConic.y * d.x * d.y, depth = vDepth, most = SplatMost;
 #endif
   float sigmas = sqrt(max(-2.0 * power, 0.0)), sigmasSlope = length(vec2(dFdx(sigmas), dFdy(sigmas)));
   if (power > 0.0) discard;
@@ -67,7 +128,17 @@ void main() {
   if (uMode == 1) color = matcap(normalize(vNormalCamera));
   else if (uMode == 2) color = 0.5 + 0.5 * normalize(vNormal);
   else if (uMode == 3) color = turbo(1.0 - (depth - uDepthRange.x) / max(uDepthRange.y - uDepthRange.x, 1e-9));
-#ifdef TEXTURED
+#ifdef WRAPPED
+  else {
+    // Where the pixel's ray crosses the plane through the center, no farther from it than Texture-GS goes, and what the texture has there.
+    vec3 ray = vec3((p + 0.5 - uLens.zw) / uLens.xy, 1.0);
+    float facing = dot(vNormalCamera, ray);
+    vec3 from = abs(facing) > 1e-6 ? ray * (dot(vNormalCamera, vCenter) / facing) - vCenter : vec3(0.0);
+    float away = length(from);
+    if (away > vStart.w) from *= vStart.w / away;
+    color = max(vColor + textureAround(vStart.xyz + vSlope * from), 0.0);
+  }
+#elif defined(TEXTURED)
   else color = vColor + textureAt(vec2(u, v));
 #else
   else color = vColor;

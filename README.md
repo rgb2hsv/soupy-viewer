@@ -33,8 +33,8 @@ That's versions 5 to 9, whose parts are in this order. Versions 3 and 4 open the
 before the first page, so they show later. If the download breaks off, the page says so and keeps what came. Opening another file
 stops it. `node tests/stream.mjs` checks all this.
 
-An `.spz` is drawn once it's downloaded, in its Gaussians' base colors, then with their view-dependent color. So are a `.2dgs`
-and a `.gstex`, once their splats are here and while the rest still comes.
+An `.spz` is drawn once it's downloaded, in its Gaussians' base colors, then with their view-dependent color. So are a `.2dgs`,
+a `.gstex` and a `.texgs`, once their splats are here and while the rest still comes.
 
 The camera is framed at the start and stays where you put it after that, so you can look around while a file loads. Orbit
 is off when a scene opens, unless its metadata's settings have `"spin": true`.
@@ -52,6 +52,9 @@ compares them with a picture by 2DGS in Chrome, with WebGL2 and WebGPU.
 drawn as GStex's own renderer draws them, which differs a little from 2DGS's: they show from 0.01 in front of the camera on, not 0.2, and as far out as their alpha
 is over 1/255. GStex cuts them off at the edges of 16-pixel tiles, some of them sooner; that isn't copied. `node tests/gstex.mjs` compares them with a picture by GStex in Chrome,
 with WebGL2 and WebGPU.
+
+[Texture-GS](https://github.com/slothfulxtx/Texture-GS)'s splats are 3D ones with one texture around all of them, a cube map. They open from a [`.texgs`](#texgs-files), and are drawn as its own rasterizer draws them: as gsplats, but each
+pixel has the texture's color where its ray crosses the splat's plane. They show from 0.2 in front of the camera on. `node tests/texgs.mjs` compares them with a picture by Texture-GS in Chrome, with WebGL2 and WebGPU.
 
 A mesh's `.ply` can have colors on its vertices or faces, or textures: the pictures that its header's `comment TextureFile` lines name
 (PNG, JPEG or WebP), with coordinates in the faces' `texcoord` lists, as MeshLab writes them (and `texnumber`, if there are several), or
@@ -224,6 +227,28 @@ the harmonics give, and the whole picture is cut off at 0 and 1, not each splat.
 With h rows, a place u deviations along the first axis is at row h · (½ + u/6), and what's between texels is blended from the four around it. So a texel's color is at its first corner, not in
 its middle, as GStex has it.
 
+## .texgs files
+
+A `.texgs` holds [Texture-GS](https://github.com/slothfulxtx/Texture-GS)'s splats, and the one texture that's around them all. antsy-library's `gsoup.TrainTextureGS` writes it. It's a zip, of these files in this order:
+
+- **`texgs.json`**: what a [`2dgs.json`](#2dgs-files) has, with `"texgs"` for its `format`, and `thickness` (`low` and `step`), `textureSize` (how many texels each side of the cube has, S) and `texelStep`.
+- **`splats.bin`**: as in a `.2dgs`, and then N more bytes: the logarithm of each splat's size along its third axis, in `thickness`'s steps from its low. That axis is the splat's normal. The base colors are the texture's at the splats' centers, for a first look.
+- **`mapping.bin`**: 16 · N bytes, in planes, the low byte's first: how the splats lie on a sphere of radius 1.
+
+  | Bytes | What |
+  |---|---|
+  | 2 · N each | where the center is on the sphere, x and y of an octahedral map, 0 to 65535 for -1 to 1. With z = 1 - \|x\| - \|y\|, if z is negative, x is (1 - \|y\|) with x's sign and y is (1 - \|x\|) with y's; the direction is (x, y, z), made 1 long |
+  | 2 · N each | what one deviation along the first axis adds to the x, y and z of that, half floats |
+  | 2 · N each | and one along the second axis |
+
+- **`texture.bin`**: 36 · S · S bytes: red, green and blue, 2 planes each, of the cube's faces in the order +x, -x, +y, -y, +z, -z, row by row, laid out as OpenGL's cube maps are. Each is the difference in `texelStep`s from the texel before in the row; a row's first from
+  the row before's first, also from a face to the next (the very first one's from 0). A difference d is 2d if it isn't negative, else -2d - 1.
+- **`harmonics.bin`**: as in a `.2dgs`. There's no color that they start from: the texture has it.
+
+A splat is drawn as 3DGS draws it, with its alpha at most 0.99. Its color at a pixel comes from where the pixel's ray crosses the plane through its center that its normal is across, but no farther from the center than 3 times its largest deviation. From there, the
+deviations along the first two axes give a direction from the middle of the cube. The color is the texture's in that direction, blended from the four texels around it, also over the cube's edges (at a corner there are three, and the fourth is their mean), plus what the harmonics
+give, and not below 0.
+
 ## Culling
 
 Quads and gsplats that are out of view are neither sorted nor drawn. Once a scene is loaded, they're put in a tree of boxes (a BVH), split
@@ -300,7 +325,7 @@ A `metadata.json` says how to open a scene, as antsy-library's `gsoup.SceneMetad
 
 - `cameras` is a `cameras.json`'s array, with at least one camera. The rest may be left out. So may `cameras`, in a file with only
   `scene` or `encodings`.
-- `scene` is the `.zsoup`, `.ply`, `.zply`, `.spz`, `.2dgs`, `.gstex`, `.mlod`, `.glb` or `.gltf` to open, by its path from the metadata's folder.
+- `scene` is the `.zsoup`, `.ply`, `.zply`, `.spz`, `.2dgs`, `.gstex`, `.texgs`, `.mlod`, `.glb` or `.gltf` to open, by its path from the metadata's folder.
 - `encodings` names all the files of the same scene, by what each has it as. The names are yours to pick. Without `scene`, the first
   is what opens. The examples' buttons pick from these.
 - `web` names other files for some of the `encodings`, which this page opens in their place: `{"qsoup": "garden-soup-small.zsoup"}` for one
