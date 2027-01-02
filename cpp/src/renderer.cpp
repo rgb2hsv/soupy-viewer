@@ -40,7 +40,7 @@ struct Renderer::Pipelines {
         Pipeline blended, opaque;
         std::array<Pipeline, 3> layers;
     };
-    Quads soup, splats, flat, texturedFlat, wrapped; // flat: splats that are, 2D Gaussian Splatting's; and with textures, GStex's; wrapped: Texture-GS's, with one texture around them all
+    Quads soup, splats, flat, texturedFlat, wrapped, billboards; // flat: splats that are, 2D Gaussian Splatting's; and with textures, GStex's; wrapped: Texture-GS's, with one texture around them all; billboards: BBSplat's
     Pipeline shade, mesh, textured, meshlets, points, sizedPoints, overlay, resolve, filled, around;
     std::map<uint32_t, Pipeline> models; // made as they're needed: one that deforms or not, of triangles, lines or points, solid or see-through
     Pipeline volume, slice;
@@ -90,6 +90,7 @@ struct Renderer::Sort {
 struct Renderer::Uploaded {
     Kind kind;
     bool flat = false; // Gaussians that are
+    bool billboards = false;
     std::unique_ptr<Sort> sort;
     uint32_t latticeAt = 0;           // how many quads a soup has room for, if after them come the sizes of their cells
     BufferPtr poly, sh, opacity;       // a soup's, or Gaussians' in poly and sh, and their textures in opacity
@@ -157,6 +158,7 @@ Renderer::Renderer(Gpu &g) : gpu(g), pipes(std::make_unique<Pipelines>())
     p.flat = QUADS(kFlat, SplatBindings);
     p.texturedFlat = QUADS(kTexturedFlat, TexturedBindings);
     p.wrapped = QUADS(kWrapped, TexturedBindings);
+    p.billboards = QUADS(kBillboard, TexturedBindings);
 #undef QUADS
     p.shade = gpu.graphics({kScreenVert, kShadeFrag, {Uniform, Sampled, Sampled, Sampled}, TargetFormat, false, true, false, {}, false});
     p.mesh = gpu.graphics({kMeshVert, kMeshFrag, {Uniform}, TargetFormat, false, false, true, {Position, Color, Normal}, false});
@@ -282,6 +284,7 @@ void Renderer::upload(Scene *s, const Staged &given)
     auto next = std::make_unique<Uploaded>();
     next->kind = s->kind;
     next->flat = s->flat;
+    next->billboards = s->billboards;
     next->count = s->count;
     next->corners = uint32_t(s->corners);
     if (s->kind == Kind::Mesh || s->kind == Kind::Meshlets) {
@@ -698,7 +701,7 @@ void Renderer::draw(const View &v, std::function<void(double)> done)
 
     const bool shaded = sort && (v.mode == 1 || v.mode == 2); // from the normals, blended by slerp (common.glsl)
     const bool soup = scene && scene->kind == Kind::Soup, blends = v.seams > 0 && soup && sort && v.mode == 0 && !t.levels.empty();
-    const auto own = [&]() -> const Pipelines::Quads & { return soup ? pipes->soup : scene->flat ? scene->opacity ? pipes->texturedFlat : pipes->flat : scene->opacity ? pipes->wrapped : pipes->splats; };
+    const auto own = [&]() -> const Pipelines::Quads & { return soup ? pipes->soup : scene->flat ? scene->opacity ? scene->billboards ? pipes->billboards : pipes->texturedFlat : pipes->flat : scene->opacity ? pipes->wrapped : pipes->splats; };
     const auto quads = [&](const Pipeline &p, const ImagePtr &mean = nullptr) {
         gpu.bind(p, {viewBuffer, scene->poly, scene->sh, scene->sort->values[0], scene->atlas, scene->over, scene->opacity, mean});
         vkCmdDraw(gpu.cmd(), 4, listed->n, 0, 0);

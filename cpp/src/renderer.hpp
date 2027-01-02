@@ -29,7 +29,7 @@ class Renderer
     void addOver(uint32_t layer, uint32_t width, uint32_t height, const GpuBuffer &texels);
     // The Gaussians' harmonics, in place of those they had.
     void setSplatHarmonics(const GpuBuffer &halves, size_t bytes);
-    // Gaussians' textures, as Sink::splatTextures() has them: they're drawn as GStex draws them from then on, or as Texture-GS does if they aren't flat.
+    // Gaussians' textures, as Sink::splatTextures() has them: they're drawn as GStex draws them from then on, as BBSplat does if they're billboards, or as Texture-GS does if they aren't flat.
     void setSplatTextures(const GpuBuffer &texels, size_t bytes);
     // All n of the quads' or Gaussians' centers, by the leaves of the tree that `visible` in what's drawn is about.
     void setLeaves(const GpuBuffer &centers, uint32_t n);

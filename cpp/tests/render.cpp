@@ -1263,6 +1263,15 @@ void flatSplats(Gpu &gpu, const Folder &folder)
         check(apart(look(2), ours) > 1, "its normals don't have the textures");
         check(opened(v, gpu, fixture("2dgs/splats.2dgs")).empty() && apart(look(0), theirs) < 1, "a .2dgs after it has none", v.error);
     }
+    // BBSplat's billboards, against its own rasterizer's.
+    {
+        const Image billboards = decodeImage(fileBytes(fixture("bbsplat/expected.png")));
+        check(opened(v, gpu, fixture("bbsplat/splats.bbsplat")).empty() && v.scene && v.scene->flat && v.scene->billboards && v.scene->count == 48 && v.scene->shDegree == 3, "splats.bbsplat opens as billboards", v.error);
+        const Image ours = look(0);
+        check(apart(ours, billboards) < 0.7 && most(ours, billboards) <= 32, "splats.bbsplat is drawn as BBSplat draws it", format("%g apart", apart(ours, billboards)) + format(", at most %d", most(ours, billboards)));
+        check(apart(look(2), ours) > 1, "its normals don't have the textures");
+        check(opened(v, gpu, fixture("2dgs/splats.2dgs")).empty() && apart(look(0), theirs) < 1, "a .2dgs after it has none", v.error);
+    }
     // Texture-GS's, with one texture around them all, against its own rasterizer's.
     {
         const Image wrapped = decodeImage(fileBytes(fixture("texgs/expected.png")));

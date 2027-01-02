@@ -1,5 +1,6 @@
 // Gaussians. With FLAT, 2D Gaussian Splatting's: discs that fade from their centers, each drawn where a pixel's ray crosses its plane.
 // With TEXTURED too, GStex's: 2DGS's, with a texture each in place of the base color. With WRAPPED, Texture-GS's: 3D ones, with one texture, a cube map, around them all.
+// With FLAT and BILLBOARD, BBSplat's: flat ones too, that have a texture each of their colors and of how see-through they are, in place of a Gaussian.
 "use strict";
 Shaders["gl-splat-vertex"] = `
 uniform sampler2D uSplat;  // 4 texels a Gaussian: center and opacity; covariance xx xy xz yy; yz zz and normal x y; base color and normal z.
@@ -23,6 +24,10 @@ flat out vec3 vAcross, vDown, vCenter; // the axes over their lengths' squares, 
 uniform usampler2D uTexels; // each splat's first texel and how many it has along its first axis, one splat more, then the texels: 3 half floats each
 flat out ivec3 vTexture;    // its first texel, and how many there are along its first axis and its second
 uvec2 fetchTexel(int i) { return texelFetch(uTexels, ivec2(i % uDataWidth, i / uDataWidth), 0).xy; }
+#endif
+#ifdef BILLBOARD
+uniform usampler2D uTexels; // how many texels a texture's sides have, then the texels, two an entry: 8 bits each of red, green, blue and alpha
+flat out ivec2 vTexture;    // its first texel, and how many its sides have
 #endif
 #else
 flat out vec3 vConic;      // the inverse of the 2D covariance: xx, xy, yy
@@ -75,6 +80,27 @@ void main() {
   vCenter = t;
   uvec2 own = fetchTexel(id), after = fetchTexel(id + 1);
   vTexture = ivec3(own.x, own.y, (after.x - own.x) / max(own.y, 1u));
+#elif defined(BILLBOARD)
+  if (t.z <= FlatNear) { cull(); return; }
+  vec3 across = uR * a1.xyz, down = uR * vec3(a1.w, a2.xy);
+  int side = int(texelFetch(uTexels, ivec2(0), 0).x);
+  // The box of what's drawn of it: as far as its texture fades out, a texel past its sizes, and no nearer than BBSplat's near plane, where its edges are cut off.
+  vec3 right = across * float(side + 1) / float(side - 1), under = down * float(side + 1) / float(side - 1);
+  vec3 corners[4] = vec3[4](t - right - under, t + right - under, t + right + under, t - right + under);
+  vec2 low = vec2(1e9), high = vec2(-1e9);
+  for (int k = 0; k < 4; k++) {
+    vec3 from = corners[k], to = corners[(k + 1) & 3];
+    if (from.z < FlatNear && to.z < FlatNear) continue;
+    vec3 a = from.z < FlatNear ? mix(from, to, (FlatNear - from.z) / (to.z - from.z)) : from, b = to.z < FlatNear ? mix(from, to, (FlatNear - from.z) / (to.z - from.z)) : to;
+    vec2 first = a.xy / a.z * uLens.xy + uLens.zw - 0.5, last = b.xy / b.z * uLens.xy + uLens.zw - 0.5;
+    low = min(low, min(first, last));
+    high = max(high, max(first, last));
+  }
+  vMean = t.xy / t.z * uLens.xy + uLens.zw - 0.5;
+  vAcross = across / dot(across, across);
+  vDown = down / dot(down, down);
+  vCenter = t;
+  vTexture = ivec2(id * side * side, side);
 #elif defined(FLAT)
   // 2DGS's own way (its rasterizer's compute_aabb), but around where the center is in the picture, which floats have more digits for: the box
   // of the disc's outline 3 deviations out, as an ellipse in the picture, whose middle isn't the center's.
@@ -121,11 +147,15 @@ void main() {
   float mid = 0.5 * (a + c), radius = ceil(SplatReach * sqrt(mid + sqrt(max(0.1, mid * mid - det))));
   vMean = vec2(fx * t.x / t.z + uLens.z - 0.5, fy * t.y / t.z + uLens.w - 0.5);
 #endif
-#ifndef TEXTURED
+#if !defined(TEXTURED) && !defined(BILLBOARD)
   vec2 low = vMean - radius, high = vMean + radius;
 #endif
   if (high.x < -0.5 || high.y < -0.5 || low.x > uSize.x || low.y > uSize.y) { cull(); return; }
+#ifdef BILLBOARD
+  vOpacity = uOpacity; // its texture has its own
+#else
   vOpacity = a0.w * uOpacity;
+#endif
   vDepth = t.z;
   vec3 normal = vec3(a2.z, a2.w, a3.w);
   if (dot(normal, uEye - a0.xyz) < 0.0) normal = -normal;
@@ -181,6 +211,11 @@ uniform int uDataWidth;
 flat in ivec3 vTexture;
 uvec2 fetchTexel(int i) { return texelFetch(uTexels, ivec2(i % uDataWidth, i / uDataWidth), 0).xy; }
 #endif
+#ifdef BILLBOARD
+uniform usampler2D uTexels;
+uniform int uDataWidth;
+flat in ivec2 vTexture;
+#endif
 #ifdef TEXTURED
 const float NearestFlat = Near;
 #else
@@ -224,6 +259,24 @@ vec3 textureAt(vec2 place) {
   vec2 part = at - vec2(a);
   a = min(a, most);
   return mix(mix(texel(a.x, a.y), texel(a.x, b.y), part.y), mix(texel(b.x, a.y), texel(b.x, b.y), part.y), part.x);
+}
+#endif
+
+#ifdef BILLBOARD
+vec4 texel(ivec2 at) {
+  int side = vTexture.y;
+  if (at.x < 0 || at.y < 0 || at.x >= side || at.y >= side) return vec4(0.0);
+  int k = vTexture.x + at.y * side + at.x, i = 1 + (k >> 1);
+  uvec2 two = texelFetch(uTexels, ivec2(i % uDataWidth, i / uDataWidth), 0).xy;
+  uint q = (k & 1) != 0 ? two.y : two.x;
+  return vec4(q & 255u, q >> 8 & 255u, q >> 16 & 255u, q >> 24) / 255.0;
+}
+// The texture's color and alpha at a place in the billboard, in its sizes from its center: the outermost texels are at its edges, and it fades out within a texel past them.
+vec4 textureAt(vec2 place) {
+  vec2 at = (place * 0.5 + 0.5) * float(vTexture.y - 1), first = floor(at), part = at - first;
+  if (any(lessThan(at, vec2(-1.0))) || any(greaterThan(at, vec2(vTexture.y)))) return vec4(0.0);
+  ivec2 a = ivec2(first);
+  return mix(mix(texel(a), texel(a + ivec2(1, 0)), part.x), mix(texel(a + ivec2(0, 1)), texel(a + 1), part.x), part.y);
 }
 #endif
 
@@ -289,9 +342,15 @@ void main() {
 #else
   float power = -0.5 * (vConic.x * d.x * d.x + vConic.z * d.y * d.y) - vConic.y * d.x * d.y, depth = vDepth, most = SplatMost;
 #endif
+#ifdef BILLBOARD
+  vec4 picture = textureAt(vec2(u, v));
+  float sigmas = 2.0 * max(abs(u), abs(v)), sigmasSlope = length(vec2(dFdx(sigmas), dFdy(sigmas))); // the wireframe's line, at 2, is its edge
+  float alpha = min(most, vOpacity * picture.a);
+#else
   float sigmas = sqrt(max(-2.0 * power, 0.0)), sigmasSlope = length(vec2(dFdx(sigmas), dFdy(sigmas)));
   if (power > 0.0) discard;
   float alpha = min(most, vOpacity * exp(power));
+#endif
   vec3 color;
   if (uMode == 1) color = matcap(normalize(vNormalCamera));
   else if (uMode == 2) color = 0.5 + 0.5 * normalize(vNormal);
@@ -308,6 +367,8 @@ void main() {
   }
 #elif defined(TEXTURED)
   else color = vColor + textureAt(vec2(u, v));
+#elif defined(BILLBOARD)
+  else color = vColor + picture.rgb;
 #else
   else color = vColor;
 #endif

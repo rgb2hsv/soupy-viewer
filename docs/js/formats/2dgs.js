@@ -1,8 +1,8 @@
 // Gaussians that antsy-library writes: .2dgs, 2D Gaussian Splatting's flat ones, .gstex, GStex's, each of which has a texture, and .texgs, Texture-GS's, which have one for
-// all of them, and aren't quite flat.
+// all of them, and aren't quite flat. And .bbsplat, BBSplat's billboards, whose textures have how see-through they are too, in place of a Gaussian.
 "use strict";
 
-const FlatFormats = { "2dgs": "2D Gaussian Splatting", gstex: "GStex", texgs: "Texture-GS" };
+const FlatFormats = { "2dgs": "2D Gaussian Splatting", gstex: "GStex", texgs: "Texture-GS", bbsplat: "BBSplat" };
 
 // Which of them a zip is, by its name or by its first file's, or null.
 async function flatFormatOf(source) {
@@ -10,10 +10,10 @@ async function flatFormatOf(source) {
   return Object.keys(FlatFormats).find(f => source.name.toLowerCase().endsWith("." + f)) || Object.keys(FlatFormats).find(f => first === f + ".json") || null;
 }
 
-// A zip of <format>.json, which says how many there are and what the steps of their values are, splats.bin, a .gstex's textures.bin or a .texgs's mapping.bin and texture.bin, and then
+// A zip of <format>.json, which says how many there are and what the steps of their values are, splats.bin, a .gstex's or .bbsplat's textures.bin or a .texgs's mapping.bin and texture.bin, and then
 // harmonics.bin (the README has the layout). show(scene, what's next, fraction) draws them in their base colors while the rest is still coming.
 async function loadFlat(source, format, show) {
-  const t0 = performance.now(), name = source.name, header = format + ".json", wrapped = format === "texgs", textured = format === "gstex" || wrapped;
+  const t0 = performance.now(), name = source.name, header = format + ".json", wrapped = format === "texgs", billboards = format === "bbsplat", textured = format === "gstex" || wrapped || billboards;
   let axes = null, sizes = null, onSphere = null; // a .texgs's, until its mapping.bin
   let info = null, n = 0, degree = 0, flat = null, whole = null;
   const part = async (file, chunks, each) => {
@@ -68,13 +68,16 @@ async function loadFlat(source, format, show) {
         center: places.map(p => i => p[i]), alpha: i => at(12, i) / 255,
         dc: [0, 1, 2].map(c => i => info.colors.low + info.colors.step * (at(13 + c * 2, i) | at(14 + c * 2, i) << 8)),
         scale: size, normal: wrapped ? 2 : null, rot: [0, 1, 2, 3].map(k => i => q[i * 4 + k]),
-      }, [["Format", `${FlatFormats[format]} (.${format} version 1)`], ...(textured ? [["Texels", wrapped ? `6 × ${info.textureSize} × ${info.textureSize}` : info.texels.toLocaleString()]] : []), ["Harmonics", `degree ${degree}`]], t0);
+      }, [["Format", `${FlatFormats[format]} (.${format} version 1)`], ...(textured ? [["Texels", wrapped ? `6 × ${info.textureSize} × ${info.textureSize}` : billboards ? `${n.toLocaleString()} × ${info.textureSize} × ${info.textureSize}` : info.texels.toLocaleString()]] : []), ["Harmonics", `degree ${degree}`]], t0);
       if ((degree > 0 || textured) && show) await show(flat, textured ? "Adding the textures" : "Adding the colors that change with the view", 0.5);
     } else if (file === "textures.bin" && format === "gstex") {
       if (!flat) throw new Error(`${name} has textures.bin before its splats.bin`);
       const bytes = await gather(chunks);
       if (bytes.length !== n * 8 + info.texels * 6) throw new Error(`${name}'s textures.bin has ${bytes.length} bytes, not the ${n * 8 + info.texels * 6} of its ${n} splats and ${info.texels} texels`);
       whole = flat = { ...flat, ...unpackTextures(name, info, bytes, flat.dataWidth) };
+    } else if (file === "textures.bin" && billboards) {
+      if (!flat) throw new Error(`${name} has textures.bin before its splats.bin`);
+      whole = flat = { ...flat, ...unpackBillboards(info, await part(file, chunks, info.textureSize ** 2 * 4), flat.dataWidth) };
     } else if (file === "mapping.bin" && wrapped) {
       if (!flat) throw new Error(`${name} has mapping.bin before its splats.bin`);
       onSphere = startWrapped(name, info, await part(file, chunks, 16), axes, sizes, flat.dataWidth);
@@ -128,6 +131,20 @@ function unpackTextures(name, { splats: n, texels: count, texelStep }, bytes, da
   return { texels, texelsFrom: n + 1, texelCount: count };
 }
 
+// A .bbsplat's textures, as the renderers take them: two words an entry, first how many texels a side has, and then the texels, a word each: red, green, blue and
+// alpha, from the lowest byte up. Each is told from its left neighbor, a row's first from the one above it, and a texture's first as it is.
+function unpackBillboards({ splats: n, textureSize: side }, bytes, dataWidth) {
+  const each = side * side, count = n * each, texels = new Uint32Array(dataWidth * Math.ceil((1 + Math.ceil(count / 2)) / dataWidth) * 2);
+  texels[0] = side;
+  for (let c = 0; c < 4; c++) for (let t = 0, first = 0, at = 0; t < count; t++) {
+    const move = bytes[c * count + t], k = t % each;
+    if (k % side) at = at + move & 255;
+    else at = first = k ? first + move & 255 : move;
+    texels[2 + t] |= at << c * 8;
+  }
+  return { billboards: true, texels, texelsFrom: 1, texelCount: count };
+}
+
 // What gives the half float of a color, in whole numbers of steps: few enough that each one's is made once.
 function halvesOf(step) {
   const Most = 1 << 16, halves = new Int32Array(Most * 2).fill(-1);
@@ -148,6 +165,7 @@ function headerOfFlat(name, format, text) {
   if (![0, 1, 2, 3].includes(info.degree)) throw new Error(`${name} has harmonics of degree ${info.degree}; this viewer goes to 3`);
   if (format === "gstex" && !(Number.isSafeInteger(info.texels) && info.texels >= info.splats && Number.isFinite(info.texelStep))) throw new Error(`${name}'s ${format}.json doesn't say how many texels it has and their step`);
   if (format === "texgs" && !(Number.isSafeInteger(info.textureSize) && info.textureSize > 0 && info.textureSize <= 8192 && Number.isFinite(info.texelStep))) throw new Error(`${name}'s texgs.json doesn't say how many texels its texture has and their step`);
+  if (format === "bbsplat" && !(Number.isSafeInteger(info.textureSize) && info.textureSize > 1 && info.textureSize <= 1024)) throw new Error(`${name}'s bbsplat.json doesn't say how many texels its textures have: 2 to 1024 a side`);
   const steps = [...(format === "texgs" ? [info.thickness?.low, info.thickness?.step] : []), info.positionStep, info.colors?.low, info.colors?.step, info.sizes?.low, info.sizes?.step];
   if (!steps.every(Number.isFinite)) throw new Error(`${name}'s ${format}.json lacks the steps of its values`);
   if (!Array.isArray(info.harmonicSteps) || info.harmonicSteps.length !== info.degree || !info.harmonicSteps.every(Number.isFinite)) throw new Error(`${name}'s harmonicSteps needs a number for each degree`);

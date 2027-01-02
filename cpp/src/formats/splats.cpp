@@ -165,6 +165,26 @@ static std::vector<uint32_t> unpackTextures(const std::string &name, const Bytes
     return out;
 }
 
+// A .bbsplat's textures, as the renderer takes them: a word a texel, red, green, blue and alpha from the lowest byte up. Each is told from its left neighbor, a row's first from
+// the one above it, and a texture's first as it is.
+static std::vector<uint32_t> unpackBillboards(const Bytes &bytes, size_t n, size_t side)
+{
+    const size_t each = side * side, count = n * each;
+    std::vector<uint32_t> out((1 + (count + 1) / 2) * 2);
+    out[0] = uint32_t(side);
+    parallelFor(n, [&](size_t from, size_t to) {
+        for (size_t c = 0; c < 4; c++) for (size_t i = from; i < to; i++) {
+            uint8_t first = 0, at = 0;
+            for (size_t k = 0; k < each; k++) {
+                const uint8_t move = bytes[c * count + i * each + k];
+                at = k % side ? uint8_t(at + move) : first = uint8_t(first + move);
+                out[2 + i * each + k] |= uint32_t(at) << c * 8;
+            }
+        }
+    });
+    return out;
+}
+
 // A .texgs's splats on its texture, as the renderer takes them (Sink::splatTextures()), with room for the texels after them.
 static std::vector<uint32_t> startWrapped(const Bytes &bytes, const std::vector<Gaussian> &splats, size_t side)
 {
@@ -219,16 +239,17 @@ static void fillWrapped(std::vector<uint32_t> &out, const Bytes &bytes, size_t s
     }, 1);
 }
 
-// Gaussians that antsy-library writes: 2D Gaussian Splatting's flat ones in a .2dgs, GStex's in a .gstex, and Texture-GS's, which aren't quite flat, in a .texgs. Each is a zip
-// of <kind>.json, which says how many there are and what the steps of their values are, splats.bin, a .gstex's textures.bin or a .texgs's mapping.bin and texture.bin, and then
+// Gaussians that antsy-library writes: 2D Gaussian Splatting's flat ones in a .2dgs, GStex's in a .gstex, and Texture-GS's, which aren't quite flat, in a .texgs; and BBSplat's
+// billboards in a .bbsplat. Each is a zip of <kind>.json, which says how many there are and what the steps of their values are, splats.bin, a .gstex's or .bbsplat's textures.bin
+// or a .texgs's mapping.bin and texture.bin, and then
 // harmonics.bin. The README says what's in them. They're drawn in their base colors as soon as those are in.
 void loadFlat(ByteSource &source, const std::string &kind, Sink &sink)
 {
-    const bool wrapped = kind == "texgs", textured = kind == "gstex" || wrapped;
+    const bool wrapped = kind == "texgs", billboards = kind == "bbsplat", textured = kind == "gstex" || wrapped || billboards;
     const std::string header = kind + ".json";
     size_t texels = 0;
     double texelStep = 0;
-    // A .texgs's: how many texels the cube's sides have, its thickness's steps, and its splats until its mapping.bin.
+    // How many texels the sides of a .bbsplat's textures have, or of a .texgs's cube; and the latter's thickness's steps, and its splats until its mapping.bin.
     size_t side = 0;
     double thinLow = 0, thinStep = 0;
     std::vector<Gaussian> own;
@@ -272,6 +293,11 @@ void loadFlat(ByteSource &source, const std::string &kind, Sink &sink)
                 side = has, texels = 6 * side * side, texelStep = number(d, "texelStep");
                 const Json &thickness = need(d, "thickness");
                 thinLow = number(thickness, "low"), thinStep = number(thickness, "step");
+            } else if (billboards) {
+                const uint64_t has = whole(d, "textureSize");
+                if (has < 2 || has > 1024) throw std::runtime_error(name + format(" says its textures are %llu texels wide", static_cast<unsigned long long>(has)));
+                side = has, texels = count * side * side;
+                if (texels > INT32_MAX / 2) throw std::runtime_error(name + format(" has %zu texels, more than this viewer can draw", texels));
             } else if (textured) {
                 const uint64_t has = whole(d, "texels");
                 if (has < count || has > INT32_MAX / 2) throw std::runtime_error(name + format(" says it has %llu texels", static_cast<unsigned long long>(has)));
@@ -291,8 +317,8 @@ void loadFlat(ByteSource &source, const std::string &kind, Sink &sink)
                     places[i * 3 + a] = double(sum) * positionStep;
                 }
             }
-            Rows about = {{"Format", wrapped ? "Texture-GS (.texgs version 1)" : textured ? "GStex (.gstex version 1)" : "2D Gaussian Splatting (.2dgs version 1)"}, {"Harmonics", format("degree %d", degree)}};
-            if (textured) about.insert(about.begin() + 1, {"Texels", wrapped ? format("6 × %zu × %zu", side, side) : grouped(texels)});
+            Rows about = {{"Format", wrapped ? "Texture-GS (.texgs version 1)" : billboards ? "BBSplat (.bbsplat version 1)" : textured ? "GStex (.gstex version 1)" : "2D Gaussian Splatting (.2dgs version 1)"}, {"Harmonics", format("degree %d", degree)}};
+            if (textured) about.insert(about.begin() + 1, {"Texels", wrapped ? format("6 × %zu × %zu", side, side) : billboards ? grouped(n) + format(" × %zu × %zu", side, side) : grouped(texels)});
             own.resize(wrapped ? n : 0);
             auto scene = packGaussians(name, size_t(source.total ? source.total : source.got), n, [&](size_t i) {
                 Gaussian g{};
@@ -317,6 +343,7 @@ void loadFlat(ByteSource &source, const std::string &kind, Sink &sink)
                 if (wrapped) own[i] = g;
                 return g;
             }, about, t0, !wrapped, true);
+            scene->billboards = billboards;
             rows = scene->rows;
             sink.check();
             tree = Task<std::shared_ptr<Bvh>>([scene, &sink] { return buildBvh(*scene, scene->capacity, [&sink] { sink.check(); }); });
@@ -331,6 +358,10 @@ void loadFlat(ByteSource &source, const std::string &kind, Sink &sink)
             const size_t needs = n * 8 + texels * 6;
             if (b.size() != needs) throw std::runtime_error(name + format("'s textures.bin has %zu bytes, not the %zu of its %zu splats", b.size(), needs, n) + format(" and %zu texels", texels));
             sink.splatTextures(unpackTextures(name, b, n, texels, texelStep));
+            painted = true;
+        } else if (file == "textures.bin" && billboards) {
+            if (!drawn) throw std::runtime_error(name + " has textures.bin before its splats.bin");
+            sink.splatTextures(unpackBillboards(part(file, side * side * 4), n, side));
             painted = true;
         } else if (file == "mapping.bin" && wrapped) {
             if (!drawn) throw std::runtime_error(name + " has mapping.bin before its splats.bin");

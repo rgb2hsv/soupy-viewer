@@ -65,7 +65,7 @@ async function createGpuRenderer(software) {
   // The same, for the normals that Matcap and Normals blend, and their shading.
   const layersOf = (code, more = []) => ["MEAN", "AWAY", "PARTS"].map(d => blended(module(code, [...more, "LAYER", d])));
   const layerPipelines = { soup: layersOf(Shaders["gpu-soup"]), splats: layersOf(Shaders["gpu-splat"]) };
-  // Gaussians' pipelines; flat ones', 2D Gaussian Splatting's and GStex's, and those of Texture-GS's, with a texture around them all, are made once there are some.
+  // Gaussians' pipelines; flat ones', 2D Gaussian Splatting's, GStex's and BBSplat's, and those of Texture-GS's, with a texture around them all, are made once there are some.
   const splatPipelines = { blended: splatPipeline, opaque: opaquePipelines.splats, layers: layerPipelines.splats };
   const otherSplats = {};
   const pipelinesAs = (code, ...own) => otherSplats[own] || (otherSplats[own] = { blended: blended(module(code, own)), opaque: opaque(code, own), layers: layersOf(code, own) });
@@ -480,7 +480,7 @@ async function createGpuRenderer(software) {
         } else {
           const splat = storage(s.splat.subarray(0, s.count * 16)), sh = storage(s.sh.subarray(0, s.count * s.shTexels * 4));
           owned.push(splat, sh);
-          const list = [viewBuffer, splat, sh, next.sort.sorted], pipelines = next.splatPipelines = s.flat ? pipelinesAs(Shaders["gpu-splat"], "FLAT", s.texels ? "TEXTURED" : "DISC") : s.texels ? pipelinesAs(Shaders["gpu-splat"], "WRAPPED") : splatPipelines;
+          const list = [viewBuffer, splat, sh, next.sort.sorted], pipelines = next.splatPipelines = s.flat ? pipelinesAs(Shaders["gpu-splat"], "FLAT", s.billboards ? "BILLBOARD" : s.texels ? "TEXTURED" : "DISC") : s.texels ? pipelinesAs(Shaders["gpu-splat"], "WRAPPED") : splatPipelines;
           if (s.texels) {
             if (s.texels.byteLength > device.limits.maxStorageBufferBindingSize) throw new Error(`${s.name} has ${s.texelCount.toLocaleString()} texels, more than WebGPU takes on this graphics card`);
             const texels = storage(s.texels);

@@ -34,7 +34,7 @@ before the first page, so they show later. If the download breaks off, the page 
 stops it. `node tests/stream.mjs` checks all this.
 
 An `.spz` is drawn once it's downloaded, in its Gaussians' base colors, then with their view-dependent color. So are a `.2dgs`,
-a `.gstex` and a `.texgs`, once their splats are here and while the rest still comes.
+a `.gstex`, a `.texgs` and a `.bbsplat`, once their splats are here and while the rest still comes.
 
 The camera is framed at the start and stays where you put it after that, so you can look around while a file loads. Orbit
 is off when a scene opens, unless its metadata's settings have `"spin": true`.
@@ -55,6 +55,10 @@ with WebGL2 and WebGPU.
 
 [Texture-GS](https://github.com/slothfulxtx/Texture-GS)'s splats are 3D ones with one texture around all of them, a cube map. They open from a [`.texgs`](#texgs-files), and are drawn as its own rasterizer draws them: as gsplats, but each
 pixel has the texture's color where its ray crosses the splat's plane. They show from 0.2 in front of the camera on. `node tests/texgs.mjs` compares them with a picture by Texture-GS in Chrome, with WebGL2 and WebGPU.
+
+[BBSplat](https://github.com/david-svitov/BBSplat)'s billboards are flat too, but a small texture of colors and of how see-through it is takes the Gaussian's place in each. They open from a [`.bbsplat`](#bbsplat-files), and are
+drawn as its own rasterizer draws them, from 0.2 in front of the camera on. They have no least size, so the smallest show only where they cover the middle of a pixel. In the wireframe, a line is around each one's texture.
+`node tests/bbsplat.mjs` compares them with a picture by BBSplat in Chrome, with WebGL2 and WebGPU.
 
 A mesh's `.ply` can have colors on its vertices or faces, or textures: the pictures that its header's `comment TextureFile` lines name
 (PNG, JPEG or WebP), with coordinates in the faces' `texcoord` lists, as MeshLab writes them (and `texnumber`, if there are several), or
@@ -249,6 +253,20 @@ A splat is drawn as 3DGS draws it, with its alpha at most 0.99. Its color at a p
 deviations along the first two axes give a direction from the middle of the cube. The color is the texture's in that direction, blended from the four texels around it, also over the cube's edges (at a corner there are three, and the fourth is their mean), plus what the harmonics
 give, and not below 0.
 
+## .bbsplat files
+
+A `.bbsplat` holds [BBSplat](https://github.com/david-svitov/BBSplat)'s billboards. antsy-library's `gsoup.TrainBBSplat` writes it. It's a zip, of these files in this order:
+
+- **`bbsplat.json`**: what a [`2dgs.json`](#2dgs-files) has, with `"bbsplat"` for its `format`, and `textureSize` (how many texels each side of a texture has, S: 2 at least, and BBSplat's are 16).
+- **`splats.bin`**: as in a `.2dgs`. The base colors are what's added to the texture's, and the opacity is the greatest in the texture, for a first look before the textures are here.
+- **`textures.bin`**: 4 · N · S · S bytes: all red, then all green, all blue and all alpha, in 1/255. In each, the texels are in the order of their billboards, and in a texture row by row: a row goes along the billboard's first axis (`scale_0`'s), and the rows along its second. Each is
+  the difference from the texel before in the row, modulo 256; for a row's first from the one above it; a texture's first is as it is.
+- **`harmonics.bin`**: as in a `.2dgs`.
+
+The outermost texels are at the billboard's edges, one size (e to the `scale_0` or `scale_1`) from its center. So a place u and v sizes along the axes is at column (u + 1) / 2 · (S - 1) and row (v + 1) / 2 · (S - 1), and what's between texels is blended from the four around it. Outside of the
+texture is a border of texels that are all 0, so it fades out within a texel past its edges. The alpha at a pixel is the texture's where the pixel's ray crosses the billboard's plane, at most 0.99, and under 1/255 it isn't drawn. The color is the texture's there plus the billboard's own: its base color
+and what its harmonics give, together not below 0.
+
 ## Culling
 
 Quads and gsplats that are out of view are neither sorted nor drawn. Once a scene is loaded, they're put in a tree of boxes (a BVH), split
@@ -325,7 +343,7 @@ A `metadata.json` says how to open a scene, as antsy-library's `gsoup.SceneMetad
 
 - `cameras` is a `cameras.json`'s array, with at least one camera. The rest may be left out. So may `cameras`, in a file with only
   `scene` or `encodings`.
-- `scene` is the `.zsoup`, `.ply`, `.zply`, `.spz`, `.2dgs`, `.gstex`, `.texgs`, `.mlod`, `.glb` or `.gltf` to open, by its path from the metadata's folder.
+- `scene` is the `.zsoup`, `.ply`, `.zply`, `.spz`, `.2dgs`, `.gstex`, `.texgs`, `.bbsplat`, `.mlod`, `.glb` or `.gltf` to open, by its path from the metadata's folder.
 - `encodings` names all the files of the same scene, by what each has it as. The names are yours to pick. Without `scene`, the first
   is what opens. The examples' buttons pick from these.
 - `web` names other files for some of the `encodings`, which this page opens in their place: `{"qsoup": "garden-soup-small.zsoup"}` for one

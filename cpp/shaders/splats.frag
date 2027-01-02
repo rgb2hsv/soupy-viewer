@@ -12,6 +12,10 @@ layout(location = 9) flat in vec3 vCenter;
 layout(std430, set = 0, binding = 6) readonly buffer Texels { uvec2 texels[]; };
 layout(location = 10) flat in ivec3 vTexture;
 #endif
+#ifdef BILLBOARD
+layout(std430, set = 0, binding = 6) readonly buffer Texels { uvec2 texels[]; };
+layout(location = 10) flat in ivec2 vTexture;
+#endif
 #ifdef TEXTURED
 const float NearestFlat = Near;
 #else
@@ -56,6 +60,22 @@ vec3 textureAt(vec2 place) {
   vec2 part = at - vec2(a);
   a = min(a, most);
   return mix(mix(texel(a.x, a.y), texel(a.x, b.y), part.y), mix(texel(b.x, a.y), texel(b.x, b.y), part.y), part.x);
+}
+#endif
+
+#ifdef BILLBOARD
+vec4 texel(ivec2 at) {
+  int side = vTexture.y;
+  if (at.x < 0 || at.y < 0 || at.x >= side || at.y >= side) return vec4(0.0);
+  int k = vTexture.x + at.y * side + at.x;
+  return unpackUnorm4x8(texels[1 + (k >> 1)][k & 1]);
+}
+// The texture's color and alpha at a place in the billboard, in its sizes from its center: the outermost texels are at its edges, and it fades out within a texel past them.
+vec4 textureAt(vec2 place) {
+  vec2 at = (place * 0.5 + 0.5) * float(vTexture.y - 1), first = floor(at), part = at - first;
+  if (any(lessThan(at, vec2(-1.0))) || any(greaterThan(at, vec2(vTexture.y)))) return vec4(0.0);
+  ivec2 a = ivec2(first);
+  return mix(mix(texel(a), texel(a + ivec2(1, 0)), part.x), mix(texel(a + ivec2(0, 1)), texel(a + 1), part.x), part.y);
 }
 #endif
 
@@ -121,9 +141,15 @@ void main() {
 #else
   float power = -0.5 * (vConic.x * d.x * d.x + vConic.z * d.y * d.y) - vConic.y * d.x * d.y, depth = vDepth, most = SplatMost;
 #endif
+#ifdef BILLBOARD
+  vec4 picture = textureAt(vec2(u, v));
+  float sigmas = 2.0 * max(abs(u), abs(v)), sigmasSlope = length(vec2(dFdx(sigmas), dFdy(sigmas))); // the wireframe's line, at 2, is its edge
+  float alpha = min(most, vOpacity * picture.a);
+#else
   float sigmas = sqrt(max(-2.0 * power, 0.0)), sigmasSlope = length(vec2(dFdx(sigmas), dFdy(sigmas)));
   if (power > 0.0) discard;
   float alpha = min(most, vOpacity * exp(power));
+#endif
   vec3 color;
   if (uMode == 1) color = matcap(normalize(vNormalCamera));
   else if (uMode == 2) color = 0.5 + 0.5 * normalize(vNormal);
@@ -140,6 +166,8 @@ void main() {
   }
 #elif defined(TEXTURED)
   else color = vColor + textureAt(vec2(u, v));
+#elif defined(BILLBOARD)
+  else color = vColor + picture.rgb;
 #else
   else color = vColor;
 #endif

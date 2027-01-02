@@ -1,7 +1,7 @@
 // A zipped PLY (.zply): a zip that holds a .ply of any kind this viewer draws, and a mesh's textures.
 "use strict";
 
-// Whether a zip is one, by its name or by its first file's. Any other zip is a .2dgs, a .gstex, a .texgs or a .zsoup.
+// Whether a zip is one, by its name or by its first file's. Any other zip is a .2dgs, a .gstex, a .texgs, a .bbsplat or a .zsoup.
 async function isZply(source) {
   return /\.zply$/i.test(source.name) || /\.ply$/i.test(await firstFileOf(source));
 }

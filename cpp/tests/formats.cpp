@@ -180,7 +180,7 @@ static void volumes()
 
 int main()
 {
-    const std::vector<std::string> names = {"blended.zsoup", "zsoup/v3.zsoup", "zsoup/v4.zsoup", "zsoup/v4-mesh.zsoup", "zsoup/v5.zsoup", "avif/avif.zsoup", "avif/webp.zsoup", "texel-opacity/quads.zsoup", "texel-opacity/quads.ply", "cells/quads.zsoup", "cells/quads.ply", "cells/opacities.zsoup", "cells/opacities.ply", "spz/splats.ply", "spz/niantic_v2.spz", "spz/niantic_v3.spz", "2dgs/splats.ply", "2dgs/splats.2dgs", "gstex/splats.gstex", "texgs/splats.texgs",
+    const std::vector<std::string> names = {"blended.zsoup", "zsoup/v3.zsoup", "zsoup/v4.zsoup", "zsoup/v4-mesh.zsoup", "zsoup/v5.zsoup", "avif/avif.zsoup", "avif/webp.zsoup", "texel-opacity/quads.zsoup", "texel-opacity/quads.ply", "cells/quads.zsoup", "cells/quads.ply", "cells/opacities.zsoup", "cells/opacities.ply", "spz/splats.ply", "spz/niantic_v2.spz", "spz/niantic_v3.spz", "2dgs/splats.ply", "2dgs/splats.2dgs", "gstex/splats.gstex", "texgs/splats.texgs", "bbsplat/splats.bbsplat",
         "gltf/still.gltf", "gltf/meshopt.glb", "gltf/moving.glb", "gltf/ktx2.glb", "gltf/environment.glb"};
     std::vector<std::pair<std::string, Bytes>> files;
     for (const std::string &n : names) files.push_back({n, fileBytes(fixture(n))});
@@ -264,7 +264,7 @@ int main()
     }
 
     // However it's cut up.
-    for (const std::string name : {"zsoup/v3.zsoup", "zsoup/v5.zsoup", "avif/avif.zsoup", "texel-opacity/quads.zsoup", "cells/quads.zsoup", "cells/opacities.zsoup", "2dgs/splats.2dgs", "gstex/splats.gstex", "texgs/splats.texgs"}) for (const size_t size : {1, 7, 1000}) {
+    for (const std::string name : {"zsoup/v3.zsoup", "zsoup/v5.zsoup", "avif/avif.zsoup", "texel-opacity/quads.zsoup", "cells/quads.zsoup", "cells/opacities.zsoup", "2dgs/splats.2dgs", "gstex/splats.gstex", "texgs/splats.texgs", "bbsplat/splats.bbsplat"}) for (const size_t size : {1, 7, 1000}) {
         Collect c;
         Pieces source(fileBytes(fixture(name)), size);
         const std::string error = errorOf([&] { loadFile(source, c); });
@@ -408,6 +408,33 @@ int main()
         complains(painted("4", {{"splats.bin", planes}, {"textures.bin", textures.substr(1)}}), "39 bytes, not the 40");
         complains(painted("4", {{"splats.bin", planes}, {"textures.bin", large}}), "don't add up");
         complains(file(header("1", "2", "0"), {{"splats.bin", planes}}), "before its gstex.json");
+
+        // And as billboards, a .bbsplat, with textures of 2 x 2 texels: tests/bbsplat.mjs has it too, with what each byte says.
+        const std::vector<int> billboardNumbers = {10, 2, 255, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 2, 1, 0, 0, 0, 5, 255, 1, 2, 0, 255, 0, 1, 128, 5, 0, 0, 1};
+        const std::string pictures(billboardNumbers.begin(), billboardNumbers.end());
+        const auto billboards = [&](const std::string &side, const std::vector<std::pair<std::string, std::string>> &parts) {
+            std::string json = header("1", "2", "0");
+            json.replace(json.find("2dgs"), 4, "bbsplat");
+            json.insert(json.size() - 1, ",\"textureSize\":" + side);
+            std::vector<std::pair<std::string, std::string>> all = {{"bbsplat.json", json}};
+            all.insert(all.end(), parts.begin(), parts.end());
+            return bytesOf(zipOf(all));
+        };
+        const Collect facing = load(billboards("2", {{"splats.bin", planes}, {"textures.bin", pictures}}), "two.zip");
+        check(facing.scene->flat && facing.scene->billboards && values<float>(facing, "splat") == two, "a .bbsplat has a .2dgs's splats");
+        check(!both.scene->billboards, "a .gstex's aren't billboards");
+        const auto texel = [](uint32_t r, uint32_t g, uint32_t b, uint32_t a) { return r | g << 8 | b << 16 | a << 24; };
+        const std::vector<uint32_t> wanted = {2, 0, texel(10, 0, 0, 255), texel(12, 0, 0, 255), texel(9, 0, 0, 0), texel(9, 0, 5, 128), texel(0, 1, 255, 5), texel(0, 2, 0, 5), texel(0, 3, 1, 5), texel(0, 4, 1, 6)};
+        check(values<uint32_t>(facing, "texels") == wanted, "each texel of a .bbsplat is where the README says", std::to_string(values<uint32_t>(facing, "texels").size()));
+        const auto refuses = [&](Bytes bytes, const char *what) {
+            const std::string error = errorOf([&] { load(std::move(bytes), "bad.bbsplat"); });
+            check(has(error, what) && has(error, "bad.bbsplat"), std::string("a .bbsplat says: ") + what, error);
+        };
+        refuses(billboards("0", {}), "textures are 0 texels wide");
+        refuses(billboards("1", {}), "textures are 1 texels wide");
+        refuses(billboards("2", {{"splats.bin", planes}}), "no textures.bin");
+        refuses(billboards("2", {{"textures.bin", pictures}, {"splats.bin", planes}}), "before its splats.bin");
+        refuses(billboards("2", {{"splats.bin", planes}, {"textures.bin", pictures.substr(1)}}), "31 bytes, not the 32");
 
         // And with one texture around them, a .texgs, of 2 x 2 texels a side: tests/texgs.mjs has it too.
         const std::vector<int> mappingNumbers = {0xff, 0, 0xff, 0, 0, 0, 0, 0x80, 0, 0, 0x3c, 0, 0, 0, 0, 0, 0, 0, 0, 0xbc, 0, 0, 0, 0, 0, 0, 0x40, 0, 0, 0, 0, 0};

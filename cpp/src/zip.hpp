@@ -33,7 +33,7 @@ class ZipReader
 // A gzip's contents. Throws if it's damaged or cut short.
 Bytes gunzip(ByteSpan packed);
 
-// Whether a zip is a zipped PLY (.zply), and which splats it has: "2dgs", 2D Gaussian Splatting's, "gstex", GStex's, "texgs", Texture-GS's, or "". By its name or
+// Whether a zip is a zipped PLY (.zply), and which splats it has: "2dgs", 2D Gaussian Splatting's, "gstex", GStex's, "texgs", Texture-GS's, "bbsplat", BBSplat's, or "". By its name or
 // by its first file's. Any other zip is a .zsoup.
 bool isZply(ByteSource &source);
 std::string flatFormatOf(ByteSource &source);

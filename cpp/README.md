@@ -1,7 +1,7 @@
 # Soupy Viewer in C++
 
 The [page](../README.md)'s viewer as a desktop program, in C++20 and Vulkan 1.3. It opens the same files, with the same panel, and draws the
-same pictures: `.zsoup` files, soup PLYs, gsplats (`.ply` or `.spz`), 2D Gaussian Splatting's flat ones (`.ply` or `.2dgs`), GStex's textured ones (`.gstex`), Texture-GS's with one texture around them (`.texgs`), meshes (with their textures, from beside the `.ply` or in its `.zply`),
+same pictures: `.zsoup` files, soup PLYs, gsplats (`.ply` or `.spz`), 2D Gaussian Splatting's flat ones (`.ply` or `.2dgs`), GStex's textured ones (`.gstex`), Texture-GS's with one texture around them (`.texgs`), BBSplat's billboards (`.bbsplat`), meshes (with their textures, from beside the `.ply` or in its `.zply`),
 point clouds (as surfels, if they have normals and radii), `.zply`, meshlet hierarchies (`.mlod`), models in glTF 2.0 (`.glb` and `.gltf`), and a capture's cameras or a scene's
 `metadata.json`. The root README says what each setting does. Only this one opens OpenVDB files (`.vdb`), as [below](#openvdb-files).
 

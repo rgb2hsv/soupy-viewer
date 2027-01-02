@@ -1,4 +1,4 @@
-// Gaussians. With FLAT and DISC, 2D Gaussian Splatting's, with FLAT and TEXTURED, GStex's, and with WRAPPED, Texture-GS's, as in WebGL2.
+// Gaussians. With FLAT and DISC, 2D Gaussian Splatting's, with FLAT and TEXTURED, GStex's, with FLAT and BILLBOARD, BBSplat's, and with WRAPPED, Texture-GS's, as in WebGL2.
 "use strict";
 Shaders["gpu-splat"] = `
 @group(0) @binding(0) var<uniform> V: View;
@@ -7,6 +7,9 @@ Shaders["gpu-splat"] = `
 @group(0) @binding(3) var<storage, read> order: array<u32>;    // far to near
 #ifdef TEXTURED
 @group(0) @binding(4) var<storage, read> texels: array<vec2u>; // each splat's first texel and how many it has along its first axis, one splat more, then the texels: 3 half floats each
+#endif
+#ifdef BILLBOARD
+@group(0) @binding(4) var<storage, read> texels: array<vec2u>; // how many texels a texture's sides have, then the texels, two an entry: 8 bits each of red, green, blue and alpha
 #endif
 #ifdef WRAPPED
 @group(0) @binding(4) var<storage, read> texels: array<vec2u>; // where the texels begin and how many the cube's sides have, then each splat's place on it, then the texels: 3 half floats each
@@ -34,6 +37,9 @@ struct Out {
 #endif
 #ifdef TEXTURED
   @location(10) @interpolate(flat) picture: vec3i, // the texture's first texel, and how many there are along the first axis and the second
+#endif
+#ifdef BILLBOARD
+  @location(10) @interpolate(flat) picture: vec2i, // the texture's first texel, and how many its sides have
 #endif
 #ifdef WRAPPED
   @location(7) @interpolate(flat) center: vec3f, // in the camera's space
@@ -74,6 +80,33 @@ fn vertexMain(@builtin(vertex_index) vertex: u32, @builtin(instance_index) insta
   }
   let own = texels[id];
   o.picture = vec3i(vec3u(own, (texels[id + 1u].x - own.x) / max(own.y, 1u)));
+#endif
+#ifdef BILLBOARD
+  if (t.z <= FlatNear) { return o; }
+  let across = turn(a1.xyz);
+  let down = turn(vec3f(a1.w, a2.xy));
+  let side = texels[0].x;
+  // The box of what's drawn of it: as far as its texture fades out, a texel past its sizes, and no nearer than BBSplat's near plane, where its edges are cut off.
+  let right = across * f32(side + 1u) / f32(side - 1u);
+  let under = down * f32(side + 1u) / f32(side - 1u);
+  let corners = array<vec3f, 4>(t - right - under, t + right - under, t + right + under, t - right + under);
+  var low = vec2f(1e9);
+  var high = vec2f(-1e9);
+  for (var k = 0u; k < 4u; k++) {
+    let here = corners[k];
+    let next = corners[(k + 1u) & 3u];
+    if (here.z < FlatNear && next.z < FlatNear) { continue; }
+    var a = here;
+    var b = next;
+    if (here.z < FlatNear) { a = mix(here, next, (FlatNear - here.z) / (next.z - here.z)); }
+    if (next.z < FlatNear) { b = mix(here, next, (FlatNear - here.z) / (next.z - here.z)); }
+    let first = a.xy / a.z * V.lens.xy + V.lens.zw - 0.5;
+    let last = b.xy / b.z * V.lens.xy + V.lens.zw - 0.5;
+    low = min(low, min(first, last));
+    high = max(high, max(first, last));
+  }
+  o.mean = t.xy / t.z * V.lens.xy + V.lens.zw - 0.5;
+  o.picture = vec2i(vec2u(id * side * side, side));
 #endif
 #ifdef DISC
   // 2DGS's own way (its rasterizer's compute_aabb), but around where the center is in the picture, which floats have more digits for: the box
@@ -145,6 +178,9 @@ fn vertexMain(@builtin(vertex_index) vertex: u32, @builtin(instance_index) insta
 #endif
   if (high.x < -0.5 || high.y < -0.5 || low.x > V.size.x || low.y > V.size.y) { return o; }
   o.opacityDepth = vec2f(a0.w * V.shape.y, t.z);
+#ifdef BILLBOARD
+  o.opacityDepth.x = V.shape.y; // its texture has its own
+#endif
   var normal = vec3f(a2.z, a2.w, a3.w);
   if (dot(normal, V.eye.xyz - a0.xyz) < 0.0) { normal = -normal; }
   o.normal = normal;
@@ -200,6 +236,23 @@ fn textureAt(picture: vec3i, place: vec2f) -> vec3f {
   let a = min(whole, most);
   let b = min(whole + 1, most);
   return mix(mix(texel(picture, a.x, a.y), texel(picture, a.x, b.y), part.y), mix(texel(picture, b.x, a.y), texel(picture, b.x, b.y), part.y), part.x);
+}
+#endif
+
+#ifdef BILLBOARD
+fn texel(picture: vec2i, at: vec2i) -> vec4f {
+  if (any(at < vec2i(0)) || any(at >= vec2i(picture.y))) { return vec4f(0.0); }
+  let k = picture.x + at.y * picture.y + at.x;
+  return unpack4x8unorm(texels[1 + (k >> 1u)][k & 1]);
+}
+// The texture's color and alpha at a place in the billboard, in its sizes from its center, as in WebGL2.
+fn textureAt(picture: vec2i, place: vec2f) -> vec4f {
+  let at = (place * 0.5 + 0.5) * f32(picture.y - 1);
+  if (any(at < vec2f(-1.0)) || any(at > vec2f(f32(picture.y)))) { return vec4f(0.0); }
+  let first = floor(at);
+  let part = at - first;
+  let a = vec2i(first);
+  return mix(mix(texel(picture, a), texel(picture, a + vec2i(1, 0)), part.x), mix(texel(picture, a + vec2i(0, 1)), texel(picture, a + 1), part.x), part.y);
 }
 #endif
 
@@ -268,6 +321,12 @@ fn fragmentMain(i: Out) -> @location(0) vec4f {
 #ifdef DISC
   if (!(depth >= FlatNear)) { discard; }
 #endif
+#ifdef BILLBOARD
+  if (!(depth >= FlatNear)) { discard; }
+  let picture = textureAt(i.picture, vec2f(u, v));
+  let sigmas = 2.0 * max(abs(u), abs(v)); // the wireframe's line, at 2, is its edge
+  var alpha = min(most, i.opacityDepth.x * picture.a);
+#endif
 #ifdef TEXTURED
   if (!(depth >= Near)) { discard; }
 #endif
@@ -276,14 +335,19 @@ fn fragmentMain(i: Out) -> @location(0) vec4f {
   let depth = i.opacityDepth.y;
   let most = SplatMost;
 #endif
+#ifndef BILLBOARD
   let sigmas = sqrt(max(-2.0 * power, 0.0));
-  let sigmasSlope = length(vec2f(dpdx(sigmas), dpdy(sigmas)));
   if (power > 0.0) { discard; }
   var alpha = min(most, i.opacityDepth.x * exp(power));
+#endif
+  let sigmasSlope = length(vec2f(dpdx(sigmas), dpdy(sigmas)));
   let mode = u32(V.j.w);
   var color = i.color;
 #ifdef TEXTURED
   if (mode == 0u) { color += textureAt(i.picture, vec2f(u, v)); }
+#endif
+#ifdef BILLBOARD
+  if (mode == 0u) { color += picture.rgb; }
 #endif
 #ifdef WRAPPED
   if (mode == 0u) {

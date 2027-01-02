@@ -1,7 +1,7 @@
 // Opening files: from the menu, a disk or a URL, with how far they are.
 "use strict";
 
-// Everything but a zip (a .zsoup, .2dgs, .gstex, .texgs or .zply), by its first bytes, once it's all here: a .ply, an .spz, a .mlod, a glTF or cameras. An .spz calls show(scene, what's
+// Everything but a zip (a .zsoup, .2dgs, .gstex, .texgs, .bbsplat or .zply), by its first bytes, once it's all here: a .ply, an .spz, a .mlod, a glTF or cameras. An .spz calls show(scene, what's
 // next, fraction) with what it has so far, before it's done. `beside(uri)` gives a file that goes with it, and `find` finds a mesh's textures.
 async function load(buffer, name, show, find, beside) {
   const head = new TextDecoder("latin1").decode(new Uint8Array(buffer, 0, Math.min(5, buffer.byteLength)));
@@ -13,7 +13,7 @@ async function load(buffer, name, show, find, beside) {
   if (gltf) return loadGltf(gltf, name, buffer.byteLength, uri => besideOf(uri, name, beside));
   if (/^\s*[[{]/.test(head.replace("\u00ef\u00bb\u00bf", ""))) return loadCameras(buffer, name); // after a byte order mark, if any
   if (head.replace("\u00ef\u00bb\u00bf", "").startsWith("%YAM") || /\.ya?ml$/i.test(name)) return loadCalibration(buffer, name);
-  throw new Error(`${name} isn't a .zsoup, .2dgs, .gstex, .texgs or .zply (a zip), a .ply, an .spz, a .mlod, a .glb or .gltf, a cameras.json or an OpenCV calibration .yml`);
+  throw new Error(`${name} isn't a .zsoup, .2dgs, .gstex, .texgs, .bbsplat or .zply (a zip), a .ply, an .spz, a .mlod, a .glb or .gltf, a cameras.json or an OpenCV calibration .yml`);
 }
 
 // The bytes that a glTF's URI stands for: those in it, or a file's beside it.

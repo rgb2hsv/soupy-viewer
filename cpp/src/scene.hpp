@@ -84,6 +84,7 @@ struct Scene {
     // are flat: in place of the covariance, they have their two axes, each as long as its deviation.
     std::vector<float> splat;
     bool flat = false;
+    bool billboards = false; // flat ones that are BBSplat's, whose textures have how see-through they are in place of a Gaussian
     uint32_t shTexels = 1;
     std::vector<uint32_t> shHalf; // 8 half floats a texel
 
@@ -153,6 +154,7 @@ class Sink
     // Gaussian more, and then the texels, in half floats: red and green, and blue. Others', Texture-GS's, which have one cube map around them all: where the texels begin and
     // how many the cube's sides have; 7 entries a Gaussian, all floats, which are where its center is on the sphere that the cube is around (x y z), how that changes with
     // the place in the world (3 x 3, by rows), how far from the center that's followed, and a 0; and then the texels, face by face (+x -x +y -y +z -z).
+    // Billboards', BBSplat's: how many texels a texture's sides have, and a 0; and then the texels, two an entry, a byte each of red, green, blue and alpha from the lowest up.
     virtual void splatTextures(std::vector<uint32_t> texels) = 0;
     // The tree that what's in view is found by, once all of the quads or Gaussians are in.
     virtual void tree(std::shared_ptr<Bvh> bvh) = 0;

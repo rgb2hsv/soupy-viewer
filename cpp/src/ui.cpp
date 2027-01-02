@@ -535,7 +535,7 @@ void Ui::save()
 {
     try {
         std::string name = viewer.scene ? viewer.scene->name : "view";
-        for (const char *end : {".zsoup", ".ply", ".zply", ".spz", ".2dgs", ".gstex", ".texgs", ".mlod", ".vdb", ".glb", ".gltf"}) if (endsWith(lower(name), end)) name.resize(name.size() - std::strlen(end));
+        for (const char *end : {".zsoup", ".ply", ".zply", ".spz", ".2dgs", ".gstex", ".texgs", ".bbsplat", ".mlod", ".vdb", ".glb", ".gltf"}) if (endsWith(lower(name), end)) name.resize(name.size() - std::strlen(end));
         fs::path to = pathOf(saveFolder) / pathOf(name + ".png");
         for (int k = 1; fs::exists(to); k++) to = pathOf(saveFolder) / pathOf(name + " (" + std::to_string(k) + ").png");
         savePng(textOf(to), viewer.snapshot());
@@ -819,7 +819,7 @@ void Ui::fileSection()
     drawIcon(ImGui::GetWindowDrawList(), IconFolder, {x, at.y + 7 * u}, 14 * u, Text);
     ImGui::GetWindowDrawList()->AddText({x + 20 * u, at.y + (28 * u - extent.y) / 2}, Text, text);
     ImGui::PopFont();
-    tip("Open a .zsoup, .ply, .zply, .spz, .2dgs, .gstex, .texgs, .mlod, .vdb, .glb or .gltf, or a capture's cameras.json or OpenCV calibration .yml");
+    tip("Open a .zsoup, .ply, .zply, .spz, .2dgs, .gstex, .texgs, .bbsplat, .mlod, .vdb, .glb or .gltf, or a capture's cameras.json or OpenCV calibration .yml");
     if (!viewer.examples.empty()) {
         ImGui::Dummy({0, 2 * u});
         heading("Or example");
@@ -1144,7 +1144,7 @@ void Ui::browse()
 
 void Ui::readFolder(const std::string &path)
 {
-    static const std::vector<std::string> Kinds = {".zsoup", ".ply", ".zply", ".spz", ".2dgs", ".gstex", ".texgs", ".mlod", ".vdb", ".glb", ".gltf", ".json", ".yml", ".yaml"};
+    static const std::vector<std::string> Kinds = {".zsoup", ".ply", ".zply", ".spz", ".2dgs", ".gstex", ".texgs", ".bbsplat", ".mlod", ".vdb", ".glb", ".gltf", ".json", ".yml", ".yaml"};
     try {
         std::vector<Entry> found;
         const fs::path at = fs::canonical(pathOf(path));

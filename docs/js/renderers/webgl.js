@@ -39,11 +39,11 @@ function createGlRenderer() {
   const opaquePrograms = { soup: link("gl-soup-vertex", "gl-soup-fragment", ["aId"], ["OPAQUE"]), splats: link("gl-splat-vertex", "gl-splat-fragment", ["aId"], ["OPAQUE"]) };
   // The same, for the normals that Matcap and Normals blend.
   const layerPrograms = { soup: link("gl-soup-vertex", "gl-soup-fragment", ["aId"], ["LAYER"]), splats: link("gl-splat-vertex", "gl-splat-fragment", ["aId"], ["LAYER"]) };
-  // Flat Gaussians, 2D Gaussian Splatting's, and those with textures, GStex's, and Texture-GS's with one around them all, the same three ways, compiled once there are some.
-  const drawnAs = s => s.texels ? s.flat ? "texturedFlat" : "wrapped" : s.flat ? "flat" : s.kind; // whose programs
+  // Flat Gaussians, 2D Gaussian Splatting's, and those with textures, GStex's, and Texture-GS's with one around them all, and BBSplat's billboards, the same three ways, compiled once there are some.
+  const drawnAs = s => s.billboards ? "billboards" : s.texels ? s.flat ? "texturedFlat" : "wrapped" : s.flat ? "flat" : s.kind; // whose programs
   const compileSplats = as => {
     if (programs[as]) return;
-    const own = { flat: ["FLAT"], texturedFlat: ["FLAT", "TEXTURED"], wrapped: ["WRAPPED"] }[as];
+    const own = { flat: ["FLAT"], texturedFlat: ["FLAT", "TEXTURED"], wrapped: ["WRAPPED"], billboards: ["FLAT", "BILLBOARD"] }[as];
     [[programs, []], [opaquePrograms, ["OPAQUE"]], [layerPrograms, ["LAYER"]]].forEach(([into, defines]) => { into[as] = link("gl-splat-vertex", "gl-splat-fragment", ["aId"], [...own, ...defines]); });
   };
   // Models, compiled once there is one: most files aren't.
@@ -469,6 +469,7 @@ function createGlRenderer() {
           compileSplats(drawnAs(s));
           next.flat = s.flat;
           next.texels = !!s.texels;
+          next.billboards = !!s.billboards;
           const splat = texture(s.splat, s.dataWidth, s.splatRows, gl.RGBA32F, gl.RGBA, gl.FLOAT);
           const sh = texture(s.sh, s.dataWidth, s.shRows, gl.RGBA32UI, gl.RGBA_INTEGER, gl.UNSIGNED_INT);
           owned.textures.push(splat, sh);
