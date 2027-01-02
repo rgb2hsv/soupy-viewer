@@ -63,7 +63,7 @@ class Renderer
     void drawModel(const View &v);
     void writeVolume(const View &v);
     void drawSlices(const VolumeView &v);
-    ImagePtr blendSeams(const View &v);
+    ImagePtr solve(const View &v, const ImagePtr &picture, bool blends);
     void checkRoom(const Volume::Grid &grid) const;
     std::vector<double> slicesOf; // what the slices were drawn of: they're drawn again when that changes
     void prepare(uint32_t width, uint32_t height);

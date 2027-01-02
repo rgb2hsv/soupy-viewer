@@ -127,8 +127,9 @@ with the garden, unless the URL has a `file` or `cameras`: its qsoup, a download
 
 - Ignore background, on at first, divides the quads' colors by how much of each pixel they cover, so the background shows
   only where there are none. Soups are trained over black, where what covers little is dark: turn it off to see them that way.
-- Fill gaps, 4 px at first, closes the empty gaps between quads, up to about twice its radius wide, in every frame. The
-  colors around a gap spread into it a pixel at a time, as gutters are filled in texture maps. 0 turns it off.
+- Fill gaps, 4 px at first, closes the empty gaps between quads, up to about twice its radius wide, in every frame. A
+  gap's colors go smoothly from one side to the other: they're the solution of Laplace's equation between the colors around it, by the same solver as Blend seams', once
+  that's done. 0 turns it off. [Its design](docs/superpowers/specs/2027-01-01-laplace-fill-design.md) says how it works.
 - Blend seams, 20 at first, takes away the steps of color between quads once the camera has been still for a moment, by a Poisson
   blend in screen space. Steps as large as this, out of 255, are taken for real edges and stay, unless only the view-dependent colors
   make them; so does what's inside a quad. 0 turns it off.
@@ -390,10 +391,10 @@ A file that's opened by its own URL finds its metadata by name: `garden-metadata
 python3 -m http.server --directory docs
 ```
 
-The qsoups, `*-soup-small.zsoup`, were compacted to about 40 MB each by antsy-library's `gsoup.CompactSpringlSoup`.
+The qsoups, `*-soup-small.zsoup`, were compacted to 35 to 41 MB each by antsy-library's `gsoup.CompactSpringlSoup`.
+Each example's metadata sets Fill gaps to 8 px.
 
-- Garden, 185 photos of the Mip-NeRF 360 scene: 538,821 quads (39 MB), 786,277 gsplats (28 MB) and a mesh (6 MB). Its
-  metadata sets Fill gaps to 10 px.
+- Garden, 185 photos of the Mip-NeRF 360 scene: 538,821 quads (39 MB), 786,277 gsplats (28 MB) and a mesh (6 MB).
 - Truck, 251 photos of the Tanks and Temples scene: 245,711 quads (39 MB), 168,198 gsplats (6 MB) and a mesh (39 MB).
 - Playroom, 225 photos of the Deep Blending scene: 414,519 quads (39 MB), 181,748 gsplats (6 MB) and a mesh (18 MB). Its metadata
   opens it at eye level, from a photo that shows the room's corner, with the floor level.

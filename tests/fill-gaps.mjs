@@ -26,6 +26,19 @@ async function checks(webgl) {
   const same = (a, b, where = () => true) => { let n = 0; for (let i = 0; i < W * H; i++) if (where(i % W, Math.floor(i / W)) && [0, 1, 2].some(k => Math.abs(a[i * 4 + k] - b[i * 4 + k]) > 1)) n++; return n; };
   const shots = fill => { settings.fill = 0; const off = shot(); settings.fill = fill; return [off, shot()]; };
 
+  // How far what's filled is from what Laplace's equation has between the covered pixels, by many steps of relaxation: at most, on average, and how many there are.
+  const laplace = (off, on, background) => {
+    const empty = d => i => [0, 1, 2].every(k => Math.abs(d[i * 4 + k] - 255 * background[k]) < 6), before = empty(off), after = empty(on), color = Float64Array.from(off), gap = [];
+    for (let i = 0; i < W * H; i++) if (before(i)) { gap.push(i); for (let k = 0; k < 3; k++) color[i * 4 + k] = 100; }
+    for (let n = 0; n < 1200; n++) for (const i of gap) {
+      const x = i % W, beside = [x > 0 && i - 1, x < W - 1 && i + 1, i >= W && i - W, i < W * (H - 1) && i + W].filter(q => q !== false);
+      for (let k = 0; k < 3; k++) { let sum = 0; for (const q of beside) sum += color[q * 4 + k]; color[i * 4 + k] += 1.95 * (sum / beside.length - color[i * 4 + k]); }
+    }
+    let most = 0, sum = 0, n = 0;
+    for (const i of gap) if (!after(i)) { n++; for (let k = 0; k < 3; k++) { const d = Math.abs(on[i * 4 + k] - color[i * 4 + k]); most = Math.max(most, d); sum += d / 3; } }
+    return [most, sum / n, n];
+  };
+
   check("renderer", soupy.renderer === (webgl ? "WebGL2" : "WebGPU"), soupy.renderer);
   check("the slider starts at 4 and shows for soups", $("fill").value === "4" && settings.fill === 4 && $("fillOut").textContent === "4 px" && $("fill").parentElement.style.display !== "none");
   check("there's no option to fill only once the camera is still", !$("fillMoving") && !("fillMoving" in settings));
@@ -34,10 +47,11 @@ async function checks(webgl) {
     settings.background = background;
     look();
     await wait(600);
-    const [off, on] = shots(8), l = at(on, 197, 150), r = at(on, 202, 150);
+    const [off, on] = shots(8), l = at(on, 196, 150), m = at(on, 200, 150), r = at(on, 203, 150);
     check(`the gap shows ${name} without the fill`, at(off, 200, 150).every((v, k) => Math.abs(v - 255 * background[k]) < 3), at(off, 200, 150));
-    check(`the gap fills over ${name}, red from the left`, l[0] > 200 && l[1] < 40 && l[2] < 60, l);
-    check(`the gap fills over ${name}, blue from the right`, r[2] > 200 && r[1] < 40 && r[0] < 60, r);
+    check(`the gap fills over ${name}, red from the left`, l[0] > 160 && l[1] < 40 && l[2] < 100, l);
+    check(`the gap fills over ${name}, blue from the right`, r[2] > 160 && r[1] < 40 && r[0] < 100, r);
+    check(`and goes from one to the other over ${name}`, Math.abs(m[0] - m[2]) < 60 && Math.abs(m[0] + m[2] - 255) < 12, m);
     const faint = at(off, 200, 125);
     check(`what a springl covers a third of shows its own color over ${name}`, Math.abs(faint[0] - 25) < 4 && Math.abs(faint[1] - 230) < 4 && Math.abs(faint[2] - 25) < 4, faint);
     check(`the fill leaves what's covered over ${name}`, same(off, on, (x, y) => x > 196 && x < 203 && y > 115 && y < 135) === 0);
@@ -49,7 +63,9 @@ async function checks(webgl) {
     const gap = (x, y) => x > 190 && x < 210 && y > 65 && y < 235;
     check(`nothing else changes over ${name}`, same(off, on, (x, y) => !gap(x, y)) === 0, same(off, on, (x, y) => !gap(x, y)));
     const wide = shots(24)[1];
-    check(`a larger radius closes the wide gap over ${name}`, at(wide, 315, 150)[2] > 200 && at(wide, 335, 150)[1] > 180, [at(wide, 315, 150), at(wide, 335, 150)]);
+    check(`a larger radius closes the wide gap over ${name}`, at(wide, 312, 150)[2] > 150 && at(wide, 338, 150)[1] > 130 && at(wide, 325, 150)[1] > 80 && at(wide, 325, 150)[2] > 80, [at(wide, 315, 150), at(wide, 335, 150)]);
+    const [far, mean, filled] = laplace(off, wide, background);
+    check(`its colors are Laplace's over ${name}`, filled > 4000 && far <= 4 && mean <= 1.5, [far, mean, filled]);
     // Not on the right, where the 15 pixels left before the screen's edge are a gap at this radius.
     check(`the outer edges stay over ${name} at a larger radius`, same(off, wide, (x, y) => x < 90 || y < 65 || y > 235) === 0);
   }
@@ -93,7 +109,7 @@ async function checks(webgl) {
   await wait(60);
   check("it fills right after the camera moves", log.length > 0 && log.every(f => f === 8), log);
   const moved = shot(), color = at(moved, 210, 150);
-  check("the gap is filled in the picture while it moves", Math.max(...color) > 200, color);
+  check("the gap is filled in the picture while it moves", Math.max(...color) > 100, color);
   await wait(100);
   const settled = log.length;
   await wait(300);
@@ -114,7 +130,7 @@ async function checks(webgl) {
   Object.assign(camera.fixed, { width: 480, height: 320 }); dirty = true;
   await wait(100);
   const c = soupy.capture(), middle = [...c.getContext("2d").getImageData(207, 150, 1, 1).data];
-  check("it fills after a resize", c.width === 480 && last() === 8 && middle[0] > 200, [c.width, last(), middle]);
+  check("it fills after a resize", c.width === 480 && last() === 8 && Math.max(...middle.slice(0, 3)) > 100, [c.width, last(), middle]);
   log.length = 0;
   settings.spin = true;
   // Orbiting leaves the fixed camera, so the canvas is the window's, at its pixel ratio: the radius is in the page's pixels.

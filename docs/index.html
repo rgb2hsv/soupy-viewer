@@ -58,14 +58,12 @@
   The quads' colors are then divided by how much they cover the pixel, so the background shows only where there are none.
   That isn't how they were trained, over black, where what covers little is dark: Ignore background turns it off.
   A soup that was trained with its picture blurred (picture_blur in a PLY's soup_info, pictureBlur in a .zsoup's info: a Gaussian's
-  sigma in pixels) is drawn that way, as gsoup-viewer does: its colors and how much they cover, before anything else is done with
-  them.
+  sigma in pixels) is drawn that way, as gsoup-viewer does: its colors and how much they cover, once the seams between its quads are blended and
+  the gaps filled.
   One that was trained with centered edges (centered_edges, centeredEdges) has quads that fade half on each side of their edges;
   those of others start to fade there.
-  In every frame, the gaps between quads are filled on the screen, as gutters are in
-  texture maps: colors spread a pixel at a time to the left, right, up and down, as far as the radius, and what is
-  within the radius of what's still empty is emptied again, so gaps close and the scene's outer edges stay where they
-  are.
+  In every frame, the gaps between quads are filled on the screen: what's covered grows by the radius and shrinks again, which closes
+  gaps and leaves the scene's outer edges where they are, and what that adds gets its colors from Laplace's equation, between those around it.
   A .zsoup is drawn as it downloads: its quads come a chunk at a time, in matcap until the atlas page with their colors is in, and
   then their harmonics and colors past 0 to 1. (Versions 3 and 4 have all of those but the pages' colors in one file before the pages, so
   they start later.) An .spz is drawn once it's here, and a .2dgs, .gstex, .texgs or .bbsplat once its first part is, in

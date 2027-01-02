@@ -55,8 +55,9 @@ function createGlRenderer() {
   const anisotropic = gl.getExtension("EXT_texture_filter_anisotropic");
   const shade = link("gl-resolve-vertex", "gl-shade-fragment");
   const overlayProgram = link("gl-overlay-vertex", "gl-overlay-fragment", ["aFrom", "aTo", "aColor"]);
-  const resolve = link("gl-resolve-vertex", "gl-resolve-fragment"), resolveFilled = link("gl-resolve-vertex", "gl-resolve-fragment", [], ["FILL"]);
+  const resolve = link("gl-resolve-vertex", "gl-resolve-fragment");
   const [seed, grow, shrink] = ["SEED", "GROW", "SHRINK"].map(d => link("gl-resolve-vertex", "gl-fill-fragment", [], [d]));
+  const gapPrograms = {}, gapProgram = name => gapPrograms[name] || (gapPrograms[name] = link("gl-resolve-vertex", "gl-gaps-fragment", [], [name])); // made as they're needed
   const blur = link("gl-resolve-vertex", "gl-blur-fragment");
   // The capture's cameras: a line or a ball each instance.
   const overlay = { vao: gl.createVertexArray(), buffer: gl.createBuffer(), count: 0 };
@@ -218,7 +219,7 @@ function createGlRenderer() {
     });
     gl.drawArrays(gl.TRIANGLES, 0, 3);
   };
-  // Two textures to go back and forth between, for the gaps' fill or the blur of the target, made the first time they're needed.
+  // Two textures to go back and forth between, for which gaps to fill or the blur of the target, made the first time they're needed.
   const makeImage = (width, height) => {
     const t = texture(null, width, height, gl.RGBA16F, gl.RGBA, gl.HALF_FLOAT), framebuffer = gl.createFramebuffer();
     gl.bindFramebuffer(gl.FRAMEBUFFER, framebuffer);
@@ -226,6 +227,45 @@ function createGlRenderer() {
     return { texture: t, framebuffer };
   };
   const makePair = (width, height) => [0, 1].map(() => makeImage(width, height));
+  // The picture with its gaps filled, as WebGPU's solver does: the blur's textures are the largest level's d, and it ends up in the second of those.
+  const fillGaps = (v, picture) => {
+    const spare = target.fill || (target.fill = makePair(v.W, v.H)), blurred = target.blurred || (target.blurred = makePair(v.W, v.H));
+    if (!target.levels) {
+      target.levels = [];
+      for (let w = v.W, h = v.H; target.levels.length < 8; w = w + 1 >> 1, h = h + 1 >> 1) {
+        target.levels.push({ w, h, d: target.levels.length ? makePair(w, h) : blurred, side: makeImage(w, h), weights: makeImage(w, h) });
+        if (Math.min(w, h) < 4) break;
+      }
+    }
+    const levels = target.levels, last = levels.length - 1, [full] = levels;
+    const over = (program, l, to, textures) => {
+      gl.bindFramebuffer(gl.FRAMEBUFFER, to.framebuffer);
+      gl.viewport(0, 0, l.w, l.h);
+      screenPass(program, v, textures);
+    };
+    const run = (name, l, to, ...from) => over(gapProgram(name), l, to, Object.fromEntries(from.map((t, k) => ["uA", "uB", "uC", "uD"].map(n => [n, t && (t.texture || t)])[k]).filter(([, t]) => t)));
+    const relax = (l, from) => run("RELAX", l, l.d[1 - from], l.d[from], l.side, l.weights);
+    run("SIDE", full, full.side, picture);
+    run("HOLD", full, full.weights, picture);
+    for (let k = 0; k < last; k++) run("WEIGHTS", levels[k + 1], levels[k + 1].weights, levels[k].weights);
+    for (let k = 0; k < last; k++) run(k ? "MEANS" : "PICTUREMEANS", levels[k + 1], levels[k + 1].side, k ? levels[k].side : picture); // until the first cycle
+    if (last) run("FARTHEST", levels[last], levels[last].d[0], levels[last].side);
+    for (let k = last - 1; k >= 0; k--) run("BETWEEN", levels[k], levels[k].d[0], levels[k].side, levels[k + 1].d[0]);
+    for (let n = 0; n < 2; n++) {
+      levels.forEach((l, k) => {
+        if (!k && (n || last)) { relax(l, 0); relax(l, 1); } else run("FIRST", l, l.d[0], null, l.side, l.weights);
+        if (k < last) run("REST", levels[k + 1], levels[k + 1].side, l.d[0], l.side, l.weights);
+      });
+      for (let i = 0; i < 6; i++) relax(levels[last], i % 2);
+      for (let k = last - 1; k >= 0; k--) { run("BACK", levels[k], levels[k].d[1], levels[k].d[0], levels[k].side, levels[k].weights, levels[k + 1].d[0]); relax(levels[k], 1); }
+    }
+    // Growing and shrinking take as many steps each, so which gaps to fill ends up where it began.
+    const which = [spare[0], full.side];
+    over(seed, full, which[0], { uImage: picture });
+    for (let k = 0; k < 2 * v.fill; k++) over(k < v.fill ? grow : shrink, full, which[1 - k % 2], { uImage: which[k % 2].texture });
+    run("FILL", full, blurred[1], picture, null, full.d[0], which[0]);
+    return blurred[1].texture;
+  };
   const useScene = (program, v) => {
     gl.useProgram(program.program);
     scene.units.forEach(([kind, name, t], i) => {
@@ -519,7 +559,7 @@ function createGlRenderer() {
     draw(v) {
       const [r, g, b] = v.background;
       if (floatTarget && (!target || target.width !== v.W || target.height !== v.H)) {
-        if (target) { gl.deleteTexture(target.texture); gl.deleteRenderbuffer(target.depth); gl.deleteFramebuffer(target.framebuffer); [...(target.fill || []), ...(target.blurred || []), ...(target.layers || [])].forEach(f => { gl.deleteTexture(f.texture); gl.deleteFramebuffer(f.framebuffer); }); }
+        if (target) { gl.deleteTexture(target.texture); gl.deleteRenderbuffer(target.depth); gl.deleteFramebuffer(target.framebuffer); [...(target.fill || []), ...(target.blurred || []), ...(target.layers || []), ...(target.levels || []).flatMap((l, k) => [...(k ? l.d : []), l.side, l.weights])].forEach(f => { gl.deleteTexture(f.texture); gl.deleteFramebuffer(f.framebuffer); }); }
         const t = texture(null, v.W, v.H, gl.RGBA16F, gl.RGBA, gl.HALF_FLOAT);
         const depth = gl.createRenderbuffer();
         gl.bindRenderbuffer(gl.RENDERBUFFER, depth);
@@ -608,33 +648,29 @@ function createGlRenderer() {
         // Clamped to 0 to 1 only now, as the trainer's image is.
         gl.bindVertexArray(empty);
         let picture = target.texture;
-        if (v.pictureBlur) {
-          // Across, then down.
-          const blurred = target.blurred || (target.blurred = makePair(v.W, v.H));
-          gl.useProgram(blur.program);
-          for (const [k, axis] of [[1, 0], [0, 1]].entries()) {
+        // Across, then down, which ends up in `to`.
+        const blurInto = to => {
+          for (const [image, axis] of [[target.blurred[0], [1, 0]], [to, [0, 1]]]) {
+            gl.useProgram(blur.program);
             gl.uniform2i(blur.uniform.uAxis, ...axis);
-            gl.bindFramebuffer(gl.FRAMEBUFFER, blurred[k].framebuffer);
+            gl.bindFramebuffer(gl.FRAMEBUFFER, image.framebuffer);
             screenPass(blur, v, { uImage: picture });
-            picture = blurred[k].texture;
+            picture = image.texture;
           }
-        }
-        if (v.fill) {
-          const fill = target.fill || (target.fill = makePair(v.W, v.H));
-          gl.bindFramebuffer(gl.FRAMEBUFFER, fill[0].framebuffer);
-          screenPass(seed, v, { uImage: picture });
-          for (let k = 0; k < 2 * v.fill; k++) {
-            gl.bindFramebuffer(gl.FRAMEBUFFER, fill[1 - k % 2].framebuffer);
-            screenPass(k < v.fill ? grow : shrink, v, { uImage: fill[k % 2].texture });
-          }
-        }
+        };
+        if (v.pictureBlur && !target.blurred) target.blurred = makePair(v.W, v.H);
+        // What's dithered covers all of a pixel or none of it, until it's blurred. So only then are there gaps to tell from it.
+        const early = v.pictureBlur && v.opaque && v.fill;
+        if (early) blurInto((target.fill || (target.fill = makePair(v.W, v.H)))[1]);
+        if (v.fill) picture = fillGaps(v, picture);
+        if (v.pictureBlur && !early) blurInto(target.blurred[1]);
         gl.bindFramebuffer(gl.FRAMEBUFFER, null);
         if (v.environment) {
           if (!resolveEnvironment) resolveEnvironment = link("gl-resolve-vertex", "gl-resolve-fragment", [], ["ENVIRONMENT"]);
           gl.useProgram(resolveEnvironment.program);
           useEnvironment(resolveEnvironment.uniform);
           screenPass(resolveEnvironment, v, { uImage: picture, uPose: scene.pose });
-        } else screenPass(v.fill ? resolveFilled : resolve, v, v.fill ? { uImage: picture, uFill: target.fill[0].texture } : { uImage: picture });
+        } else screenPass(resolve, v, { uImage: picture });
         gl.bindVertexArray(null);
       }
       fences.push(gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0));

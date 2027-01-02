@@ -41,11 +41,12 @@ struct Renderer::Pipelines {
         std::array<Pipeline, 3> layers;
     };
     Quads soup, splats, flat, texturedFlat, wrapped, billboards; // flat: splats that are, 2D Gaussian Splatting's; and with textures, GStex's; wrapped: Texture-GS's, with one texture around them all; billboards: BBSplat's
-    Pipeline shade, mesh, textured, meshlets, points, sizedPoints, overlay, resolve, filled, around;
+    Pipeline shade, mesh, textured, meshlets, points, sizedPoints, overlay, resolve, around;
     std::map<uint32_t, Pipeline> models; // made as they're needed: one that deforms or not, of triangles, lines or points, solid or see-through
     Pipeline volume, slice;
     Pipeline keys, count, scan, scatter, seed, grow, shrink, blur;
     Pipeline soupSeams, edges, setup, weights, first, relax, rest, back, dot, total, along, across, apply; // Blend seams
+    Pipeline gaps, means, farthest, between, fill; // and Fill gaps
 };
 
 // A radix sort of the depths of up to `room` centers, and where the order ends up (values[0], after 8 passes).
@@ -113,8 +114,8 @@ struct Renderer::Targets {
     uint32_t width, height;
     ImagePtr color, depth;
     std::vector<ImagePtr> layers;
-    std::array<ImagePtr, 2> blurred, filled; // to go back and forth between
-    // Blend seams': the picture's size, half of it, and so on. The correction, from one to the other and back, the right side and the weights.
+    std::array<ImagePtr, 2> blurred, solved; // to go back and forth between
+    // Blend seams' and Fill gaps': the picture's size, half of it, and so on. The correction, from one to the other and back, the right side and the weights.
     struct Level {
         uint32_t width, height;
         std::array<ImagePtr, 2> d;
@@ -128,12 +129,12 @@ struct Renderer::Targets {
     {
         for (ImagePtr &i : images) if (!i) i = image(gpu, width, height);
     }
-    // The largest one's d are what the blur has after it, and filled is all of the correction so far, and where it goes next.
+    // The largest one's d are what the blur has after it, and solved is all of the correction so far, and where it goes next; then that and which gaps to fill.
     void addLevels(Gpu &gpu)
     {
         constexpr size_t Most = 8;
         add(gpu, blurred);
-        add(gpu, filled);
+        add(gpu, solved);
         for (uint32_t w = width, h = height; levels.size() < Most; w = (w + 1) / 2, h = (h + 1) / 2) {
             const auto one = [&] { return image(gpu, w, h); };
             levels.push_back({w, h, levels.empty() ? blurred : std::array{one(), one()}, one(), one()});
@@ -172,7 +173,6 @@ Renderer::Renderer(Gpu &g) : gpu(g), pipes(std::make_unique<Pipelines>())
     p.overlay = gpu.graphics({kOverlayVert, kOverlayFrag, {Uniform}, TargetFormat, true, false, true,
         {{OverlayFloats * 4, {{VK_FORMAT_R32G32B32A32_SFLOAT, 0}, {VK_FORMAT_R32G32B32_SFLOAT, 16}, {VK_FORMAT_R32G32B32_SFLOAT, 28}}}}, true});
     p.resolve = gpu.graphics({kScreenVert, kResolveFrag, {Uniform, Sampled}, VK_FORMAT_R8G8B8A8_UNORM, false, false, false, {}, false});
-    p.filled = gpu.graphics({kScreenVert, kResolveFragFill, {Uniform, Sampled, Sampled}, VK_FORMAT_R8G8B8A8_UNORM, false, false, false, {}, false});
     p.around = gpu.graphics({kScreenVert, kResolveFragEnvironment, {Uniform, Storage, Sampled, None, None, None, None, None, None, Textured}, VK_FORMAT_R8G8B8A8_UNORM, false, false, false, {}, false});
     // An OpenVDB file's grid: blended, as fog and the slices' glass are, over the capture's cameras behind it.
     p.volume = gpu.graphics({kScreenVert, kVolumeFrag, {Uniform, Uniform, Storage}, TargetFormat, false, true, true, {}, false});
@@ -181,9 +181,9 @@ Renderer::Renderer(Gpu &g) : gpu(g), pipes(std::make_unique<Pipelines>())
     p.count = gpu.compute(kRadixCount, {Storage, Storage}, 16);
     p.scan = gpu.compute(kRadixScan, {Storage}, 16);
     p.scatter = gpu.compute(kRadixScatter, {Storage, Storage, Storage, Storage, Storage}, 16);
-    p.seed = gpu.compute(kFillSeed, {Sampled, StorageImage});
-    p.grow = gpu.compute(kFillGrow, {Sampled, StorageImage});
-    p.shrink = gpu.compute(kFillShrink, {Sampled, StorageImage});
+    p.seed = gpu.compute(kFillSeed, {Sampled, StorageImage}, 20);
+    p.grow = gpu.compute(kFillGrow, {Sampled, StorageImage}, 20);
+    p.shrink = gpu.compute(kFillShrink, {Sampled, StorageImage}, 20);
     p.blur = gpu.compute(kBlurComp, {Sampled, StorageImage}, 12);
     Drawing seams{kSoupVert, kSoupFragSeams, SoupBindings, TargetFormat, true, true, true, {}, false};
     seams.targets = 4;
@@ -200,6 +200,11 @@ Renderer::Renderer(Gpu &g) : gpu(g), pipes(std::make_unique<Pipelines>())
     p.along = gpu.compute(kSeamsAlong, {Sampled, Sampled, None, StorageImage, StorageImage, None, None, Storage}, 20);
     p.across = gpu.compute(kSeamsAcross, {Sampled, Sampled, None, StorageImage, None, None, Storage}, 20);
     p.apply = gpu.compute(kSeamsApply, {Sampled, Sampled, None, StorageImage}, 20);
+    p.gaps = gpu.compute(kSeamsGaps, {Sampled, Sampled, None, StorageImage, StorageImage}, 20);
+    p.means = gpu.compute(kSeamsMeans, {Sampled, Sampled, None, StorageImage}, 20);
+    p.farthest = gpu.compute(kSeamsFarthest, {Sampled, None, None, StorageImage}, 20);
+    p.between = gpu.compute(kSeamsBetween, {Sampled, Sampled, None, StorageImage}, 20);
+    p.fill = gpu.compute(kSeamsFill, {Sampled, Sampled, Sampled, StorageImage, None, Sampled}, 20);
     viewBuffer = gpu.buffer(256, VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT);
     volumeBuffer = gpu.buffer(sizeof(VolumeData), VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT);
 }
@@ -584,17 +589,18 @@ void Renderer::prepare(uint32_t width, uint32_t height)
     targets = std::move(t);
 }
 
-// The picture without its seams (seams.comp), from it, the quads' gradients and their colors without the harmonics.
-ImagePtr Renderer::blendSeams(const View &v)
+// The picture without its seams if it `blends`, and with its gaps filled, if they are (seams.comp). The seams are from it, the quads' gradients and their colors without the
+// harmonics. What it returns is where the blur ends too.
+ImagePtr Renderer::solve(const View &v, const ImagePtr &picture, bool blends)
 {
     using Level = Targets::Level;
     Targets &t = *targets;
     const Level &full = t.levels.front();
-    const ImagePtr &correction = t.filled[0], &direction = t.filled[1], &led = full.d[0], &left = full.d[1];
+    const ImagePtr &correction = t.solved[0], &direction = t.solved[1], &led = full.d[0], &left = full.d[1];
     const size_t last = t.levels.size() - 1;
-    for (const Level &l : t.levels) for (const ImagePtr &i : {l.d[0], l.d[1], l.side, l.weights}) gpu.become(*i, VK_IMAGE_LAYOUT_GENERAL, &l != &full || i == l.d[0] || i == l.d[1]);
-    gpu.become(*direction, VK_IMAGE_LAYOUT_GENERAL);
-    gpu.become(*correction, VK_IMAGE_LAYOUT_GENERAL, true);
+    for (const Level &l : t.levels) for (const ImagePtr &i : {l.d[0], l.d[1], l.side, l.weights}) gpu.become(*i, VK_IMAGE_LAYOUT_GENERAL, !blends || &l != &full || i == l.d[0] || i == l.d[1]);
+    gpu.become(*direction, VK_IMAGE_LAYOUT_GENERAL, !blends);
+    if (picture != correction) gpu.become(*correction, VK_IMAGE_LAYOUT_GENERAL, true);
     struct {
         float screen, hold, edge;
         int32_t step, count;
@@ -608,11 +614,12 @@ ImagePtr Renderer::blendSeams(const View &v)
     const auto over = [&](const Pipeline &p, const Level &to, std::initializer_list<Resource> resources) { run(p, (to.width + 7) / 8, (to.height + 7) / 8, resources); };
     // From d[from] to the other.
     const auto relax = [&](const Level &l, size_t from) { over(pipes->relax, l, {l.d[from], l.side, l.weights, l.d[1 - from]}); };
-    // From the largest level to the smallest and back, each ending in d[0].
-    const auto cycle = [&] {
+    // From the largest level to the smallest and back, each ending in d[0], and the largest beginning with it if it `goesOn`.
+    const auto cycle = [&](bool goesOn) {
         for (size_t k = 0; k <= last; k++) {
             const Level &l = t.levels[k];
-            over(pipes->first, l, {l.side, l.weights, {}, l.d[0]});
+            if (goesOn && k == 0) for (size_t n = 0; n < 2; n++) relax(l, n);
+            else over(pipes->first, l, {l.side, l.weights, {}, l.d[0]});
             if (k < last) over(pipes->rest, t.levels[k + 1], {l.d[0], l.side, l.weights, t.levels[k + 1].side});
         }
         for (size_t n = 0; n < 6; n++) relax(t.levels[last], n % 2);
@@ -630,24 +637,51 @@ ImagePtr Renderer::blendSeams(const View &v)
         run(pipes->total, 1, 1, {{}, {}, {}, {}, {}, {}, t.parts, t.steps});
     };
 
-    over(pipes->edges, full, {t.color, full.side, full.weights, full.d[0], full.d[1], direction});
-    over(pipes->setup, full, {full.d[0], full.d[1], {}, full.side, full.weights});
-    for (size_t k = 0; k < last; k++) over(pipes->weights, t.levels[k + 1], {t.levels[k].weights, {}, {}, t.levels[k + 1].weights});
-    constexpr int Steps = 2; // within 1 of 255 of where many more would end
-    for (int n = 0; n < Steps; n++) {
-        cycle();
-        run(pipes->dot, across, down, {full.side, led, {}, {}, {}, {}, t.parts});
-        total(std::min(n, 1));
-        params.step = n;
-        params.count = 0;
-        over(pipes->along, full, {led, left, {}, direction, correction, {}, {}, t.steps});
-        run(pipes->across, across, down, {direction, full.weights, {}, left, {}, {}, t.parts});
-        total(2);
-        params.step = n;
-        params.count = 1;
-        over(pipes->along, full, {direction, left, {}, correction, full.side, {}, {}, t.steps});
+    const auto halveWeights = [&] {
+        for (size_t k = 0; k < last; k++) over(pipes->weights, t.levels[k + 1], {t.levels[k].weights, {}, {}, t.levels[k + 1].weights});
+    };
+    if (blends) {
+        over(pipes->edges, full, {picture, full.side, full.weights, full.d[0], full.d[1], direction});
+        over(pipes->setup, full, {full.d[0], full.d[1], {}, full.side, full.weights});
+        halveWeights();
+        constexpr int Steps = 2; // within 1 of 255 of where many more would end
+        for (int n = 0; n < Steps; n++) {
+            cycle(false);
+            run(pipes->dot, across, down, {full.side, led, {}, {}, {}, {}, t.parts});
+            total(std::min(n, 1));
+            params.step = n;
+            params.count = 0;
+            over(pipes->along, full, {led, left, {}, direction, correction, {}, {}, t.steps});
+            run(pipes->across, across, down, {direction, full.weights, {}, left, {}, {}, t.parts});
+            total(2);
+            params.step = n;
+            params.count = 1;
+            over(pipes->along, full, {direction, left, {}, correction, full.side, {}, {}, t.steps});
+        }
+        if (v.fill == 0) {
+            over(pipes->apply, full, {picture, correction, {}, left});
+            return left;
+        }
     }
-    over(pipes->apply, full, {t.color, correction, {}, left}); // where the blur ends too, so that it can go on from there
+    params.count = blends;
+    over(pipes->gaps, full, {picture, correction, {}, full.side, full.weights});
+    halveWeights();
+    for (size_t k = 0; k < last; k++) { // the sides have the means until the first cycle
+        params.step = int32_t(k);
+        over(pipes->means, t.levels[k + 1], {k ? t.levels[k].side : picture, correction, {}, t.levels[k + 1].side});
+    }
+    if (last > 0) over(pipes->farthest, t.levels[last], {t.levels[last].side, {}, {}, t.levels[last].d[0]});
+    for (size_t k = last; k-- > 0;) {
+        params.step = int32_t(k);
+        over(pipes->between, t.levels[k], {t.levels[k].side, t.levels[k + 1].d[0], {}, t.levels[k].d[0]});
+    }
+    constexpr int Cycles = 2; // likewise
+    for (int n = 0; n < Cycles; n++) cycle(n > 0 || last > 0);
+    // Growing and shrinking take as many steps each, so which gaps to fill ends up where it began.
+    const std::array<ImagePtr, 2> which{direction, full.side};
+    over(pipes->seed, full, {picture, which[0]});
+    for (int k = 0; k < 2 * v.fill; k++) over(k < v.fill ? pipes->grow : pipes->shrink, full, {which[size_t(k % 2)], which[size_t(1 - k % 2)]});
+    over(pipes->fill, full, {picture, correction, led, left, {}, which[0]});
     return left;
 }
 
@@ -655,12 +689,12 @@ void Renderer::draw(const View &v, std::function<void(double)> done)
 {
     prepare(v.W, v.H);
     Targets &t = *targets;
-    // Before anything is drawn, as without room for it the picture is drawn with its seams.
-    if (v.seams > 0 && t.levels.empty() && !t.noRoom) try {
+    // Before anything is drawn, as without room for it the picture is drawn with its seams and gaps.
+    if ((v.seams > 0 || v.fill > 0) && t.levels.empty() && !t.noRoom) try {
             t.addLevels(gpu);
         } catch (const std::runtime_error &) {
             t.levels.clear();
-            t.blurred = t.filled = {};
+            t.blurred = t.solved = {};
             t.noRoom = true;
         }
     Sort *sorts = scene ? scene->sort.get() : nullptr;
@@ -754,10 +788,10 @@ void Renderer::draw(const View &v, std::function<void(double)> done)
     gpu.endRendering();
     if (blends) { // apart from the overlay, which has no gradients
         const Targets::Level &l = t.levels.front();
-        for (const ImagePtr &i : {l.side, l.weights, t.filled[1]}) gpu.become(*i, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, true);
+        for (const ImagePtr &i : {l.side, l.weights, t.solved[1]}) gpu.become(*i, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, true);
         gpu.become(*t.color, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
         gpu.become(*t.depth, VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL);
-        gpu.beginRendering({t.color->view, v.W, v.H, false, t.depth.get(), false, {}, {l.side->view, l.weights->view, t.filled[1]->view}});
+        gpu.beginRendering({t.color->view, v.W, v.H, false, t.depth.get(), false, {}, {l.side->view, l.weights->view, t.solved[1]->view}});
         quads(pipes->soupSeams);
         gpu.endRendering();
     }
@@ -780,40 +814,35 @@ void Renderer::draw(const View &v, std::function<void(double)> done)
     }
     gpu.become(*t.color, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
 
-    const auto pair = [&](std::array<ImagePtr, 2> &images) {
-        t.add(gpu, images);
-        for (const ImagePtr &i : images) gpu.become(*i, VK_IMAGE_LAYOUT_GENERAL, true);
-    };
-    const auto step = [&](const Pipeline &p, const ImagePtr &from, const ImagePtr &to, const void *params = nullptr, uint32_t bytes = 0) {
-        gpu.bind(p, {from, to});
-        if (params) gpu.push(p, params, bytes);
-        vkCmdDispatch(gpu.cmd(), (v.W + 7) / 8, (v.H + 7) / 8, 1);
-        gpu.computeBarrier();
-    };
-    ImagePtr picture = blends ? blendSeams(v) : t.color;
-    if (v.pictureBlur > 0) { // across and then down
-        if (!blends) pair(t.blurred); // else the picture is in the second already
+    const bool fills = v.fill > 0 && !t.levels.empty();
+    ImagePtr picture = t.color;
+    // Across and then down, which ends up in `to`.
+    const auto blur = [&](const ImagePtr &to) {
+        t.add(gpu, t.blurred);
         struct {
             int32_t x, y;
             float sigma;
         } params{1, 0, float(v.pictureBlur)};
-        step(pipes->blur, picture, t.blurred[0], &params, sizeof params);
-        params.x = 0;
-        params.y = 1;
-        step(pipes->blur, t.blurred[0], t.blurred[1], &params, sizeof params);
-        picture = t.blurred[1];
-    }
-    if (v.fill > 0) {
-        // Growing and shrinking take as many steps each, so the fill ends in the texture it began in.
-        pair(t.filled);
-        step(pipes->seed, picture, t.filled[0]);
-        for (int k = 0; k < 2 * v.fill; k++) step(k < v.fill ? pipes->grow : pipes->shrink, t.filled[size_t(k % 2)], t.filled[size_t(1 - k % 2)]);
-    }
+        for (const ImagePtr &i : {t.blurred[0], to}) {
+            if (i != picture) gpu.become(*i, VK_IMAGE_LAYOUT_GENERAL, true);
+            gpu.bind(pipes->blur, {picture, i});
+            gpu.push(pipes->blur, &params, sizeof params);
+            vkCmdDispatch(gpu.cmd(), (v.W + 7) / 8, (v.H + 7) / 8, 1);
+            gpu.computeBarrier();
+            picture = i;
+            std::swap(params.x, params.y);
+        }
+    };
+    // What's dithered covers all of a pixel or none of it, until it's blurred. So only then are there gaps to tell from it.
+    const bool early = v.pictureBlur > 0 && v.opaque && fills;
+    if (early) blur(t.solved[0]);
+    if (blends || fills) picture = solve(v, picture, blends);
+    if (v.pictureBlur > 0 && !early) blur(t.blurred[1]);
     gpu.barrier();
     gpu.become(*canvas, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, true);
     gpu.beginRendering({canvas->view, v.W, v.H, true, nullptr, false, {0, 0, 0, 1}});
     if (v.environment && scene && scene->model) gpu.bind(pipes->around, {viewBuffer, scene->pose, picture, {}, {}, {}, {}, {}, {}, Resource(scene->environment, gpu.sampler({}))});
-    else gpu.bind(v.fill > 0 ? pipes->filled : pipes->resolve, {viewBuffer, picture, t.filled[0]});
+    else gpu.bind(pipes->resolve, {viewBuffer, picture});
     vkCmdDraw(gpu.cmd(), 3, 1, 0, 0);
     gpu.endRendering();
     gpu.become(*canvas, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);

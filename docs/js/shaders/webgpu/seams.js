@@ -2,6 +2,9 @@
 // near to that as it can be while d itself stays near 0. That's a screened Poisson equation. Two steps of conjugate gradients solve it, each led by a multigrid
 // V-cycle: at half the size, and half of that, and so on, for what's left of it (docs/superpowers/specs/2026-12-30-blend-seams-design.md). The desktop program's
 // is cpp/shaders/seams.comp. Each entry point is a pass, and has only the bindings that it uses.
+// Where no quad covers a pixel, all of every step is to go and nothing holds d, so that d is a color with no steps of its own: Laplace's equation, between the blended
+// colors around it. The quads don't give way to that, so it's solved after them, by V-cycles that go on from a first guess: the means of what's covered, at half the size,
+// half of that, and so on, and back between them (docs/superpowers/specs/2027-01-01-laplace-fill-design.md). WebGL2 has this part too (webgl/screen.js).
 "use strict";
 {
   // d's neighbors by their weights, to the right and down, and the weights' sum. `of` is d at q, from textures d and e.
@@ -53,7 +56,7 @@ ${body}
   }
 }`;
   Shaders["gpu-seams"] = `
-struct Seams { screen: f32, hold: f32, edge: f32 } // how near to 0 d stays where there are no edges, and at one; and the size of a real edge
+struct Seams { screen: f32, hold: f32, edge: f32, blends: f32 } // how near to 0 d stays where there are no edges, and at one; the size of a real edge; and whether seams are blended
 struct Steps { rest: vec4f, share: vec4f, along: array<vec4f, 2> } // r.z; how much of the first direction the second has; and how far to go along each
 @group(0) @binding(0) var a: texture_2d<f32>;
 @group(0) @binding(1) var b: texture_2d<f32>;
@@ -75,7 +78,7 @@ fn within(p: vec2i, size: vec2i) -> bool { return all(p >= vec2i(0)) && all(p < 
 // Alpha is above 1 where the capture's cameras show.
 fn quads(color: vec4f) -> bool { return color.a >= Covered && color.a <= 1.01; }
 // 1 over the sum of what is d's own, within what a 16-bit float can be: where nothing's around a pixel it's the reach squared.
-fn ownShare(sum: f32) -> f32 { return min(1.0 / sum, 65504.0); }
+fn ownShare(sum: f32) -> f32 { return min(1.0 / max(sum, 1e-5), 65504.0); }
 fn ratio(x: vec3f, y: vec3f, most: f32) -> vec3f { return clamp(select(vec3f(0.0), x / max(y, vec3f(1e-30)), y > vec3f(0.0)), vec3f(0.0), vec3f(most)); }
 ${around("aroundFirst", "0.8 * textureLoad(d, q, 0).rgb * textureLoad(e, q, 0).w")}
 ${around("aroundBack", "textureLoad(d, q, 0).rgb + textureLoad(e, q / 2, 0).rgb")}
@@ -221,6 +224,65 @@ ${pass("nextDirection", `  textureStore(next, p, vec4f(textureLoad(a, p, 0).rgb 
 ${pass("apply", `  var color = textureLoad(a, p, 0);
   let d = steps.along[0].rgb * textureLoad(b, p, 0).rgb + steps.along[1].rgb * textureLoad(c, p, 0).rgb;
   if (quads(color)) { color = vec4f(max(color.rgb + d * color.a, vec3f(0.0)), color.a); }
+  textureStore(next, p, color);`)}
+
+// a and b: the two directions. d, for the gaps.
+${pass("correction", `  textureStore(next, p, vec4f(steps.along[0].rgb * textureLoad(a, p, 0).rgb + steps.along[1].rgb * textureLoad(b, p, 0).rgb, 0.0));`)}
+
+// a: the picture; b: its correction, if it has one. What the quads show at a pixel, and whether they do.
+fn blended(p: vec2i) -> vec4f {
+  let color = textureLoad(a, p, 0);
+  if (!quads(color)) { return vec4f(0.0); }
+  return vec4f(clamp(color.rgb / color.a + S.blends * textureLoad(b, p, 0).rgb, vec3f(0.0), vec3f(1.0)), 1.0);
+}
+// Of the gaps, as setup: the right side is the colors of the quads beside a pixel, and they hold it as much as there are of them.
+${pass("gaps", `  var side = vec4f(0.0);
+  var gap = vec4f(0.0);
+  if (blended(p).a == 0.0) {
+    for (var k = 0; k < 4; k++) {
+      let q = p + select(Down, Right, k < 2) * (1 - 2 * (k & 1));
+      if (!within(q, size)) { continue; }
+      let color = blended(q);
+      side += color;
+      gap[k] = 1.0 - color.a;
+    }
+  }
+  textureStore(next, p, vec4f(side.rgb, 0.0));
+  textureStore(nextToo, p, vec4f(gap.x, gap.z, side.a, ownShare(side.a + dot(gap, vec4f(1.0)))));`)}
+
+// Of twice the size: what's covered of four pixels, and whether any is. From the picture, or the last of these.
+${["pictureMeans", "means"].map((name, k) => pass(name, `  var sum = vec4f(0.0);
+  for (var k = 0; k < 4; k++) {
+    let q = 2 * p + vec2i(k & 1, k >> 1);
+    if (within(q, size)) { sum += ${k ? "textureLoad(a, q, 0)" : "blended(q)"}; }
+  }
+  textureStore(next, p, select(vec4f(0.0), sum / max(sum.a, 1.0), sum.a > 0.0));`)).join("")}
+
+// a: the smallest of the means. Where there's none, those of all the others, the nearer the more.
+${pass("farthest", `  var color = textureLoad(a, p, 0);
+  if (color.a == 0.0) { for (var y = 0; y < size.y; y++) { for (var x = 0; x < size.x; x++) {
+    let other = textureLoad(a, vec2i(x, y), 0);
+    let to = vec2f(vec2i(x, y) - p);
+    if (other.a > 0.0) { color += other / (dot(to, to) * dot(to, to)); }
+  } } }
+  textureStore(next, p, vec4f(color.rgb / max(color.a, 1e-30), 0.0));`)}
+
+// a: the means, or at the picture's size the right side, which has none; b: the guess at half the size. This size's guess.
+${pass("between", `  var color = textureLoad(a, p, 0);
+  if (color.a == 0.0) {
+    let q = p / 2;
+    let to = clamp(q + 2 * (p & vec2i(1)) - 1, vec2i(0), vec2i(textureDimensions(b)) - 1);
+    color = (9.0 * textureLoad(b, q, 0) + 3.0 * (textureLoad(b, vec2i(to.x, q.y), 0) + textureLoad(b, vec2i(q.x, to.y), 0)) + textureLoad(b, to, 0)) / 16.0;
+  }
+  textureStore(next, p, vec4f(color.rgb, 0.0));`)}
+
+// a: the picture; b: d; c: the gaps' colors; e: which of them to fill. Filled ones are covered from here on.
+${pass("fill", `  var color = textureLoad(a, p, 0);
+  if (quads(color)) {
+    color = vec4f(max(color.rgb + S.blends * textureLoad(b, p, 0).rgb * color.a, vec3f(0.0)), color.a);
+  } else if (color.a < Covered && textureLoad(e, p, 0).a > 0.0) {
+    color = vec4f(clamp(textureLoad(c, p, 0).rgb, vec3f(0.0), vec3f(1.0)), 1.0);
+  }
   textureStore(next, p, color);`)}
 `;
 }

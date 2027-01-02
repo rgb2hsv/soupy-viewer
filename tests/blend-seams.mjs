@@ -50,7 +50,7 @@ async function checks(webgl) {
   check("but not 20 pixels away, so that no patch is left", red(blended, 100) - red(seam, 100) >= 2 && red(seam, 140) - red(blended, 140) >= 2, [red(blended, 100) - red(seam, 100), red(seam, 140) - red(blended, 140)]);
   for (const given of [{ mode: 1 }, { mode: 2 }, { mode: 3 }, { outline: true }, { cells: true }]) check(`${JSON.stringify(given)} doesn't blend`, most(shot(0, given), shot(64, given)) === 0);
   const fills = shot(64, { fill: 8 });
-  check("the gaps' fill changes nothing where there are none", most(fills, blended) === 0, most(fills, blended));
+  check("the gaps' fill changes nothing where there are none, but for rounding", most(fills, blended) <= 1, most(fills, blended));
   // Sizes with one level, a few and all of them, one after the other. The quads cover all of each.
   for (const [width, height] of [[1, 1], [3, 200], [200, 5], [241, 179]]) {
     look(width, height);
