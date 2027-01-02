@@ -373,7 +373,7 @@ A file that's opened by its own URL finds its metadata by name: `garden-metadata
 python3 -m http.server --directory docs
 ```
 
-The qsoups, `*-soup-small.zsoup`, were compacted to about 40 MB each by antsy-library's `gsoup.CompactSpringlSoup`.
+The qsoups, `*-soup-small.zsoup`, were compacted to 35 to 41 MB each by antsy-library's `gsoup.CompactSpringlSoup`.
 
 - Garden, 185 photos of the Mip-NeRF 360 scene: 538,821 quads (39 MB), 786,277 gsplats (28 MB) and a mesh (6 MB). Its
   metadata sets Fill gaps to 10 px.
