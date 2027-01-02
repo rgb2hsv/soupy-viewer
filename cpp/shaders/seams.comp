@@ -3,6 +3,9 @@
 // The seams between quads, blended: what's between a pixel and the next that no quad's own colors explain is taken away, by a correction d whose gradient is as
 // near to that as it can be while d itself stays near 0. That's a screened Poisson equation. Conjugate gradients solve it, each step of theirs led by a multigrid
 // V-cycle: at half the size, and half of that, and so on, for what's left of it (docs/superpowers/specs/2026-12-30-blend-seams-design.md).
+// Where no quad covers a pixel, all of every step is to go and nothing holds d, so that d is a color with no steps of its own: Laplace's equation, between the blended
+// colors around it. The quads don't give way to that, so it's solved after them, by V-cycles that go on from a first guess: the means of what's covered, at half the size,
+// half of that, and so on, and back between them (docs/superpowers/specs/2027-01-01-laplace-fill-design.md).
 // Each step is one of the shaders that this makes.
 #ifdef TOTAL
 layout(local_size_x = 256) in;
@@ -17,11 +20,11 @@ layout(push_constant) uniform Seams { float screen, hold, edge; int step, count;
 layout(set = 0, binding = 0) uniform texture2D a;
 layout(set = 0, binding = 1) uniform texture2D b;
 #endif
-#if defined(EDGES) || defined(RELAX) || defined(REST) || defined(BACK)
+#if defined(EDGES) || defined(RELAX) || defined(REST) || defined(BACK) || defined(FILL)
 layout(set = 0, binding = 2) uniform texture2D c;
 #endif
-#if defined(EDGES) || defined(BACK)
-layout(set = 0, binding = 5) uniform texture2D base; // or half the size's d
+#if defined(EDGES) || defined(BACK) || defined(FILL)
+layout(set = 0, binding = 5) uniform texture2D base; // or half the size's d, or what's to be filled
 #endif
 #if defined(ALONG)
 layout(set = 0, binding = 3, rgba16f) uniform image2D next;
@@ -47,8 +50,16 @@ bool within(ivec2 p, ivec2 size) { return all(greaterThanEqual(p, ivec2(0))) && 
 bool quads(vec4 color) { return color.a >= Covered && color.a <= 1.01; }
 
 // Of what's d's own, within what a 16-bit float can be: where nothing's around a pixel it's the reach squared.
-float ownShare(float sum) { return min(1.0 / sum, 65504.0); }
+float ownShare(float sum) { return min(1.0 / max(sum, 1e-5), 65504.0); }
 
+#if defined(GAPS) || defined(MEANS) || defined(FILL)
+// a: the picture; b: its correction, if it has one (count). What the quads show at a pixel, and whether they do.
+vec4 blended(ivec2 p) {
+  vec4 color = texelFetch(a, p, 0);
+  if (!quads(color)) return vec4(0.0);
+  return vec4(clamp(color.rgb / color.a + (S.count > 0 ? texelFetch(b, p, 0).rgb : vec3(0.0)), 0.0, 1.0), 1.0);
+}
+#endif
 #ifdef WEIGHTS
 float halved(ivec2 p, ivec2 axis, ivec2 size) {
   float weight = 0.0;
@@ -205,6 +216,48 @@ void main() {
     imageStore(next, p, vec4((S.step == 0 ? vec3(0.0) : imageLoad(next, p).rgb) + along.rgb * texelFetch(a, p, 0).rgb, 0.0));
     imageStore(nextToo, p, vec4(imageLoad(nextToo, p).rgb - along.rgb * texelFetch(b, p, 0).rgb, 0.0));
   }
+#elif defined(GAPS) // Of the gaps, as SETUP: the right side is the colors of the quads beside a pixel, and they hold it as much as there are of them.
+  vec4 side = vec4(0.0), gap = vec4(0.0);
+  if (blended(p).a == 0.0) {
+    for (int k = 0; k < 4; k++) {
+      ivec2 q = p + (k < 2 ? Right : Down) * (1 - 2 * (k & 1));
+      if (!within(q, size)) continue;
+      vec4 color = blended(q);
+      side += color;
+      gap[k] = 1.0 - color.a;
+    }
+  }
+  imageStore(next, p, vec4(side.rgb, 0.0));
+  imageStore(nextToo, p, vec4(gap.x, gap.z, side.a, ownShare(side.a + dot(gap, vec4(1.0)))));
+#elif defined(MEANS) // Of twice the size: what's covered of four pixels, and whether any is. step: 0 from the picture, else from the last of these.
+  vec4 sum = vec4(0.0);
+  for (int k = 0; k < 4; k++) {
+    ivec2 q = 2 * p + ivec2(k & 1, k >> 1);
+    if (within(q, size)) sum += S.step == 0 ? blended(q) : texelFetch(a, q, 0);
+  }
+  imageStore(next, p, sum.a > 0.0 ? sum / sum.a : vec4(0.0));
+#elif defined(FARTHEST) // a: the smallest of the means. Where there's none, those of all the others, the nearer the more.
+  vec4 color = texelFetch(a, p, 0);
+  if (color.a == 0.0) for (int y = 0; y < size.y; y++) for (int x = 0; x < size.x; x++) {
+    vec4 other = texelFetch(a, ivec2(x, y), 0);
+    vec2 to = vec2(ivec2(x, y) - p);
+    if (other.a > 0.0) color += other / (dot(to, to) * dot(to, to));
+  }
+  imageStore(next, p, color.a > 0.0 ? vec4(color.rgb / color.a, 0.0) : vec4(0.0));
+#elif defined(BETWEEN) // a: the means, or at the picture's size (step 0) anything of that size; b: the guess at half the size. This size's guess.
+  vec4 color = S.step == 0 ? vec4(0.0) : texelFetch(a, p, 0);
+  if (color.a == 0.0) {
+    ivec2 q = p / 2, to = q + 2 * (p & 1) - 1, last = textureSize(b, 0) - 1;
+    to = clamp(to, ivec2(0), last);
+    color.rgb = (9.0 * texelFetch(b, q, 0).rgb + 3.0 * (texelFetch(b, ivec2(to.x, q.y), 0).rgb + texelFetch(b, ivec2(q.x, to.y), 0).rgb) + texelFetch(b, to, 0).rgb) / 16.0;
+  }
+  imageStore(next, p, vec4(color.rgb, 0.0));
+#elif defined(FILL) // a: the picture; b: d; c: the gaps' colors; base: which of them to fill. Filled ones are covered from here on.
+  vec4 color = texelFetch(a, p, 0);
+  if (quads(color)) {
+    if (S.count > 0) color.rgb = max(color.rgb + texelFetch(b, p, 0).rgb * color.a, 0.0);
+  } else if (color.a < Covered && texelFetch(base, p, 0).a > 0.0) color = vec4(clamp(texelFetch(c, p, 0).rgb, 0.0, 1.0), 1.0);
+  imageStore(next, p, color);
 #elif defined(APPLY) // a: the picture; b: d.
   vec4 color = texelFetch(a, p, 0);
   if (quads(color)) color.rgb = max(color.rgb + texelFetch(b, p, 0).rgb * color.a, 0.0);

@@ -59,8 +59,9 @@ async function createGpuRenderer(software) {
   // Quads with what their seams' blend needs of them, and the overlay's into the same targets, whose others it leaves alone. Each step of the blend is an entry point.
   const blendsSeams = (float32 ? 16 : 8) + 3 * 8 <= device.limits.maxColorAttachmentBytesPerSample, seamFormats = ["rgba16float", "rgba16float", "rgba16float"];
   const seamSoupPipeline = blendsSeams ? blended(module(Shaders["gpu-soup"], ["SEAMS"]), seamFormats.map(format => ({ format, blend }))) : null;
-  const seamsModule = blendsSeams ? module(Shaders["gpu-seams"]) : null, seamPipelines = {};
-  if (blendsSeams) for (const entryPoint of ["edges", "setup", "weights", "first", "relax", "back", "rest", "product", "across", "firstRest", "nextRest", "firstAlong", "nextAlong", "firstStep", "nextDirection", "apply"])
+  const seamsModule = module(Shaders["gpu-seams"]), seamPipelines = {};
+  for (const entryPoint of ["edges", "setup", "weights", "first", "relax", "back", "rest", "product", "across", "firstRest", "nextRest", "firstAlong", "nextAlong", "firstStep", "nextDirection", "apply",
+    "correction", "gaps", "pictureMeans", "means", "farthest", "between", "fill"]) // for Fill gaps
     seamPipelines[entryPoint] = device.createComputePipeline({ layout: "auto", compute: { module: seamsModule, entryPoint } });
   // The same, for the normals that Matcap and Normals blend, and their shading.
   const layersOf = (code, more = []) => ["MEAN", "AWAY", "PARTS"].map(d => blended(module(code, [...more, "LAYER", d])));
@@ -140,7 +141,7 @@ async function createGpuRenderer(software) {
     const m = module(Shaders["gpu-resolve"], defines);
     return device.createRenderPipeline({ layout: "auto", vertex: { module: m, entryPoint: "vertexMain" }, fragment: { module: m, entryPoint: "fragmentMain", targets: [{ format }] } });
   };
-  const resolvePipeline = resolver([]), filledPipeline = resolver(["FILL"]);
+  const resolvePipeline = resolver([]);
   const compute = (code, defines) => device.createComputePipeline({ layout: "auto", compute: { module: module(code, defines), entryPoint: "main" } });
   const radix = Shaders["gpu-radix"];
   const keysPipeline = compute(Shaders["gpu-keys"], []);
@@ -155,7 +156,7 @@ async function createGpuRenderer(software) {
   const queryBuffer = timing ? device.createBuffer({ size: 32, usage: GPUBufferUsage.QUERY_RESOLVE | GPUBufferUsage.COPY_SRC }) : null;
   const readBuffer = timing ? device.createBuffer({ size: 32, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST }) : null;
   let reading = false, drawing = 0;
-  let scene = null, target = null;
+  let scene = null, target = null, noRoom = false; // for what blends seams and fills gaps
   const stats = { sortMs: null, drawMs: null };
   // Models: what the pipelines have in common, and each kind of pipeline, made once a model needs it.
   const VertexStage = GPUShaderStage.VERTEX, FragmentStage = GPUShaderStage.FRAGMENT, readOnly = { type: "read-only-storage" };
@@ -273,14 +274,7 @@ async function createGpuRenderer(software) {
   const overlayGroup = device.createBindGroup({ layout: overlayGroupLayout, entries: entries([viewBuffer]) });
   const workTexture = (width, height) => device.createTexture({ size: [width, height], format: "rgba16float", usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.STORAGE_BINDING | GPUTextureUsage.RENDER_ATTACHMENT });
   const makePair = (width, height) => [0, 1].map(() => workTexture(width, height));
-  // The gaps' fill for a target, or for its blurred picture: two textures to go back and forth between, made the first time either's needed.
-  const spare = () => target.spare || (target.spare = makePair(target.width, target.height));
-  const makeFill = t => {
-    const [a, b] = spare().map(x => x.createView());
-    // Growing and shrinking take as many steps each, so the fill ends in the texture it began in.
-    return { seed: group(seedPipeline, [t.view, a]), grow: [group(growPipeline, [a, b]), group(growPipeline, [b, a])],
-      shrink: [group(shrinkPipeline, [a, b]), group(shrinkPipeline, [b, a])], resolve: group(filledPipeline, [viewBuffer, t.view, a]) };
-  };
+  const spare = t => t.spare || (t.spare = makePair(t.width, t.height));
   // A target's blurred picture, across and then down, to be used in its place: made the first time it's needed.
   const blurAxes = [[1, 0], [0, 1]].map(axis => buffer(new Int32Array([...axis, 0, 0]), GPUBufferUsage.UNIFORM));
   const makeBlurred = t => {
@@ -288,11 +282,11 @@ async function createGpuRenderer(software) {
     return { width: t.width, height: t.height, textures, view: b, across: group(blurPipeline, [blurAxes[0], t.view, a]), down: group(blurPipeline, [blurAxes[1], a, b]),
       group: group(resolvePipeline, [viewBuffer, b]) };
   };
-  // The blend of a target's seams, which ends up where its blurred picture does, so that the blur can go on from there. The blur's textures are the largest level's d, and
-  // the gaps' fill's are the two directions, before it needs them. Made the first time it's needed.
-  const seamSettings = blendsSeams ? device.createBuffer({ size: 16, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST }) : null;
-  const makeSeams = t => {
-    const blurred = t.blurred || (t.blurred = makeBlurred(t)), [led, done] = blurred.textures.map(x => x.createView()), [kept, direction] = spare().map(x => x.createView());
+  // The blend of a target's seams and the fill of its gaps, which end up where its blurred picture does, so that the blur can go on from there. The blur's textures are the
+  // largest level's d, and the spare ones are the two directions, then the correction and which gaps to fill. Made the first time it's needed.
+  const seamSettings = device.createBuffer({ size: 16, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+  const makeSolver = t => {
+    const blurred = t.blurred || (t.blurred = makeBlurred(t)), [led, done] = blurred.textures.map(x => x.createView()), [kept, direction] = spare(t).map(x => x.createView());
     const textures = [], make = (w, h) => { const x = workTexture(w, h); textures.push(x); return x.createView(); }, levels = [];
     for (let w = t.width, h = t.height; levels.length < 8; w = w + 1 >> 1, h = h + 1 >> 1) {
       levels.push({ w, h, d: levels.length ? [make(w, h), make(w, h)] : [led, done], side: make(w, h), weights: make(w, h) });
@@ -301,20 +295,21 @@ async function createGpuRenderer(software) {
     const across = Math.ceil(t.width / 16), down = Math.ceil(t.height / 16), last = levels.length - 1, [full] = levels;
     const parts = device.createBuffer({ size: across * down * 16, usage: GPUBufferUsage.STORAGE }), steps = device.createBuffer({ size: 64, usage: GPUBufferUsage.STORAGE });
     // Resources by the shader's names for them.
-    const bindings = { a: 0, b: 1, c: 2, next: 3, nextToo: 4, e: 5, parts: 6, steps: 7, S: 8 }, passes = [];
+    const bindings = { a: 0, b: 1, c: 2, next: 3, nextToo: 4, e: 5, parts: 6, steps: 7, S: 8 };
+    let passes = [];
     const run = (name, x, y, resources) => {
       const pipeline = seamPipelines[name], entries = Object.entries(resources).map(([k, r]) => ({ binding: bindings[k], resource: r instanceof GPUBuffer ? { buffer: r } : r }));
       passes.push({ pipeline, group: device.createBindGroup({ layout: pipeline.getBindGroupLayout(0), entries }), x, y });
     };
     const over = (name, l, resources) => run(name, Math.ceil(l.w / 8), Math.ceil(l.h / 8), resources);
-    // From the largest level to the smallest and back, each ending in d[0].
-    const cycle = side => {
+    // From the largest level to the smallest and back, each ending in d[0], and the largest beginning with it if it `goesOn`.
+    const cycle = (side, goesOn = false) => {
       const sideOf = k => k ? levels[k].side : side;
+      const relax = (k, from) => over("relax", levels[k], { a: levels[k].d[from], b: sideOf(k), c: levels[k].weights, next: levels[k].d[1 - from] });
       levels.forEach((l, k) => {
-        over("first", l, { a: sideOf(k), b: l.weights, next: l.d[0] });
+        if (goesOn && !k) { relax(0, 0); relax(0, 1); } else over("first", l, { a: sideOf(k), b: l.weights, next: l.d[0] });
         if (k < last) over("rest", levels[k + 1], { a: l.d[0], b: sideOf(k), c: l.weights, next: levels[k + 1].side });
       });
-      const relax = (k, from) => over("relax", levels[k], { a: levels[k].d[from], b: sideOf(k), c: levels[k].weights, next: levels[k].d[1 - from] });
       for (let n = 0; n < 6; n++) relax(last, n % 2);
       for (let k = last - 1; k >= 0; k--) {
         const l = levels[k];
@@ -322,25 +317,57 @@ async function createGpuRenderer(software) {
         relax(k, 1);
       }
     };
-    // `rest` is a texture for what the first step leaves of the right side, and the second direction goes where the right side was.
-    over("edges", full, { a: t.view, b: full.side, c: full.weights, e: direction, next: led, nextToo: done, S: seamSettings });
-    over("setup", full, { a: led, b: done, next: full.side, nextToo: full.weights, S: seamSettings });
-    for (let k = 0; k < last; k++) over("weights", levels[k + 1], { a: levels[k].weights, next: levels[k + 1].weights });
+    const halveWeights = () => { for (let k = 0; k < last; k++) over("weights", levels[k + 1], { a: levels[k].weights, next: levels[k + 1].weights }); };
+    const solver = { textures, buffers: [parts, steps], views: [full.side, full.weights, direction], across: group(blurPipeline, [blurAxes[0], done, led]), fills: new Map() };
+    // What takes the seams out, as far as the two directions. `rest` is a texture for what the first step leaves of the right side, and the second direction goes where the
+    // right side was.
     const rest = direction, second = full.side;
-    cycle(full.side);
-    run("product", across, down, { a: full.side, b: led, parts });
-    run("firstRest", 1, 1, { parts, steps });
-    run("across", across, down, { a: led, b: full.weights, next: done, parts });
-    run("firstAlong", 1, 1, { parts, steps });
-    over("firstStep", full, { a: led, b: done, c: full.side, next: kept, nextToo: rest, steps });
-    cycle(rest);
-    run("product", across, down, { a: rest, b: led, parts });
-    run("nextRest", 1, 1, { parts, steps });
-    over("nextDirection", full, { a: led, b: kept, next: second, steps });
-    run("across", across, down, { a: second, b: full.weights, next: led, parts });
-    run("nextAlong", 1, 1, { parts, steps });
-    over("apply", full, { a: t.view, b: kept, c: second, next: done, steps });
-    return { textures, across: group(blurPipeline, [blurAxes[0], done, led]), buffers: [parts, steps], views: [full.side, full.weights, direction], passes };
+    if (blendsSeams) {
+      over("edges", full, { a: t.view, b: full.side, c: full.weights, e: direction, next: led, nextToo: done, S: seamSettings });
+      over("setup", full, { a: led, b: done, next: full.side, nextToo: full.weights, S: seamSettings });
+      halveWeights();
+      cycle(full.side);
+      run("product", across, down, { a: full.side, b: led, parts });
+      run("firstRest", 1, 1, { parts, steps });
+      run("across", across, down, { a: led, b: full.weights, next: done, parts });
+      run("firstAlong", 1, 1, { parts, steps });
+      over("firstStep", full, { a: led, b: done, c: full.side, next: kept, nextToo: rest, steps });
+      cycle(rest);
+      run("product", across, down, { a: rest, b: led, parts });
+      run("nextRest", 1, 1, { parts, steps });
+      over("nextDirection", full, { a: led, b: kept, next: second, steps });
+      run("across", across, down, { a: second, b: full.weights, next: led, parts });
+      run("nextAlong", 1, 1, { parts, steps });
+      solver.blend = passes;
+      passes = [];
+      over("apply", full, { a: t.view, b: kept, c: second, next: done, steps });
+      solver.apply = passes; // where no gaps are filled
+      passes = [];
+      over("correction", full, { a: kept, b: second, next: direction, steps });
+      solver.correct = passes; // where they are
+    }
+    // What fills the gaps up to twice `radius` wide, of the target's picture or, `early`, of one that's blurred already, where the correction would be.
+    solver.fill = (radius, early) => {
+      const key = `${radius} ${early}`, a = early ? direction : t.view, made = solver.fills.get(key);
+      if (made) return made;
+      passes = [];
+      over("gaps", full, { a, b: direction, next: full.side, nextToo: full.weights, S: seamSettings });
+      halveWeights();
+      // The sides have the means until the first cycle.
+      for (let k = 0; k < last; k++) over(k ? "means" : "pictureMeans", levels[k + 1], k ? { a: levels[k].side, next: levels[k + 1].side } : { a, b: direction, next: levels[1].side, S: seamSettings });
+      if (last) over("farthest", levels[last], { a: levels[last].side, next: levels[last].d[0] });
+      for (let k = last - 1; k >= 0; k--) over("between", levels[k], { a: levels[k].side, b: levels[k + 1].d[0], next: levels[k].d[0] });
+      for (let n = 0; n < 2; n++) cycle(full.side, n > 0 || last > 0);
+      // Growing and shrinking take as many steps each, so which gaps to fill ends up where it began.
+      const x = Math.ceil(t.width / 8), y = Math.ceil(t.height / 8), turns = pipeline => [group(pipeline, [kept, full.side]), group(pipeline, [full.side, kept])], grow = turns(growPipeline), shrink = turns(shrinkPipeline);
+      passes.push({ pipeline: seedPipeline, group: group(seedPipeline, [a, kept]), x, y });
+      for (let k = 0; k < 2 * radius; k++) passes.push(k < radius ? { pipeline: growPipeline, group: grow[k % 2], x, y } : { pipeline: shrinkPipeline, group: shrink[k % 2], x, y });
+      over("fill", full, { a, b: direction, c: led, e: kept, next: done, S: seamSettings });
+      if (solver.fills.size > 8) solver.fills.clear(); // the slider was dragged
+      solver.fills.set(key, passes);
+      return passes;
+    };
+    return solver;
   };
   // A target's layers for the normals: a texture each, and the shading of what's in them, made the first time they're needed.
   const makeLayers = (t, count) => {
@@ -535,22 +562,22 @@ async function createGpuRenderer(software) {
         if (target) {
           target.texture.destroy();
           target.depth.destroy();
-          for (const made of [target.layers, target.blurred, target.seams]) if (made) made.textures.forEach(t => t.destroy());
-          for (const made of [...(target.spare || []), ...(target.seams ? target.seams.buffers : [])]) made.destroy();
+          for (const made of [target.layers, target.blurred, target.solver]) if (made) made.textures.forEach(t => t.destroy());
+          for (const made of [...(target.spare || []), ...(target.solver ? target.solver.buffers : [])]) made.destroy();
         }
         const texture = device.createTexture({ size: [v.W, v.H], format: targetFormat, usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING });
         const depth = device.createTexture({ size: [v.W, v.H], format: depthFormat, usage: GPUTextureUsage.RENDER_ATTACHMENT });
         target = { width: v.W, height: v.H, texture, depth, view: texture.createView(), depthView: depth.createView(),
           group: group(resolvePipeline, [viewBuffer, texture.createView()]) };
       }
-      // Without room for it, the picture is drawn with its seams from the next frame on.
-      if (v.seams && !target.seams) {
+      // Without room for it, the picture is drawn with its seams and gaps from the next frame on.
+      if ((v.seams || v.fill) && !target.solver && !noRoom) {
         device.pushErrorScope("out-of-memory");
-        target.seams = makeSeams(target);
-        device.popErrorScope().then(e => { if (e) { this.blendsSeams = false; dirty = true; } });
+        target.solver = makeSolver(target);
+        device.popErrorScope().then(e => { if (e) { noRoom = dirty = true; this.blendsSeams = false; } });
       }
-      const seams = v.seams ? target.seams : null;
-      if (seams) device.queue.writeBuffer(seamSettings, 0, new Float32Array([1 / v.seamReach ** 2, 1 / v.seamHold ** 2, v.seams, 0]));
+      const solver = noRoom ? null : target.solver, seams = v.seams ? solver : null, fills = v.fill ? solver : null;
+      if (seams || fills) device.queue.writeBuffer(seamSettings, 0, new Float32Array([1 / v.seamReach ** 2, 1 / v.seamHold ** 2, v.seams, seams ? 1 : 0]));
       if (scene && scene.sort) scene.sort.choose(v.visible);
       const f = new Float32Array(64), u = new Uint32Array(f.buffer);
       f.set([v.R[0], v.R[1], v.R[2], 0, v.R[3], v.R[4], v.R[5], 0, v.R[6], v.R[7], v.R[8], 0, ...v.T, 0, ...v.eye, 0, ...v.lens,
@@ -662,34 +689,32 @@ async function createGpuRenderer(software) {
         p.end();
       }
       let picture = target;
-      if (seams) {
+      const run = passes => {
+        const p = encoder.beginComputePass();
+        for (const { pipeline, group, x, y } of passes) { p.setPipeline(pipeline); p.setBindGroup(0, group); p.dispatchWorkgroups(x, y); }
+        p.end();
+      };
+      const x = Math.ceil(v.W / 8), y = Math.ceil(v.H / 8);
+      if (v.pictureBlur) for (const b of blurAxes) device.queue.writeBuffer(b, 8, new Float32Array([v.pictureBlur]));
+      // What's dithered covers all of a pixel or none of it, until it's blurred. So only then are there gaps to tell from it.
+      const early = !!(v.pictureBlur && v.opaque && fills);
+      if (early) run((fills.early || (fills.early = [target.blurred.across, group(blurPipeline, [blurAxes[1], target.blurred.textures[0].createView(), spare(target)[1].createView()])]))
+        .map(group => ({ pipeline: blurPipeline, group, x, y })));
+      if (seams || fills) {
+        run([...(seams ? seams.blend : []), ...(seams ? fills ? seams.correct : seams.apply : []), ...(fills ? fills.fill(v.fill, early) : [])]);
         picture = target.blurred;
-        const p = encoder.beginComputePass();
-        for (const { pipeline, group, x, y } of seams.passes) { p.setPipeline(pipeline); p.setBindGroup(0, group); p.dispatchWorkgroups(x, y); }
-        p.end();
       }
-      if (v.pictureBlur) {
+      if (v.pictureBlur && !early) {
         picture = target.blurred || (target.blurred = makeBlurred(target));
-        for (const b of blurAxes) device.queue.writeBuffer(b, 8, new Float32Array([v.pictureBlur]));
-        const p = encoder.beginComputePass();
-        p.setPipeline(blurPipeline);
-        for (const g of [seams ? seams.across : picture.across, picture.down]) { p.setBindGroup(0, g); p.dispatchWorkgroups(Math.ceil(v.W / 8), Math.ceil(v.H / 8)); }
-        p.end();
-      }
-      if (v.fill) {
-        const fill = picture.fill || (picture.fill = makeFill(picture)), p = encoder.beginComputePass();
-        const step = (pipeline, g) => { p.setPipeline(pipeline); p.setBindGroup(0, g); p.dispatchWorkgroups(Math.ceil(v.W / 8), Math.ceil(v.H / 8)); };
-        step(seedPipeline, fill.seed);
-        for (let k = 0; k < 2 * v.fill; k++) { if (k < v.fill) step(growPipeline, fill.grow[k % 2]); else step(shrinkPipeline, fill.shrink[k % 2]); }
-        p.end();
+        run([seams || fills ? solver.across : picture.across, picture.down].map(group => ({ pipeline: blurPipeline, group, x, y })));
       }
       const resolve = encoder.beginRenderPass({ colorAttachments: [{ view: context.getCurrentTexture().createView(), loadOp: "clear", storeOp: "store", clearValue: { r: 0, g: 0, b: 0, a: 1 } }] });
       if (v.environment) {
         resolve.setPipeline(environmentPipeline || (environmentPipeline = resolver(["ENVIRONMENT"])));
         resolve.setBindGroup(0, group(environmentPipeline, [viewBuffer, picture.view, ...scene.environment]));
       } else {
-        resolve.setPipeline(v.fill ? filledPipeline : resolvePipeline);
-        resolve.setBindGroup(0, v.fill ? picture.fill.resolve : picture.group);
+        resolve.setPipeline(resolvePipeline);
+        resolve.setBindGroup(0, picture.group);
       }
       resolve.draw(3);
       resolve.end();

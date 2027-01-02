@@ -128,7 +128,7 @@ ctest --test-dir cpp/build --output-on-failure
 
 - `formats`: every format (OpenVDB files by a writer of the tests' own, `tests/vdb.hpp`), damaged files, and the same data from any number of threads.
 - `logic`: the tree, what's in view, adapting, names, cameras and metadata.
-- `render`: small scenes drawn with and without culling, seams that blend and edges that don't, the page's glTF files with the same colors expected, volumes against the balls and boxes they're
+- `render`: small scenes drawn with and without culling, seams that blend and edges that don't, gaps against Laplace's equation solved by the test, the page's glTF files with the same colors expected, volumes against the balls and boxes they're
   made of, metadata and examples, and files that are replaced or closed while they load.
 - `library`: the library by its own header alone: cameras, settings, and what it says when something's wrong.
 - `ui`: the panel, toolbar, view and file box, by a made-up mouse and keyboard.

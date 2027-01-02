@@ -329,6 +329,97 @@ void seams(Gpu &gpu, const Folder &folder)
     }
 }
 
+// Fill gaps: their colors are what Laplace's equation has between the quads' around them, and nothing else changes.
+void gaps(Gpu &gpu, const Folder &folder)
+{
+    Viewer v(gpu, "");
+    const auto look = [&](uint32_t width, uint32_t height) {
+        v.setBox(width, height, 1);
+        v.lookFrom({1, 0, 0, 0, 0, 0, 4, 200, 200, width / 2.0, height / 2.0, double(width), double(height)}); // 50 pixels a unit
+    };
+    const auto with = [&](int fill, int seams = 0) {
+        v.settings.fill = fill;
+        v.settings.seams = seams;
+        return v.snapshot();
+    };
+    const auto box = [](double x0, double y0, double x1, double y1, const Vec3 &color) {
+        return Quad{{(x0 + x1) / 2, (y0 + y1) / 2, 0}, {(x1 - x0) / 2, 0, 0}, {0, (y1 - y0) / 2, 0}, color};
+    };
+    const auto open = [&](const std::string &name, const std::vector<Quad> &quads) {
+        const std::string error = opened(v, gpu, folder.write(name, plyOf(quads)));
+        look(240, 180);
+        return check(error.empty(), name + " opens", error);
+    };
+    const auto empty = [](const Image &i, size_t p) { return !i.pixels[p * 4] && !i.pixels[p * 4 + 1] && !i.pixels[p * 4 + 2]; };
+    // What the empty pixels of a picture should be, by many steps of relaxation.
+    const auto laplace = [&](const Image &i) {
+        const int w = int(i.width), h = int(i.height);
+        std::vector<Vec3> color(size_t(w) * size_t(h));
+        std::vector<int> gap;
+        for (int p = 0; p < w * h; p++) {
+            for (size_t c = 0; c < 3; c++) color[size_t(p)][c] = i.pixels[size_t(p) * 4 + c];
+            if (empty(i, size_t(p))) gap.push_back(p), color[size_t(p)] = {128, 128, 128};
+        }
+        for (int n = 0; n < 1500; n++) for (const int p : gap) {
+            Vec3 sum{0, 0, 0};
+            int count = 0;
+            for (const auto &[on, q] : {std::pair{p % w > 0, p - 1}, {p % w < w - 1, p + 1}, {p >= w, p - w}, {p < w * (h - 1), p + w}}) if (on) {
+                for (size_t c = 0; c < 3; c++) sum[c] += color[size_t(q)][c];
+                count++;
+            }
+            for (size_t c = 0; c < 3; c++) color[size_t(p)][c] += 1.9 * (sum[c] / count - color[size_t(p)][c]);
+        }
+        return color;
+    };
+    // How far the filled pixels are from that, at most and on average; how many aren't filled, and how many others changed.
+    struct Off { double most = 0, mean = 0; size_t filled = 0, left = 0, changed = 0; };
+    const auto compare = [&](const Image &before, const Image &after) {
+        const std::vector<Vec3> right = laplace(before);
+        Off o;
+        for (size_t p = 0; p < right.size(); p++) {
+            if (!empty(before, p)) { o.changed += !std::equal(&before.pixels[p * 4], &before.pixels[p * 4] + 4, &after.pixels[p * 4]); continue; }
+            if (empty(after, p)) { o.left++; continue; }
+            o.filled++;
+            for (size_t c = 0; c < 3; c++) {
+                const double off = std::abs(after.pixels[p * 4 + c] - right[p][c]);
+                o.most = std::max(o.most, off), o.mean += off / 3;
+            }
+        }
+        o.mean /= double(std::max<size_t>(o.filled, 1));
+        return o;
+    };
+    const auto said = [](const Off &o) { return format("%g at most, %.2f on average", o.most, o.mean) + ", " + std::to_string(o.filled) + " filled, " + std::to_string(o.left) + " left, " + std::to_string(o.changed) + " others changed"; };
+
+    // Four quads in four colors around a hole 60 pixels wide and 40 high.
+    const Vec3 red{0.9, 0.2, 0.1}, blue{0.1, 0.2, 0.9}, green{0.2, 0.8, 0.2}, gray{0.6, 0.6, 0.6};
+    if (!open("hole.ply", {box(-4, -4, -0.6, 4, red), box(0.6, -4, 4, 4, blue), box(-0.6, -4, 0.6, -0.4, green), box(-0.6, 0.4, 0.6, 4, gray)})) return;
+    const Image hole = with(0);
+    Off o = compare(hole, with(40));
+    check(o.filled > 1500 && !o.left && !o.changed && o.most <= 3 && o.mean <= 1, "a hole has Laplace's colors", said(o));
+    o = compare(hole, with(4));
+    check(o.left > 1000 && !o.changed, "one wider than twice the radius stays", said(o));
+    // Blended seams, and then the gaps between their colors. Nothing of a hole goes into the quads around it.
+    o = compare(with(0, 20), with(40, 20));
+    check(o.filled > 1500 && !o.left && !o.changed && o.most <= 3 && o.mean <= 1, "so it does where seams are blended", said(o));
+
+    // A strip along the picture's edge, and a narrow gap across it: nothing's known past the edge.
+    if (!open("strip.ply", {box(-4, -1.5, -0.05, 4, red), box(0.05, -1.5, 4, 4, blue)})) return;
+    const Image strip = with(0);
+    o = compare(strip, with(24));
+    check(o.filled > 2500 && !o.left && !o.changed && o.most <= 3 && o.mean <= 1, "a strip along the edge too", said(o));
+
+    // Quads with nothing around them: the gap between them fills, and their outer edges stay.
+    if (!open("object.ply", {box(-1, -1, -0.08, 1, red), box(0.08, -1, 1, 1, blue)})) return;
+    const Image object = with(0);
+    o = compare(object, with(4));
+    check(o.filled > 200 && o.filled < 900 && o.left > 30000 && !o.changed && o.most <= 3 && o.mean <= 1, "the scene's outer edges stay", said(o));
+    for (const auto &[width, height] : {std::pair{1u, 1u}, {3u, 200u}, {200u, 5u}, {241u, 179u}}) {
+        look(width, height);
+        check(with(4, 20).pixels.size() == size_t(width) * height * 4, "it draws at " + std::to_string(width) + " by " + std::to_string(height));
+    }
+}
+
+
 // It waits until the camera is still.
 void seamsAtRest(Gpu &gpu, const Folder &folder)
 {
@@ -1400,6 +1491,7 @@ int main()
     adapting(*gpu, folder);
     seams(*gpu, folder);
     seamsAtRest(*gpu, folder);
+    gaps(*gpu, folder);
     metadata(*gpu, folder);
     examples(*gpu, folder);
     interrupted(*gpu, folder);

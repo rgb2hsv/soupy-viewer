@@ -3,9 +3,6 @@
 Shaders["gpu-resolve"] = `
 @group(0) @binding(0) var<uniform> V: View;
 @group(0) @binding(1) var image: texture_2d<f32>;
-#ifdef FILL
-@group(0) @binding(2) var fill: texture_2d<f32>;
-#endif
 #ifdef ENVIRONMENT
 @group(0) @binding(2) var<storage, read> pose: array<vec4f>;
 @group(0) @binding(3) var environmentMap: texture_cube<f32>;
@@ -29,10 +26,6 @@ fn fragmentMain(@builtin(position) position: vec4f) -> @location(0) vec4f {
 #endif
   var color = c.rgb + max(1.0 - c.a, 0.0) * behind;
   if (V.background.w > 0.0 && c.a >= Covered && c.a < 1.0) { color = c.rgb / c.a; }
-#ifdef FILL
-  let filled = textureLoad(fill, vec2i(position.xy), 0);
-  if (c.a < Covered && filled.a > 0.0) { color = filled.rgb; }
-#endif
   return vec4f(clamp(color, vec3f(0.0), vec3f(1.0)), 1.0);
 }
 `;
@@ -95,7 +88,7 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
 }
 `;
 Shaders["gpu-fill"] = `
-// The gaps' fill, as in WebGL2: SEED it with the pixels springls cover, GROW it by a pixel, SHRINK it by a pixel. Alpha is 1 where it's filled.
+// Which gaps to fill, in alpha, as in WebGL2: SEED it with the pixels springls cover, GROW it by a pixel, SHRINK it by a pixel. What they're filled with is gpu-seams'.
 @group(0) @binding(0) var image: texture_2d<f32>;
 @group(0) @binding(1) var next: texture_storage_2d<rgba16float, write>;
 const Covered = 0.02;
@@ -104,26 +97,23 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
   let size = vec2i(textureDimensions(image));
   let p = vec2i(id.xy);
   if (any(p >= size)) { return; }
-  let c = textureLoad(image, p, 0);
-  var o = vec4f(0.0);
+  let c = textureLoad(image, p, 0).a;
 #ifdef SEED
-  // The springls' own color. Alpha is above 1 where the capture's cameras show.
-  if (c.a >= Covered && c.a <= 1.01) { o = vec4f(clamp(c.rgb / c.a, vec3f(0.0), vec3f(1.0)), 1.0); }
+  let on = c >= Covered && c <= 1.01; // above 1 is where the capture's cameras show
 #endif
 #ifndef SEED
   // Past the image's edge is the pixel itself, which neither fills nor empties it.
-  let left = textureLoad(image, vec2i(max(p.x - 1, 0), p.y), 0);
-  let right = textureLoad(image, vec2i(min(p.x + 1, size.x - 1), p.y), 0);
-  let up = textureLoad(image, vec2i(p.x, max(p.y - 1, 0)), 0);
-  let down = textureLoad(image, vec2i(p.x, min(p.y + 1, size.y - 1)), 0);
+  let left = textureLoad(image, vec2i(max(p.x - 1, 0), p.y), 0).a;
+  let right = textureLoad(image, vec2i(min(p.x + 1, size.x - 1), p.y), 0).a;
+  let up = textureLoad(image, vec2i(p.x, max(p.y - 1, 0)), 0).a;
+  let down = textureLoad(image, vec2i(p.x, min(p.y + 1, size.y - 1)), 0).a;
 #endif
 #ifdef GROW
-  let sum = left + right + up + down; // empty pixels are 0
-  if (c.a > 0.0 || sum.a == 0.0) { o = c; } else { o = sum / sum.a; }
+  let on = c + left + right + up + down > 0.0;
 #endif
 #ifdef SHRINK
-  if (min(min(left.a, right.a), min(up.a, down.a)) > 0.0) { o = c; }
+  let on = c > 0.0 && min(min(left, right), min(up, down)) > 0.0;
 #endif
-  textureStore(next, p, o);
+  textureStore(next, p, vec4f(0.0, 0.0, 0.0, select(0.0, 1.0, on)));
 }
 `;

@@ -123,8 +123,9 @@ with the garden, unless the URL has a `file` or `cameras`: its qsoup, a download
 
 - Ignore background, on at first, divides the quads' colors by how much of each pixel they cover, so the background shows
   only where there are none. Soups are trained over black, where what covers little is dark: turn it off to see them that way.
-- Fill gaps, 4 px at first, closes the empty gaps between quads, up to about twice its radius wide, in every frame. The
-  colors around a gap spread into it a pixel at a time, as gutters are filled in texture maps. 0 turns it off.
+- Fill gaps, 4 px at first, closes the empty gaps between quads, up to about twice its radius wide, in every frame. A
+  gap's colors go smoothly from one side to the other: they're the solution of Laplace's equation between the colors around it, by the same solver as Blend seams', once
+  that's done. 0 turns it off. [Its design](docs/superpowers/specs/2027-01-01-laplace-fill-design.md) says how it works.
 - Blend seams, 20 at first, takes away the steps of color between quads once the camera has been still for a moment, by a Poisson
   blend in screen space. Steps as large as this, out of 255, are taken for real edges and stay, unless only the view-dependent colors
   make them; so does what's inside a quad. 0 turns it off.

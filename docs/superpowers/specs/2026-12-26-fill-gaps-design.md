@@ -1,5 +1,7 @@
 # Ignore background and fill gaps: design
 
+**Since 2027-01-01** the colors come from Laplace's equation instead ([its design](2027-01-01-laplace-fill-design.md)). Growing and shrinking only say which gaps to fill.
+
 **Why:** the background shows between springls and through those that cover a pixel only partly, so a view doesn't look like
 a finished surface.
 

@@ -8,9 +8,6 @@ layout(set = 0, binding = 2) uniform texture2D uImage;
 #else
 layout(set = 0, binding = 1) uniform texture2D uImage;
 #endif
-#ifdef FILL
-layout(set = 0, binding = 2) uniform texture2D uFill;
-#endif
 #ifdef ENVIRONMENT
 #include "environment.glsl"
 #endif
@@ -24,9 +21,5 @@ void main() {
 #endif
   vec3 color = c.rgb + max(1.0 - c.a, 0.0) * behind;
   if (uNormalize && c.a >= Covered && c.a < 1.0) color = c.rgb / c.a;
-#ifdef FILL
-  vec4 fill = texelFetch(uFill, ivec2(gl_FragCoord.xy), 0);
-  if (c.a < Covered && fill.a > 0.0) color = fill.rgb;
-#endif
   outColor = vec4(clamp(color, 0.0, 1.0), 1.0);
 }
