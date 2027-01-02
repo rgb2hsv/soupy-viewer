@@ -8,6 +8,7 @@
     },
     "view": "IMG_6340.jpg",
     "settings": {
+        "fill": 8.0,
         "opacity": 2.0
     },
     "cameras": [{

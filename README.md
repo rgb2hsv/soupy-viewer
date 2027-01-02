@@ -374,9 +374,9 @@ python3 -m http.server --directory docs
 ```
 
 The qsoups, `*-soup-small.zsoup`, were compacted to 35 to 41 MB each by antsy-library's `gsoup.CompactSpringlSoup`.
+Each example's metadata sets Fill gaps to 8 px.
 
-- Garden, 185 photos of the Mip-NeRF 360 scene: 538,821 quads (39 MB), 786,277 gsplats (28 MB) and a mesh (6 MB). Its
-  metadata sets Fill gaps to 10 px.
+- Garden, 185 photos of the Mip-NeRF 360 scene: 538,821 quads (39 MB), 786,277 gsplats (28 MB) and a mesh (6 MB).
 - Truck, 251 photos of the Tanks and Temples scene: 245,711 quads (39 MB), 168,198 gsplats (6 MB) and a mesh (39 MB).
 - Playroom, 225 photos of the Deep Blending scene: 414,519 quads (39 MB), 181,748 gsplats (6 MB) and a mesh (18 MB). Its metadata
   opens it at eye level, from a photo that shows the room's corner, with the floor level.
